@@ -14,9 +14,7 @@ entirely by clicking around ZenBPM UI.
 ## What you'll deploy {#what-youll-deploy}
 
 A minimal **approval** process: a request comes in, a person approves or
-rejects it, done. It's the same `approval-process.bpmn` used by the
-[Orchestrate human tasks](../getting-started/orchestrate-human-tasks) chapter
-of the API-based track — the file lives at
+rejects it, done. The file is `approval-process.bpmn`, at
 `getting-started/03-orchestrate-human-tasks/approval-process.bpmn` in the
 repo you cloned.
 
@@ -65,9 +63,7 @@ started") with a **View Instance** link — click it.
 
 You're now on the instance's detail page. Its state is **Active** — the
 token has reached the *Approve Request* user task and is waiting for a
-person. That's exactly the same "the engine creates a job and waits" moment
-the API-based tutorial builds around — you just got there without a single
-`curl` command.
+person to act on it.
 
 {/* SCREENSHOT: Process Instance detail page showing state "Active", with
     the tabs (Jobs, History, Incidents, Variables, ...) visible. Save as

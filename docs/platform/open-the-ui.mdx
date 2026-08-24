@@ -7,12 +7,12 @@ description: Start the ZenBPM engine and its web UI with Docker Compose — no t
 
 # Run the engine and open ZenBPM UI
 
-This track shows you everything the [Getting Started](../getting-started/run-the-engine)
-tutorial covers — deploying a process, starting it, and working a task — but
-entirely through **ZenBPM UI**, the project's own web interface. You won't
-write any code or call the API directly. If you're a business analyst,
-process owner, or anyone evaluating ZenBPM without wanting to touch a
-terminal beyond this first step, this is the track for you.
+A process isn't real until someone can actually run it — deploy it, watch it
+move, and act on what it's waiting for. **ZenBPM UI** puts all of that in
+your browser: no code, no API calls, nothing to install beyond Docker. In
+this track you'll bring a small approval process to life — deploy it, start
+it, and carry a real task through to completion by filling in a form, the
+same way the people who'll use your processes every day will.
 
 :::info Prerequisites
 - [Docker](https://docs.docker.com/get-docker/) with Compose
@@ -29,7 +29,7 @@ The one command below uses bash-style syntax. Run it from **Git Bash**
 
 The companion project for this tutorial lives in the
 [zenbpm-examples](https://github.com/pbinitiative/zenbpm-examples)
-repository. Clone it and move into the Getting Started track:
+repository. Clone it and move into the examples folder:
 
 ```bash
 git clone https://github.com/pbinitiative/zenbpm-examples.git
@@ -45,9 +45,7 @@ together:
 docker compose --profile ui up -d
 ```
 
-This is the same `compose.yaml` the API-based tutorial uses — the only
-difference is `--profile ui`, which also starts **ZenBPM UI** alongside the
-engine. The first run pulls both images and takes a moment.
+The first run pulls both images and takes a moment.
 
 ## Open ZenBPM UI {#open}
 
@@ -81,3 +79,9 @@ restart. To wipe it and start completely fresh: `docker compose down -v`.
 The engine and UI are running. Next,
 [Deploy and start a process](deploy-and-start) — no `curl`, just a file
 upload and a button.
+
+:::tip For a technical audience
+Comfortable with code and REST APIs? The [Getting Started](../getting-started/run-the-engine)
+tutorial covers the same ground — deploying a process, writing a worker, and
+working a task — directly through the API.
+:::

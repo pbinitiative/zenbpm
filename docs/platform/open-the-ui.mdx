@@ -1,0 +1,83 @@
+---
+id: open-the-ui
+title: Run the engine and open ZenBPM UI
+sidebar_position: 1
+description: Start the ZenBPM engine and its web UI with Docker Compose — no terminal beyond one command, no code.
+---
+
+# Run the engine and open ZenBPM UI
+
+This track shows you everything the [Getting Started](../getting-started/run-the-engine)
+tutorial covers — deploying a process, starting it, and working a task — but
+entirely through **ZenBPM UI**, the project's own web interface. You won't
+write any code or call the API directly. If you're a business analyst,
+process owner, or anyone evaluating ZenBPM without wanting to touch a
+terminal beyond this first step, this is the track for you.
+
+:::info Prerequisites
+- [Docker](https://docs.docker.com/get-docker/) with Compose
+- [Git](https://git-scm.com/downloads)
+- A web browser — that's it, no other tools needed for the rest of this track
+:::
+
+:::note Windows
+The one command below uses bash-style syntax. Run it from **Git Bash**
+(installed with Git) or **WSL**.
+:::
+
+## Get the examples {#get-the-examples}
+
+The companion project for this tutorial lives in the
+[zenbpm-examples](https://github.com/pbinitiative/zenbpm-examples)
+repository. Clone it and move into the Getting Started track:
+
+```bash
+git clone https://github.com/pbinitiative/zenbpm-examples.git
+cd zenbpm-examples/getting-started
+```
+
+## Start the engine and the UI {#start}
+
+From the `getting-started/` folder, start both the engine and its web UI
+together:
+
+```bash
+docker compose --profile ui up -d
+```
+
+This is the same `compose.yaml` the API-based tutorial uses — the only
+difference is `--profile ui`, which also starts **ZenBPM UI** alongside the
+engine. The first run pulls both images and takes a moment.
+
+## Open ZenBPM UI {#open}
+
+Open [http://localhost:9000](http://localhost:9000) in your browser. No
+login is required for this local setup.
+
+You'll land on the Home page with two quick-access cards — **Processes**
+(with Definitions and Instances counts) and **Decisions**. Both show `0` for
+now — nothing is deployed yet.
+
+{/* SCREENSHOT: ZenBPM UI Home page at http://localhost:9000, showing the
+    "Processes" and "Decisions" quick-access cards with definition/instance
+    counts both at 0. Save as ../assets/images/platform-home.png and replace
+    this comment with:
+    ![ZenBPM UI home page with empty Processes and Decisions cards](../assets/images/platform-home.png) */}
+
+## Stop {#stop}
+
+When you're done with this track, stop everything from the
+`getting-started/` folder:
+
+```bash
+docker compose down
+```
+
+Engine state is kept in a named volume, so anything you deploy survives a
+restart. To wipe it and start completely fresh: `docker compose down -v`.
+
+## Next {#next}
+
+The engine and UI are running. Next,
+[Deploy and start a process](deploy-and-start) — no `curl`, just a file
+upload and a button.

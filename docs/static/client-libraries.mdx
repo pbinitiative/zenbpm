@@ -1,13 +1,18 @@
 ---
 sidebar_position: 110
 ---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
 # Client Libraries
 
 ZenBPM provides officially supported client libraries in multiple programming languages to help developers integrate with the engine more easily.
 
 The versions of the libraries are aligned with the ZenBPM engine versions.
 
-## Go Client
+<Tabs groupId="client-language">
+<TabItem value="go" label="Go" default>
 
 The Go client is part of the ZenBPM engine and is available as package `github.com/pbinitiative/zenbpm/pkg/zenclient`.
 
@@ -49,7 +54,9 @@ jobWorker := func(ctx context.Context, job *proto.WaitingJob) (map[string]any, *
 
 zen.RegisterWorker(context.Background(), "my-client-id", jobWorker, "my-job-type")
 ```
-## Java Client
+
+</TabItem>
+<TabItem value="java" label="Java">
 
 The Java client is available on GitHub at [pbinitiative/zenbpm-java-client](https://github.com/pbinitiative/zenbpm-java-client). Its Maven group and Java package prefix are `org.pbinitiative.zenbpm`.
 
@@ -228,6 +235,9 @@ The BPMN service task's job type must match the annotation. Declare `xmlns:zenbp
 ```
 
 Deploy the BPMN `File` and start the instance through `ZenbpmRestService`, passing `Map.of("email", "customer@example.com")` and a business key. The `EmailWorker` then receives and completes the `send-email` job over gRPC; the mappings copy its `emailSent` and `confirmation` outputs into process variables.
+
+</TabItem>
+</Tabs>
 
 ## Future Clients
 

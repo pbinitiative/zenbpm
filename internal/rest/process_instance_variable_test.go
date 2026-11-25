@@ -20,7 +20,8 @@ func TestDeleteProcessInstanceVariableErrorAnswersByCode(t *testing.T) {
 		expected public.DeleteProcessInstanceVariableResponseObject
 	}{
 		{"not found", zenerr.NotFound(errors.New("process instance 1 not found")), public.DeleteProcessInstanceVariable404JSONResponse{}},
-		{"cluster error", zenerr.ClusterError(errors.New("no leader available")), public.DeleteProcessInstanceVariable502JSONResponse{}},
+		{"cluster error", zenerr.ClusterError(errors.New("cluster restore in progress")), public.DeleteProcessInstanceVariable502JSONResponse{}},
+		{"partition unavailable", zenerr.Unavailable(errors.New("no leader available")), public.DeleteProcessInstanceVariable503JSONResponse{}},
 		{"technical error", zenerr.TechnicalError(errors.New("disk full")), public.DeleteProcessInstanceVariable500JSONResponse{}},
 		{"error without a code", errors.New("disk full"), public.DeleteProcessInstanceVariable500JSONResponse{}},
 	} {

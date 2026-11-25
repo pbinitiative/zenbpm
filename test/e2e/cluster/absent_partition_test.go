@@ -25,7 +25,7 @@ const keyOfPartitionZero int64 = 1
 // TestAbsentPartitionKeyIsNotFoundOnlyOnceThePartitionsAreFormed asks nodes
 // about a key of a partition the cluster does not have. While a node's state
 // does not hold every desired partition yet, it cannot tell that key from one
-// of a partition about to be formed, and must answer with the retryable 502; a
+// of a partition about to be formed, and must answer with the retryable 503; a
 // 404 is only right once the partitions are formed, and then stays. Each
 // answer is checked against the node's status read right after it: a node is
 // never unformed again once formed, so a status still unformed shows the node
@@ -49,7 +49,7 @@ func TestAbsentPartitionKeyIsNotFoundOnlyOnceThePartitionsAreFormed(t *testing.T
 			// how many answers came before formation depends on timing
 			t.Logf("node %s answered the key of partition 0 with %v", n.ID, answers)
 			for answer := range answers {
-				assert.Contains(t, []string{"502 formed=false", "502 formed=true", "404 formed=true"}, answer, "node %s", n.ID)
+				assert.Contains(t, []string{"503 formed=false", "503 formed=true", "404 formed=true"}, answer, "node %s", n.ID)
 			}
 			status, formed, err := askAboutPartitionZero(n)
 			require.NoError(t, err)
@@ -80,7 +80,7 @@ func TestAbsentPartitionKeyIsNotFoundOnlyOnceThePartitionsAreFormed(t *testing.T
 				if formed {
 					t.Skip("the second partition formed; this case needs a cluster which has not formed all its partitions")
 				}
-				assert.Equal(t, http.StatusBadGateway, status, "node %s has not formed its partitions, so it cannot tell the key from one of a partition about to be formed", n.ID)
+				assert.Equal(t, http.StatusServiceUnavailable, status, "node %s has not formed its partitions, so it cannot tell the key from one of a partition about to be formed", n.ID)
 			}
 		}
 	})

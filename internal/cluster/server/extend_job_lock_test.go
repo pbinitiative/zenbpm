@@ -22,7 +22,7 @@ func jobInPartition(partition int64, sequence int64) int64 {
 	return partition<<zenflake.StepBits | sequence
 }
 
-func TestExtendJobLockOnANonLeaderIsAClusterError(t *testing.T) {
+func TestExtendJobLockOnANonLeaderIsUnavailable(t *testing.T) {
 	// a job manager which never started its leader-side server answers
 	// NodeIsNotALeader, as a node does after losing the partition
 	store := extendLockTestStore{}
@@ -35,16 +35,16 @@ func TestExtendJobLockOnANonLeaderIsAClusterError(t *testing.T) {
 
 	require.NoError(t, err)
 	require.NotNil(t, resp.Error)
-	assert.Equal(t, uint32(zenerr.ClusterErrorCode), resp.Error.GetCode(), "a stale leader is a routing failure to retry, not an internal error")
+	assert.Equal(t, uint32(zenerr.UnavailableCode), resp.Error.GetCode(), "a stale leader is a routing failure to retry, not an internal error")
 	assert.Equal(t, proto.LockRefusal_LOCK_REFUSAL_NONE, resp.GetRefusal())
 }
 
-// TestExtendJobLockOnANodeWhichDoesNotLeadThePartitionIsAClusterError shows
+// TestExtendJobLockOnANodeWhichDoesNotLeadThePartitionIsUnavailable shows
 // a node whose job server runs, as every node's does after the production
 // start, answers nothing about a job of a partition it does not lead: neither
 // its lock table, which holds no lock of that partition, nor its possibly
 // stale copy of the jobs may decide.
-func TestExtendJobLockOnANodeWhichDoesNotLeadThePartitionIsAClusterError(t *testing.T) {
+func TestExtendJobLockOnANodeWhichDoesNotLeadThePartitionIsUnavailable(t *testing.T) {
 	server := leadingServer(t, &lookupController{row: sql.ConstructRow(t.Context(), nil, nil, nil, nil)})
 
 	resp, err := server.ExtendJobLock(t.Context(), &proto.ExtendJobLockRequest{
@@ -54,7 +54,7 @@ func TestExtendJobLockOnANodeWhichDoesNotLeadThePartitionIsAClusterError(t *test
 
 	require.NoError(t, err)
 	require.NotNil(t, resp.Error)
-	assert.Equal(t, uint32(zenerr.ClusterErrorCode), resp.Error.GetCode(), "a missing row on a node which does not lead the partition is no evidence the job does not exist")
+	assert.Equal(t, uint32(zenerr.UnavailableCode), resp.Error.GetCode(), "a missing row on a node which does not lead the partition is no evidence the job does not exist")
 	assert.Equal(t, proto.LockRefusal_LOCK_REFUSAL_NONE, resp.GetRefusal())
 }
 

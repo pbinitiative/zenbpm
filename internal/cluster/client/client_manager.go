@@ -85,7 +85,7 @@ func (c *ClientManager) PartitionLeader(partition uint32) (proto.ZenServiceClien
 // the leader's node id. A partition without a known leader is an error, which
 // wraps zenerr.ErrPartitionAbsent when the cluster does not have the partition
 // and is not going to form it; otherwise the partition has no leader at the
-// moment, a transient condition.
+// moment, which is zenerr.Unavailable.
 func (c *ClientManager) PartitionLeaderWithID(partition uint32) (proto.ZenServiceClient, string, error) {
 	leaderAddr, nodeId := c.store.PartitionLeaderWithID(partition)
 	var err error
@@ -93,7 +93,7 @@ func (c *ClientManager) PartitionLeaderWithID(partition uint32) (proto.ZenServic
 		if c.store.PartitionAbsent(partition) {
 			return nil, "", fmt.Errorf("failed to get leader address for cluster client: %w: partition %d", zenerr.ErrPartitionAbsent, partition)
 		}
-		return nil, "", fmt.Errorf("failed to get leader address for cluster client: no leader available")
+		return nil, "", zenerr.Unavailable(fmt.Errorf("failed to get leader address for cluster client: partition %d has no leader available", partition))
 	}
 	c.mu.RLock()
 	client, ok := c.activeClients[leaderAddr]

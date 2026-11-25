@@ -40,7 +40,7 @@ func (engine *Engine) JobAssignByKey(ctx context.Context, jobKey int64, assignee
 	}
 	job.Assignee = assignee
 	if err := engine.persistence.SaveJob(ctx, job); err != nil {
-		return newEngineErrorf("failed to save job assignee for key: %d", jobKey)
+		return errors.Join(newEngineErrorf("failed to save job assignee for key: %d", jobKey), err)
 	}
 	return nil
 }

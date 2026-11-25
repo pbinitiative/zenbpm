@@ -58,9 +58,11 @@ const (
 	MethodNotAllowedCode
 	UnsupportedMediaTypeCode
 	PayloadTooLargeCode
-	// UnavailableCode marks a transient condition on the target node: the
-	// partition engine has not started (yet) or its store is not open. Such
-	// calls are safe to retry against the current partition leader.
+	// UnavailableCode marks a partition which cannot serve the request at the
+	// moment: it is still starting, has no known leader, or the node asked for
+	// it does not lead it (any more) or could not be reached. The condition
+	// passes. Whether a mutation may be repeated is the operation's own
+	// matter: the code does not say that nothing was written.
 	UnavailableCode
 )
 
@@ -126,8 +128,8 @@ func Conflict(err error) *ZenError {
 	return &ZenError{ConflictCode, err}
 }
 
-// Unavailable marks a transient failure on the target node (engine not yet
-// started, store not open) that the caller may retry.
+// Unavailable marks a transient failure to serve a partition, see
+// UnavailableCode.
 func Unavailable(err error) *ZenError {
 	return &ZenError{UnavailableCode, err}
 }
@@ -137,6 +139,17 @@ func Unavailable(err error) *ZenError {
 func IsUnavailable(err error) bool {
 	var zerr *ZenError
 	return errors.As(err, &zerr) && zerr.Code == UnavailableCode
+}
+
+// IsOutOfReach reports whether a failed gRPC call says the node could not be
+// reached or did not answer in time, rather than that it refused the call,
+// failed at it or does not know it. The node may have carried the call out.
+func IsOutOfReach(err error) bool {
+	switch status.Code(err) {
+	case codes.Unavailable, codes.DeadlineExceeded:
+		return true
+	}
+	return false
 }
 
 // IsConflict reports whether err (or any error it wraps) carries ConflictCode.

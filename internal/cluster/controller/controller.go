@@ -21,6 +21,7 @@ import (
 	"github.com/pbinitiative/zenbpm/internal/cluster/command/proto"
 	"github.com/pbinitiative/zenbpm/internal/cluster/partition"
 	"github.com/pbinitiative/zenbpm/internal/cluster/state"
+	"github.com/pbinitiative/zenbpm/internal/cluster/zenerr"
 	"github.com/pbinitiative/zenbpm/internal/config"
 	"github.com/pbinitiative/zenbpm/internal/safego"
 	"github.com/pbinitiative/zenbpm/internal/sql"
@@ -1278,14 +1279,27 @@ func (c *Controller) AllPartitionLeaderDBs(ctx context.Context) []*partition.DB 
 	return leaderQueries
 }
 
+// PartitionQueries returns the queries of the partition, nil unless this node
+// hosts it and completed its initialization.
 func (c *Controller) PartitionQueries(ctx context.Context, partitionId uint32) *sql.Queries {
+	partitionNode := c.InitializedPartition(ctx, partitionId)
+	if partitionNode == nil {
+		return nil
+	}
+	return partitionNode.DB.Queries
+}
+
+// InitializedPartition returns the partition, nil unless this node hosts it
+// and completed its initialization. Before that its database may lack the
+// schema or data, so that what it answers means nothing.
+func (c *Controller) InitializedPartition(_ context.Context, partitionId uint32) *partition.ZenPartitionNode {
 	c.partitionsMu.RLock()
 	defer c.partitionsMu.RUnlock()
 	partitionNode, ok := c.partitions[partitionId]
 	if !ok || !localPartitionInitialized(c.store.ClusterState(), c.store.ID(), partitionId) {
 		return nil
 	}
-	return partitionNode.DB.Queries
+	return partitionNode
 }
 
 func (c *Controller) GetPartition(ctx context.Context, partitionId uint32) *partition.ZenPartitionNode {
@@ -1296,7 +1310,8 @@ func (c *Controller) GetPartition(ctx context.Context, partitionId uint32) *part
 }
 
 // GetReadOnlyDB returns a database object preferably on partition where node is a follower
-// mostly used for resources spread across all partitions
+// mostly used for resources spread across all partitions. A node which
+// initialized none of its partitions yet is zenerr.Unavailable.
 func (c *Controller) GetReadOnlyDB(ctx context.Context) (*partition.DB, error) {
 	c.partitionsMu.RLock()
 	defer c.partitionsMu.RUnlock()
@@ -1311,7 +1326,7 @@ func (c *Controller) GetReadOnlyDB(ctx context.Context) (*partition.DB, error) {
 			return node.DB, nil
 		}
 	}
-	return nil, fmt.Errorf("no partition available to get read only database")
+	return nil, zenerr.Unavailable(fmt.Errorf("no partition available to get read only database"))
 }
 
 func localPartitionInitialized(clusterState state.Cluster, nodeID string, partitionID uint32) bool {

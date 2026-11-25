@@ -27,6 +27,21 @@ The REST API follows standard RESTful principles
 > therefore gets the oldest job, the first name or the fewest instances with an incident first; send
 > `sortOrder=desc` for the opposite.
 
+### Temporary unavailability
+
+While a node or the cluster starts, and while a partition changes its leader, requests which need that
+partition are answered with `503` and the code `UNAVAILABLE`. The condition passes: repeat the request later.
+
+A `503` to a request which changes something does not say that nothing was changed, as the change may have
+been applied before the partition became unavailable. Repeat it as the description of the operation says about
+a request whose outcome is unknown: completing a job, for example, is idempotent, and failing one is with its
+`deliveryToken`. Creating a process instance is not, so check for the instance, for example by its business
+key, before creating it again.
+
+> ⚠️ **Upgrade note:** releases up to and including 1.10.0 answered this condition with `500` or `502`,
+> depending on the endpoint, and listings of a cluster which had not formed a partition yet with an empty page.
+> A client which retries on these statuses has to retry on `503`.
+
 ## gRPC API
 
 The gRPC API provides similar functionality to the REST API but with the performance benefits of gRPC. It's defined using Protocol Buffers.

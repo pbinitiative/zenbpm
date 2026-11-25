@@ -105,7 +105,8 @@ func TestClientFailJobTellsARefusalFromAnUnavailableLeader(t *testing.T) {
 		{"negative retries", zenerr.BadRequest(errors.New("retries of job must not be negative, got -1")), ErrInvalidJobRequest},
 		{"unknown job", zenerr.NotFound(errors.New("job not found")), ErrJobNotFound},
 		{"job no longer waits", zenerr.Conflict(errors.New("job is already completed")), ErrJobInTerminalState},
-		{"node no longer leads the partition", zenerr.ClusterError(errors.New("this node does not lead its partition")), ErrLeaderUnavailable},
+		{"node no longer leads the partition", zenerr.Unavailable(errors.New("this node does not lead its partition")), ErrLeaderUnavailable},
+		{"node of an older version no longer leads the partition", zenerr.ClusterError(errors.New("this node does not lead its partition")), ErrLeaderUnavailable},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			leaderGRPC.failJobResponse = &proto.FailJobResponse{Error: tt.refusal.ToProtoError()}
@@ -174,7 +175,8 @@ func TestClientCompleteJobTellsARefusalFromAnUnavailableLeader(t *testing.T) {
 		{"job no longer waits", zenerr.Conflict(errors.New("job is already terminated")), ErrJobInTerminalState},
 		{"unknown job", zenerr.NotFound(errors.New("job not found")), ErrJobNotFound},
 		{"invalid request", zenerr.BadRequest(errors.New("variables exceed the limit")), ErrInvalidJobRequest},
-		{"node no longer leads the partition", zenerr.ClusterError(errors.New("this node does not lead its partition")), ErrLeaderUnavailable},
+		{"node no longer leads the partition", zenerr.Unavailable(errors.New("this node does not lead its partition")), ErrLeaderUnavailable},
+		{"node of an older version no longer leads the partition", zenerr.ClusterError(errors.New("this node does not lead its partition")), ErrLeaderUnavailable},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			leaderGRPC.completeJobResponse = &proto.CompleteJobResponse{Error: tt.refusal.ToProtoError()}

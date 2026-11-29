@@ -948,7 +948,7 @@ func resolvedStartTimers(req *proto.DeployProcessDefinitionRequest) []bpmn.Resol
 	for _, startTimer := range req.GetResolvedStartTimers() {
 		timer := bpmn.ResolvedStartTimer{ElementId: startTimer.GetElementId(), Cycle: startTimer.GetCycle()}
 		if startTimer.DueAtMillis != nil {
-			timer.DueAt = time.UnixMilli(startTimer.GetDueAtMillis())
+			timer.DueAt = new(time.UnixMilli(startTimer.GetDueAtMillis()))
 		}
 		resolved = append(resolved, timer)
 	}

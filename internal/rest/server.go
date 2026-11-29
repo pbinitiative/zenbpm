@@ -632,7 +632,10 @@ func (s *Server) CreateProcessDefinition(ctx context.Context, request public.Cre
 // resource the node refuses is a bad request. A node which cannot take the
 // deployment at the moment (zenerr.UnavailableCode) answers 503: the same
 // request is accepted later. It is reported like an internal error all the
-// same, as it may take a restart of the node to end.
+// same, as it may take a restart of the node to end. A deployment the cluster
+// could not route (zenerr.ClusterErrorCode), as one which found no leader of a
+// partition within the time it retries for, answers 502 like every other
+// request which could not be routed: a status to retry as well.
 func createProcessDefinitionErrorResponse(ctx context.Context, err error) public.CreateProcessDefinitionResponseObject {
 	var zerr *zenerr.ZenError
 	if !errors.As(err, &zerr) {
@@ -641,6 +644,8 @@ func createProcessDefinitionErrorResponse(ctx context.Context, err error) public
 	switch zerr.Code {
 	case zenerr.BadRequestCode:
 		return public.CreateProcessDefinition400JSONResponse(zerr.ToApiError())
+	case zenerr.ClusterErrorCode:
+		return public.CreateProcessDefinition502JSONResponse(zerr.ToApiError())
 	case zenerr.UnavailableCode:
 		return public.CreateProcessDefinition503JSONResponse(trackInternalServerError(ctx, zerr))
 	default:

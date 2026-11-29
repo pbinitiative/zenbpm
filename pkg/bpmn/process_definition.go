@@ -99,10 +99,12 @@ const putBackTimeout = 10 * time.Second
 // subscription at a time, and it decides so ahead of the batch (the pointer of
 // the message name), so a name this version takes over from an older one has to
 // be free before the batch is written. The message subscriptions of that older
-// version are then removed first, and put back when the batch fails. The timers
-// stay in the batch in any case. What is left is a node which stops between the
-// two writes, or a storage which takes neither the batch nor what is put back:
-// the message then starts no instance until the deployment is repeated.
+// version are then removed first, and put back when the batch fails, or when
+// their removal itself reports an error: it may have been made all the same.
+// The timers stay in the batch in any case. What is left is a node which stops
+// between the two writes, or a storage which takes neither the batch nor what
+// is put back: the message then starts no instance until the deployment is
+// repeated.
 func (engine *Engine) handOverProcessDefinitionSubscriptions(ctx context.Context, created storage.Batch, definition runtime.ProcessDefinition, pending runtime.ProcessDefinition, older []runtime.ProcessDefinition) error {
 	if len(older) == 0 {
 		return engine.flushProcessDefinitionSubscriptions(ctx, created, definition)
@@ -149,16 +151,26 @@ func (engine *Engine) handOverProcessDefinitionSubscriptions(ctx context.Context
 		return fmt.Errorf("failed to delete process definitions message subscriptions: %w", err)
 	}
 	if err := freed.Flush(ctx); err != nil {
-		return fmt.Errorf("failed to retire the message subscriptions of the older versions of process %s for definition %d: %w", definition.BpmnProcessId, definition.Key, err)
+		// a write may be made although it reports an error
+		err = fmt.Errorf("failed to retire the message subscriptions of the older versions of process %s for definition %d: %w", definition.BpmnProcessId, definition.Key, err)
+		return engine.putBackAfterFailedWrite(ctx, err, definition, held)
 	}
 	err = engine.flushProcessDefinitionSubscriptions(ctx, created, definition)
 	if err == nil {
 		return nil
 	}
-	if putBackErr := engine.putBackDefinitionMessageSubscriptions(ctx, held); putBackErr != nil {
-		return fmt.Errorf("%w; the message subscriptions of the older versions of process %s, removed for it, are not put back: %w", err, definition.BpmnProcessId, putBackErr)
+	return engine.putBackAfterFailedWrite(ctx, err, definition, held)
+}
+
+// putBackAfterFailedWrite puts back the message subscriptions of older versions
+// which the registration of the definition removed, or tried to remove, for a
+// write which failed with writeErr. It returns writeErr, which also says so
+// when they could not be put back.
+func (engine *Engine) putBackAfterFailedWrite(ctx context.Context, writeErr error, definition runtime.ProcessDefinition, held []runtime.MessageSubscription) error {
+	if err := engine.putBackDefinitionMessageSubscriptions(ctx, held); err != nil {
+		return fmt.Errorf("%w; the message subscriptions of the older versions of process %s, removed for it, are not put back: %w", writeErr, definition.BpmnProcessId, err)
 	}
-	return err
+	return writeErr
 }
 
 // flushProcessDefinitionSubscriptions writes the batch of the registration of
@@ -215,9 +227,9 @@ func (engine *Engine) activeDefinitionMessageSubscriptions(ctx context.Context, 
 }
 
 // putBackDefinitionMessageSubscriptions saves subscriptions which were removed
-// for a write which then failed. A message name which has a subscription
-// again is left to it: the write may have been made although it reported an
-// error.
+// for a write which then failed. A message name which has a subscription is
+// left to it: the write may have been made although it reported an error, and
+// a removal which reported one may not have been made.
 func (engine *Engine) putBackDefinitionMessageSubscriptions(ctx context.Context, subscriptions []runtime.MessageSubscription) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), putBackTimeout)
 	defer cancel()

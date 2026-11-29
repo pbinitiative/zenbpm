@@ -275,6 +275,52 @@ func TestRegistrationWhoseWriteWasMadeAfterAllPutsNothingBack(t *testing.T) {
 	assert.Len(t, definitionMessageSubscriptionsOf(t, store.Storage, 200), 1)
 }
 
+// The removal of that message subscription may itself report an error, and may
+// have been made all the same. The subscription is put back then as well, so
+// the message keeps starting instances of the previous version; where the
+// removal was not made, nothing is put back next to what is still there.
+func TestRegistrationWhoseRetirementFailsKeepsTheMessageStartOfThePreviousVersion(t *testing.T) {
+	for name, removedAllTheSame := range map[string]bool{
+		"the removal was made although it reported an error": true,
+		"the removal was not made":                           false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &refusingSubscriptionWrites{Storage: inmemory.NewStorage(), writeAllTheSame: removedAllTheSame}
+			engine := NewEngine(EngineWithStorage(store))
+			defer engine.Stop()
+			ctx := t.Context()
+			xml := dateAndMessageStartXML("scheduled-process", time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+
+			_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, xml, 100, 1)
+			require.NoError(t, err)
+			timers := timersOf(t, store.Storage, 100)
+			subscriptions := definitionMessageSubscriptionsOf(t, store.Storage, 100)
+			require.Len(t, timers, 1)
+			require.Len(t, subscriptions, 1)
+
+			store.refuseRetirement = true
+			_, err = engine.DeployProcessDefinitionWithSubscriptions(ctx, xml, 200, 2)
+			require.ErrorIs(t, err, errRefusedWrite)
+			require.ErrorContains(t, err, "failed to retire the message subscriptions of the older versions of process scheduled-process")
+			assert.NotContains(t, err.Error(), "are not put back")
+			kept := definitionMessageSubscriptionsOf(t, store.Storage, 100)
+			require.Len(t, kept, 1, "the previous version keeps its message start event")
+			assert.Equal(t, subscriptions[0].MessageSubscription().Key, kept[0].MessageSubscription().Key)
+			assert.Equal(t, timers, timersOf(t, store.Storage, 100), "the timer was never removed")
+			assert.Empty(t, timersOf(t, store.Storage, 200))
+			assert.Empty(t, definitionMessageSubscriptionsOf(t, store.Storage, 200))
+
+			store.refuseRetirement = false
+			_, err = engine.DeployProcessDefinitionWithSubscriptions(ctx, xml, 200, 2)
+			require.NoError(t, err)
+			assert.Empty(t, timersOf(t, store.Storage, 100))
+			assert.Empty(t, definitionMessageSubscriptionsOf(t, store.Storage, 100))
+			assert.Len(t, timersOf(t, store.Storage, 200), 1)
+			assert.Len(t, definitionMessageSubscriptionsOf(t, store.Storage, 200), 1)
+		})
+	}
+}
+
 var errRefusedWrite = errors.New("refused write")
 
 // refusingSubscriptionWrites reports an error for every batch which saves a
@@ -285,6 +331,10 @@ type refusingSubscriptionWrites struct {
 	*inmemory.Storage
 	refused         []int64
 	writeAllTheSame bool
+	// refuseRetirement reports an error for every batch which only removes
+	// message subscriptions of definitions, as the one which frees a message
+	// name ahead of the registration does
+	refuseRetirement bool
 	// flushes counts the batches written or refused since refuse was called
 	flushes int
 }
@@ -302,12 +352,22 @@ type refusedSubscriptionsBatch struct {
 	storage.Batch
 	store   *refusingSubscriptionWrites
 	refused bool
+	// saved and retired tell what the batch holds: a subscription it saves,
+	// message subscriptions of definitions it removes
+	saved   bool
+	retired bool
 }
 
 func (b *refusedSubscriptionsBatch) saves(definitionKey int64) {
+	b.saved = true
 	for _, refused := range b.store.refused {
 		b.refused = b.refused || refused == definitionKey
 	}
+}
+
+func (b *refusedSubscriptionsBatch) DeleteProcessDefinitionsMessageSubscriptions(ctx context.Context, definitionKeys []int64) error {
+	b.retired = true
+	return b.Batch.DeleteProcessDefinitionsMessageSubscriptions(ctx, definitionKeys)
 }
 
 func (b *refusedSubscriptionsBatch) SaveTimer(ctx context.Context, timer runtime.Timer) error {
@@ -322,6 +382,9 @@ func (b *refusedSubscriptionsBatch) SaveMessageSubscription(ctx context.Context,
 
 func (b *refusedSubscriptionsBatch) Flush(ctx context.Context) error {
 	b.store.flushes++
+	if b.store.refuseRetirement && b.retired && !b.saved {
+		b.refused = true
+	}
 	if !b.refused {
 		return b.Batch.Flush(ctx)
 	}

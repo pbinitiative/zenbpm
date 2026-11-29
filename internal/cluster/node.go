@@ -677,10 +677,10 @@ func (d *processDefinitionDeployer) deployOnce(ctx context.Context, identity bpm
 	startTimers := make([]*proto.ResolvedStartTimer, 0, len(identity.StartTimers))
 	for _, startTimer := range identity.StartTimers {
 		resolved := &proto.ResolvedStartTimer{ElementId: new(startTimer.ElementId)}
-		if startTimer.Cycle != "" {
-			resolved.Cycle = new(startTimer.Cycle)
-		} else {
+		if startTimer.DueAt != nil {
 			resolved.DueAtMillis = new(startTimer.DueAt.UnixMilli())
+		} else {
+			resolved.Cycle = new(startTimer.Cycle)
 		}
 		startTimers = append(startTimers, resolved)
 	}

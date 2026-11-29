@@ -1004,10 +1004,19 @@ func (engine *Engine) createTimerStartEventTimers(
 	var timer *runtime.Timer
 	switch {
 	case timerStartEventDefinition.TimeDate != nil:
-		// what the check of the deployment evaluated the expression to is
-		// taken as it is: evaluated again, it could come out otherwise
-		startTime := resolved.DueAt
-		if startTime.IsZero() || !timerStartEventDefinition.TimeDate.IsExpression() {
+		var startTime time.Time
+		if resolved.DueAt != nil && timerStartEventDefinition.TimeDate.IsExpression() {
+			// what the check of the deployment evaluated the expression to is
+			// taken as it is: evaluated again, it could come out otherwise.
+			// The node which checked held it to the years of a timer by its
+			// own time zone; this one, which keeps the timer and writes its
+			// moment, may be in another.
+			startTime = *resolved.DueAt
+			if err := checkTimerMoment(startTime); err != nil {
+				return unusableTimerResult(timerKindDate, startEvent.GetId(), timerStartEventDefinition.TimeDate,
+					startTime.Local().Format(time.RFC3339), err)
+			}
+		} else {
 			var err error
 			startTime, err = engine.timeDateOf(timerStartEventDefinition, startEvent.GetId(), variables)
 			if err != nil {

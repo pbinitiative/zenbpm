@@ -28,8 +28,8 @@ func (engine *Engine) LoadFromFile(ctx context.Context, filename string) (*runti
 // and returns ProcessInfo details for the deployed workflow.
 //
 // It stores the definition as the next version of its process and registers
-// no definition-level subscriptions: those of the previously newest version are
-// retired when the definition is stored, and the caller registers the new ones
+// no definition-level subscriptions: those of the older versions are retired
+// when the definition is stored, and the caller registers the new ones
 // with RegisterProcessDefinitionSubscriptions. A registration which fails then
 // leaves the process without start events until it is repeated, and it
 // evaluates the expression of a timer start event again, after the check made
@@ -105,9 +105,9 @@ func (engine *Engine) loadLocked(ctx context.Context, processInfo runtime.Proces
 // nothing is written.
 //
 // When the deployed version becomes the newest one of its process, the
-// definition-level subscriptions of the previously newest version are
-// retired, as any deployment does. The subscriptions of the new version are
-// not registered: only one partition owns them, which deploys with
+// definition-level subscriptions of the older versions are retired, as any
+// deployment does. The subscriptions of the new version are not registered:
+// only one partition owns them, which deploys with
 // DeployProcessDefinitionWithSubscriptions instead.
 //
 // The timer expressions of the definition are not checked again: the cluster
@@ -197,10 +197,11 @@ func (engine *Engine) deployLocked(ctx context.Context, processInfo runtime.Proc
 // definition holding the same version or version tag is refused with
 // storage.ErrUniqueConstraint before anything is written. When the definition
 // becomes the newest version of its process the definition-level
-// subscriptions of the previously newest one are retired with it, unless
-// retirePrevious is false: the caller then registers the subscriptions of the
-// new version, which retires those of every older one
-// (handOverProcessDefinitionSubscriptions).
+// subscriptions of every older one are retired with it, unless retirePrevious
+// is false: the caller then registers the subscriptions of the new version,
+// which retires them (handOverProcessDefinitionSubscriptions). A version
+// before the previously newest one holds subscriptions when the registration
+// of a version since failed.
 //
 // The callers hold definitionMu. Reporting the deployment to the exporters is
 // left to them, once the mutex is released: an exporter runs arbitrary code,
@@ -221,7 +222,12 @@ func (engine *Engine) storeProcessDefinitionVersion(ctx context.Context, definit
 	// batch, so neither can land without the other
 	batch := engine.persistence.NewBatch()
 	if previousLatest := latestProcessDefinition(existing); retirePrevious && previousLatest != nil && previousLatest.Version < definition.Version {
-		if err := queueProcessDefinitionSubscriptionsRetirement(ctx, batch, previousLatest.Key); err != nil {
+		// every stored version is older than the new newest one
+		olderKeys := make([]int64, 0, len(existing))
+		for i := range existing {
+			olderKeys = append(olderKeys, existing[i].Key)
+		}
+		if err := queueProcessDefinitionSubscriptionsRetirement(ctx, batch, olderKeys...); err != nil {
 			return nil, err
 		}
 	}

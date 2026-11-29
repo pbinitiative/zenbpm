@@ -141,6 +141,29 @@ func TestDeploymentRPCCreatesStartTimersFromWhatTheCheckEvaluated(t *testing.T) 
 	assert.Contains(t, resp.GetError().GetMessage(), `timeDate expression "=startAt" of element start evaluated to null`)
 }
 
+// The date a start expression evaluated to arrives as a date whatever moment
+// it is: the zero time is one as well, told apart from no date at all, so the
+// partition does not take it for nothing handed on and evaluate again.
+func TestResolvedStartTimersKeepWhetherADateWasHandedOn(t *testing.T) {
+	wire, err := gproto.Marshal(&proto.DeployProcessDefinitionRequest{ResolvedStartTimers: []*proto.ResolvedStartTimer{
+		{ElementId: new("zero-time"), DueAtMillis: new(time.Time{}.UnixMilli())},
+		{ElementId: new("cycle"), Cycle: new("R3/PT2H")},
+	}})
+	require.NoError(t, err)
+	var received proto.DeployProcessDefinitionRequest
+	require.NoError(t, gproto.Unmarshal(wire, &received))
+
+	resolved := resolvedStartTimers(&received)
+	require.Len(t, resolved, 2)
+	assert.Equal(t, "zero-time", resolved[0].ElementId)
+	require.NotNil(t, resolved[0].DueAt, "the zero time is a date which was handed on")
+	assert.True(t, resolved[0].DueAt.IsZero())
+	assert.Empty(t, resolved[0].Cycle)
+	assert.Equal(t, "cycle", resolved[1].ElementId)
+	assert.Nil(t, resolved[1].DueAt)
+	assert.Equal(t, "R3/PT2H", resolved[1].Cycle)
+}
+
 // startExpressionXML is a process whose start event carries the given timer
 // value.
 func startExpressionXML(processID string, timer string) []byte {

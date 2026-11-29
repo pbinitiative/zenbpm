@@ -694,7 +694,7 @@ func (fc *fakeDeployCluster) deploy(ctx context.Context, partitionId uint32, req
 		for _, resolved := range req.GetResolvedStartTimers() {
 			startTimer := bpmn.ResolvedStartTimer{ElementId: resolved.GetElementId(), Cycle: resolved.GetCycle()}
 			if resolved.DueAtMillis != nil {
-				startTimer.DueAt = time.UnixMilli(resolved.GetDueAtMillis())
+				startTimer.DueAt = new(time.UnixMilli(resolved.GetDueAtMillis()))
 			}
 			startTimers = append(startTimers, startTimer)
 		}

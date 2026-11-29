@@ -24,10 +24,10 @@ import (
 // With registerSubscriptions the definition-level subscriptions (timer and
 // message start events, instantiating receive tasks) are created, but only
 // when the imported definition is the newest version of its process. The
-// subscriptions of the previously newest definition are removed by that
-// registration, as a deployment does; without registerSubscriptions they
-// are removed when the definition is stored. A historical version never
-// touches subscriptions.
+// subscriptions of the older definitions are removed by that registration,
+// as a deployment does; without registerSubscriptions they are removed when
+// the definition is stored. A historical version never touches
+// subscriptions.
 func (engine *Engine) ImportProcessDefinition(ctx context.Context, xmlData []byte, key int64, version int32, registerSubscriptions bool) (*runtime.ProcessDefinition, error) {
 	if version < 1 {
 		return nil, fmt.Errorf("failed to import process definition %d: version must be positive, got %d", key, version)
@@ -66,7 +66,7 @@ func (engine *Engine) ImportProcessDefinition(ctx context.Context, xmlData []byt
 	previousLatest := latestProcessDefinition(existing)
 	latest := previousLatest == nil || previousLatest.Version < version
 	// where the subscriptions are registered below, the registration retires
-	// those of the previous version, in the batch which writes the new ones
+	// those of the older versions, in the batch which writes the new ones
 	if _, err := engine.storeProcessDefinitionVersion(ctx, definition, existing, !registerSubscriptions || !latest); err != nil {
 		return nil, fmt.Errorf("failed to import process definition %d: %w", key, err)
 	}

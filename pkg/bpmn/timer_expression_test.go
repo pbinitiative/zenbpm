@@ -1302,7 +1302,8 @@ func TestTimerExpressionOfProcessStartEventIsEvaluatedWithoutVariables(t *testin
 		require.NoError(t, err)
 		require.Len(t, identity.StartTimers, 1)
 		assert.Equal(t, "timerStartEvent_1234", identity.StartTimers[0].ElementId)
-		assert.WithinDuration(t, before.Add(time.Hour), identity.StartTimers[0].DueAt, 30*time.Second)
+		require.NotNil(t, identity.StartTimers[0].DueAt)
+		assert.WithinDuration(t, before.Add(time.Hour), *identity.StartTimers[0].DueAt, 30*time.Second)
 		assert.Empty(t, identity.StartTimers[0].Cycle)
 
 		identity, err = ParseProcessDefinitionIdentity(timerExpressionProcess(t, "timer-expression-process-start.bpmn",
@@ -1332,7 +1333,7 @@ func TestTimerExpressionOfProcessStartEventIsEvaluatedWithoutVariables(t *testin
 
 		date, err := engine.DeployProcessDefinitionWithSubscriptions(t.Context(),
 			timerExpressionProcess(t, "timer-expression-process-start.bpmn", processStartTimer, `<bpmn:timeDate xsi:type="bpmn:tFormalExpression">=startAt</bpmn:timeDate>`),
-			engine.generateKey(), 1, ResolvedStartTimer{ElementId: "timerStartEvent_1234", DueAt: dueAt})
+			engine.generateKey(), 1, ResolvedStartTimer{ElementId: "timerStartEvent_1234", DueAt: &dueAt})
 		require.NoError(t, err)
 		timers, err := store.FindProcessDefinitionTimers(t.Context(), date.Key, runtime.TimerStateCreated)
 		require.NoError(t, err)
@@ -1359,11 +1360,61 @@ func TestTimerExpressionOfProcessStartEventIsEvaluatedWithoutVariables(t *testin
 		}, 5*time.Second, 20*time.Millisecond)
 	})
 
+	// Whether a date was handed on is told apart from what it is: the first
+	// moment a timer can be due at is the zero time, and it is taken as it is
+	// like any other. The expression evaluates to null here, so evaluating it
+	// again would fail the registration.
+	t.Run("a date which is the zero time is handed on like any other", func(t *testing.T) {
+		original := time.Local
+		time.Local = time.UTC
+		t.Cleanup(func() { time.Local = original })
+		engine, store := newTimerExpressionEngine(t)
+
+		definition, err := engine.DeployProcessDefinitionWithSubscriptions(t.Context(),
+			timerExpressionProcess(t, "timer-expression-process-start.bpmn", processStartTimer, `<bpmn:timeDate xsi:type="bpmn:tFormalExpression">=startAt</bpmn:timeDate>`),
+			engine.generateKey(), 1, ResolvedStartTimer{ElementId: "timerStartEvent_1234", DueAt: &time.Time{}})
+		require.NoError(t, err)
+		timers, err := store.FindProcessDefinitionTimers(t.Context(), definition.Key, runtime.TimerStateCreated)
+		require.NoError(t, err)
+		require.Len(t, timers, 1)
+		assert.True(t, timers[0].DueAt.IsZero(), "due at %s", timers[0].DueAt)
+	})
+
+	// The node which keeps the timer holds what was handed on to the years of
+	// a timer by its own time zone, in which it writes the moment: the node
+	// which checked the deployment may be in another, where the same moment
+	// is in the year 9999 still. The expression is not evaluated for it.
+	t.Run("a date handed on is held to the years of a timer in the zone of this node", func(t *testing.T) {
+		original := time.Local
+		time.Local = time.FixedZone("east of UTC", 60*60)
+		t.Cleanup(func() { time.Local = original })
+		engine, store := newTimerExpressionEngine(t)
+		xml := timerExpressionProcess(t, "timer-expression-process-start.bpmn", processStartTimer, `<bpmn:timeDate xsi:type="bpmn:tFormalExpression">=startAt</bpmn:timeDate>`)
+
+		key := engine.generateKey()
+		_, err := engine.DeployProcessDefinitionWithSubscriptions(t.Context(), xml, key, 1,
+			ResolvedStartTimer{ElementId: "timerStartEvent_1234", DueAt: new(time.Date(9999, 12, 31, 23, 30, 0, 0, time.UTC))})
+		require.ErrorContains(t, err, "is stored, but its subscriptions are not registered")
+		require.ErrorContains(t, err, `evaluated to "10000-01-01T00:30:00+01:00", which puts the timer into the year 10000: a timer is due in the years 1 to 9999`)
+		assert.True(t, isTimerExpressionError(err))
+		timers, err := store.FindProcessDefinitionTimers(t.Context(), key, runtime.TimerStateCreated)
+		require.NoError(t, err)
+		assert.Empty(t, timers)
+
+		// the last moment which is in the year 9999 on this node as well
+		definition, err := engine.DeployProcessDefinitionWithSubscriptions(t.Context(), xml, engine.generateKey(), 2,
+			ResolvedStartTimer{ElementId: "timerStartEvent_1234", DueAt: new(time.Date(9999, 12, 31, 22, 59, 59, 0, time.UTC))})
+		require.NoError(t, err)
+		timers, err = store.FindProcessDefinitionTimers(t.Context(), definition.Key, runtime.TimerStateCreated)
+		require.NoError(t, err)
+		assert.Len(t, timers, 1)
+	})
+
 	t.Run("a literal is read from the model whatever is handed on", func(t *testing.T) {
 		engine, store := newTimerExpressionEngine(t)
 		definition, err := engine.DeployProcessDefinitionWithSubscriptions(t.Context(),
 			timerExpressionProcess(t, "timer-expression-process-start.bpmn", processStartTimer, `<bpmn:timeDate xsi:type="bpmn:tFormalExpression">2099-11-30T14:30:00+01:00</bpmn:timeDate>`),
-			engine.generateKey(), 1, ResolvedStartTimer{ElementId: "timerStartEvent_1234", DueAt: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)})
+			engine.generateKey(), 1, ResolvedStartTimer{ElementId: "timerStartEvent_1234", DueAt: new(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC))})
 		require.NoError(t, err)
 		timers, err := store.FindProcessDefinitionTimers(t.Context(), definition.Key, runtime.TimerStateCreated)
 		require.NoError(t, err)

@@ -44,9 +44,10 @@ type timerExpressionFeel struct {
 type ResolvedStartTimer struct {
 	// ElementId is the id of the start event.
 	ElementId string
-	// DueAt is the moment a timeDate expression evaluated to; zero for a
-	// timeCycle.
-	DueAt time.Time
+	// DueAt is the moment a timeDate expression evaluated to; nil for a
+	// timeCycle. Any moment may be handed on, also the zero time, so whether
+	// there is one is told apart from what it is.
+	DueAt *time.Time
 	// Cycle is the cycle a timeCycle expression evaluated to; empty for a
 	// timeDate.
 	Cycle string
@@ -579,7 +580,9 @@ func validateTimerExpression(feelRunner timerExpressionFeel, ref bpmn20.TimerDef
 	var err error
 	switch kind {
 	case timerKindDate:
-		resolved.DueAt, err = resolveTimeDate(feelRunner.evaluate, ref.ElementID, info, nil)
+		var dueAt time.Time
+		dueAt, err = resolveTimeDate(feelRunner.evaluate, ref.ElementID, info, nil)
+		resolved.DueAt = &dueAt
 	case timerKindCycle:
 		resolved.Cycle, _, err = resolveTimeCycle(feelRunner.evaluate, ref.ElementID, info, nil)
 	default:

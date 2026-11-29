@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"time"
 
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/model/bpmn20"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
@@ -16,19 +18,30 @@ import (
 //
 // Only the latest version of a process owns those subscriptions: a
 // definition that is not the latest version of its process (an allocation
-// delivered after a newer one) is left without any. The registration is
+// delivered after a newer one) is left without any, and the subscriptions
+// older versions still hold are retired in the batch which writes those of
+// this one (handOverProcessDefinitionSubscriptions). The registration is
 // idempotent: a start element that already has a subscription, in whatever
 // state, is not registered again, so a repeated deployment neither schedules
 // a start event twice nor re-arms one that already fired.
 func (engine *Engine) RegisterProcessDefinitionSubscriptions(ctx context.Context, processDefinitionKey int64) error {
+	return engine.registerProcessDefinitionSubscriptions(ctx, processDefinitionKey, nil)
+}
+
+// registerProcessDefinitionSubscriptions is RegisterProcessDefinitionSubscriptions
+// with what the expressions of the timer start events evaluated to when the
+// deployment was checked: see registerProcessDefinitionSubscriptionsLocked.
+func (engine *Engine) registerProcessDefinitionSubscriptions(ctx context.Context, processDefinitionKey int64, startTimers []ResolvedStartTimer) error {
 	engine.definitionMu.Lock()
 	defer engine.definitionMu.Unlock()
-	return engine.registerProcessDefinitionSubscriptionsLocked(ctx, processDefinitionKey)
+	return engine.registerProcessDefinitionSubscriptionsLocked(ctx, processDefinitionKey, startTimers)
 }
 
 // registerProcessDefinitionSubscriptionsLocked is RegisterProcessDefinitionSubscriptions
-// for callers that already hold definitionMu.
-func (engine *Engine) registerProcessDefinitionSubscriptionsLocked(ctx context.Context, processDefinitionKey int64) error {
+// for callers that already hold definitionMu. The timer of a start event
+// whose FEEL expression startTimers covers is created from what it holds; any
+// other expression is evaluated.
+func (engine *Engine) registerProcessDefinitionSubscriptionsLocked(ctx context.Context, processDefinitionKey int64, startTimers []ResolvedStartTimer) error {
 	processDefinition, err := engine.persistence.FindProcessDefinitionByKey(ctx, processDefinitionKey)
 	if err != nil {
 		return errors.Join(newEngineErrorf("no process definition with key %d was found (prior loaded into the engine)", processDefinitionKey), err)
@@ -46,7 +59,7 @@ func (engine *Engine) registerProcessDefinitionSubscriptionsLocked(ctx context.C
 	}
 
 	batch := engine.persistence.NewBatch()
-	err = engine.createStartEventSubscriptions(ctx, batch, unregistered.Definitions.Process, processDefinition, nil)
+	err = engine.createStartEventSubscriptions(ctx, batch, unregistered.Definitions.Process, processDefinition, nil, startTimers)
 	if err != nil {
 		return fmt.Errorf("failed to create subscriptions for start events of process definition %d: %w", processDefinitionKey, err)
 	}
@@ -59,11 +72,219 @@ func (engine *Engine) registerProcessDefinitionSubscriptionsLocked(ctx context.C
 		return fmt.Errorf("failed to create subscriptions for instantiating receive tasks of process definition %d: %w", processDefinitionKey, err)
 	}
 
-	err = batch.Flush(ctx)
+	older, err := engine.olderProcessDefinitions(ctx, processDefinition)
 	if err != nil {
-		return fmt.Errorf("failed to flush batch for process definition %d: %w", processDefinitionKey, err)
+		return err
+	}
+	return engine.handOverProcessDefinitionSubscriptions(ctx, batch, processDefinition, unregistered, older)
+}
+
+// putBackTimeout is how long the registration of a definition may take to put
+// back the message subscriptions it removed for a write which then failed. It
+// does not end with the request, which may be what failed the write.
+const putBackTimeout = 10 * time.Second
+
+// handOverProcessDefinitionSubscriptions writes created, the batch which holds
+// the definition-level subscriptions the definition has yet to get (those of
+// the start elements of pending), and retires those which older versions of
+// the process still hold. A deployment which did not leave them to the
+// registration retired them when it stored the definition, and nothing is
+// found.
+//
+// The retirement goes in the same batch, so neither is written without the
+// other: a registration which fails, whenever it does, leaves the process the
+// start events it had.
+//
+// One case cannot be written that way. The storage gives a message name to one
+// subscription at a time, and it decides so ahead of the batch (the pointer of
+// the message name), so a name this version takes over from an older one has to
+// be free before the batch is written. The message subscriptions of that older
+// version are then removed first, and put back when the batch fails. The timers
+// stay in the batch in any case. What is left is a node which stops between the
+// two writes, or a storage which takes neither the batch nor what is put back:
+// the message then starts no instance until the deployment is repeated.
+func (engine *Engine) handOverProcessDefinitionSubscriptions(ctx context.Context, created storage.Batch, definition runtime.ProcessDefinition, pending runtime.ProcessDefinition, older []runtime.ProcessDefinition) error {
+	if len(older) == 0 {
+		return engine.flushProcessDefinitionSubscriptions(ctx, created, definition)
+	}
+	olderKeys := make([]int64, 0, len(older))
+	for i := range older {
+		olderKeys = append(olderKeys, older[i].Key)
+	}
+	holders, err := engine.holdersOfTakenOverMessageNames(ctx, pending, older)
+	if err != nil {
+		return err
+	}
+	if len(holders) == 0 {
+		if err := queueProcessDefinitionSubscriptionsRetirement(ctx, created, olderKeys...); err != nil {
+			return err
+		}
+		return engine.flushProcessDefinitionSubscriptions(ctx, created, definition)
+	}
+
+	var holderKeys, otherKeys []int64
+	var held []runtime.MessageSubscription
+	for i := range older {
+		if !slices.Contains(holders, older[i].Key) {
+			otherKeys = append(otherKeys, older[i].Key)
+			continue
+		}
+		holderKeys = append(holderKeys, older[i].Key)
+		subscriptions, err := engine.activeDefinitionMessageSubscriptions(ctx, older[i])
+		if err != nil {
+			return err
+		}
+		held = append(held, subscriptions...)
+	}
+	if err := created.DeleteProcessDefinitionsTimers(ctx, olderKeys); err != nil {
+		return fmt.Errorf("failed to delete process definitions timers: %w", err)
+	}
+	if len(otherKeys) > 0 {
+		if err := created.DeleteProcessDefinitionsMessageSubscriptions(ctx, otherKeys); err != nil {
+			return fmt.Errorf("failed to delete process definitions message subscriptions: %w", err)
+		}
+	}
+	freed := engine.persistence.NewBatch()
+	if err := freed.DeleteProcessDefinitionsMessageSubscriptions(ctx, holderKeys); err != nil {
+		return fmt.Errorf("failed to delete process definitions message subscriptions: %w", err)
+	}
+	if err := freed.Flush(ctx); err != nil {
+		return fmt.Errorf("failed to retire the message subscriptions of the older versions of process %s for definition %d: %w", definition.BpmnProcessId, definition.Key, err)
+	}
+	err = engine.flushProcessDefinitionSubscriptions(ctx, created, definition)
+	if err == nil {
+		return nil
+	}
+	if putBackErr := engine.putBackDefinitionMessageSubscriptions(ctx, held); putBackErr != nil {
+		return fmt.Errorf("%w; the message subscriptions of the older versions of process %s, removed for it, are not put back: %w", err, definition.BpmnProcessId, putBackErr)
+	}
+	return err
+}
+
+// flushProcessDefinitionSubscriptions writes the batch of the registration of
+// the definition.
+func (engine *Engine) flushProcessDefinitionSubscriptions(ctx context.Context, batch storage.Batch, definition runtime.ProcessDefinition) error {
+	if err := batch.Flush(ctx); err != nil {
+		return fmt.Errorf("failed to flush batch for process definition %d: %w", definition.Key, err)
 	}
 	return nil
+}
+
+// holdersOfTakenOverMessageNames returns the keys of the older versions which
+// hold an active definition-level subscription for a message name pending
+// subscribes to.
+func (engine *Engine) holdersOfTakenOverMessageNames(ctx context.Context, pending runtime.ProcessDefinition, older []runtime.ProcessDefinition) ([]int64, error) {
+	var holders []int64
+	for _, start := range engine.messageStartsOf(pending) {
+		subscription, err := engine.persistence.FindMessageSubscriptionByName(ctx, start.messageName, nil, runtime.ActivityStateActive)
+		if errors.Is(err, storage.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to look up the subscription which holds message %s before registering subscriptions of definition %d: %w", start.messageName, pending.Key, err)
+		}
+		if _, definitionLevel := subscription.(*runtime.DefinitionMessageSubscription); !definitionLevel {
+			continue
+		}
+		holder := subscription.MessageSubscription().ProcessDefinitionKey
+		if slices.Contains(holders, holder) {
+			continue
+		}
+		if slices.ContainsFunc(older, func(version runtime.ProcessDefinition) bool { return version.Key == holder }) {
+			holders = append(holders, holder)
+		}
+	}
+	return holders, nil
+}
+
+// activeDefinitionMessageSubscriptions returns the definition-level message
+// subscriptions of the definition which are armed.
+func (engine *Engine) activeDefinitionMessageSubscriptions(ctx context.Context, definition runtime.ProcessDefinition) ([]runtime.MessageSubscription, error) {
+	var active []runtime.MessageSubscription
+	for _, start := range engine.messageStartsOf(definition) {
+		subscription, err := engine.persistence.FindDefinitionMessageSubscription(ctx, definition.Key, start.elementId, start.messageName, runtime.ActivityStateActive)
+		if errors.Is(err, storage.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to look up definition message subscription of element %s of definition %d: %w", start.elementId, definition.Key, err)
+		}
+		active = append(active, subscription)
+	}
+	return active, nil
+}
+
+// putBackDefinitionMessageSubscriptions saves subscriptions which were removed
+// for a write which then failed. A message name which has a subscription
+// again is left to it: the write may have been made although it reported an
+// error.
+func (engine *Engine) putBackDefinitionMessageSubscriptions(ctx context.Context, subscriptions []runtime.MessageSubscription) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), putBackTimeout)
+	defer cancel()
+	batch := engine.persistence.NewBatch()
+	putBack := false
+	for _, subscription := range subscriptions {
+		name := subscription.MessageSubscription().Name
+		_, err := engine.persistence.FindMessageSubscriptionByName(ctx, name, nil, runtime.ActivityStateActive)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, storage.ErrNotFound) {
+			return fmt.Errorf("failed to look up the subscription which holds message %s: %w", name, err)
+		}
+		if err := batch.SaveMessageSubscription(ctx, subscription); err != nil {
+			return fmt.Errorf("failed to save message subscription %d: %w", subscription.MessageSubscription().Key, err)
+		}
+		putBack = true
+	}
+	if !putBack {
+		return nil
+	}
+	return batch.Flush(ctx)
+}
+
+// messageStart is an element of a process which a message starts the process
+// at: a message start event or an instantiating receive task.
+type messageStart struct {
+	elementId   string
+	messageName string
+}
+
+// messageStartsOf lists what a message starts the process of the definition
+// at. An element whose message cannot be found in the definition is left out:
+// it has no subscription.
+func (engine *Engine) messageStartsOf(definition runtime.ProcessDefinition) []messageStart {
+	var starts []messageStart
+	for _, startEvent := range definition.Definitions.Process.StartEvents {
+		for _, eventDefinition := range startEvent.EventDefinitions {
+			messageDefinition, ok := eventDefinition.(bpmn20.TMessageEventDefinition)
+			if !ok {
+				continue
+			}
+			if name, err := engine.getMessageName(definition, messageDefinition); err == nil {
+				starts = append(starts, messageStart{elementId: startEvent.GetId(), messageName: name})
+			}
+		}
+	}
+	for _, receiveTask := range findInstantiatingReceiveTasks(&definition.Definitions.Process) {
+		name, err := engine.getMessageName(definition, bpmn20.TMessageEventDefinition{MessageRef: receiveTask.MessageRef})
+		if err == nil {
+			starts = append(starts, messageStart{elementId: receiveTask.GetId(), messageName: name})
+		}
+	}
+	return starts
+}
+
+// olderProcessDefinitions returns the versions of the process which are older
+// than the definition.
+func (engine *Engine) olderProcessDefinitions(ctx context.Context, definition runtime.ProcessDefinition) ([]runtime.ProcessDefinition, error) {
+	versions, err := engine.persistence.FindProcessDefinitionsById(ctx, definition.BpmnProcessId)
+	if err != nil {
+		return nil, fmt.Errorf("failed to find the versions of process %s before registering subscriptions of definition %d: %w", definition.BpmnProcessId, definition.Key, err)
+	}
+	return slices.DeleteFunc(versions, func(version runtime.ProcessDefinition) bool {
+		return version.Version >= definition.Version
+	}), nil
 }
 
 // unregisteredStartElements returns a copy of the definition whose process keeps

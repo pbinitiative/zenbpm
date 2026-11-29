@@ -83,4 +83,12 @@ func isTimerExpressionError(err error) bool {
 	return errors.As(err, &expressionErr)
 }
 
+// ErrTimerExpressionsNotChecked tells that a deployment was refused because
+// its timer expressions could not be checked, which says nothing about the
+// definition: the FEEL runner of the checks is still at work on an expression
+// given up earlier (feel.ErrEarlierExpressionStillRunning). The same
+// deployment is accepted once that work has ended, or the node is restarted,
+// so a caller reports it as a state of the node, not as a bad request.
+var ErrTimerExpressionsNotChecked = errors.New("the timer expressions of a deployment cannot be checked at the moment")
+
 var InvalidStateError = fmt.Errorf("InvalidStateError")

@@ -172,7 +172,7 @@ func (engine *Engine) renewStartEventTrigger(
 			if typed.TimeCycle == nil { // timeDate / timeDuration timers are one-shot per BPMN semantics and must NOT be renewed.
 				continue
 			}
-			if err := engine.createTimerStartEventTimers(ctx, batch, eventDef, startEvent, processDefinition.Key, nil, inFlightTriggeredTimerKey); err != nil {
+			if err := engine.createTimerStartEventTimers(ctx, batch, eventDef, startEvent, processDefinition.Key, nil, inFlightTriggeredTimerKey, nil); err != nil {
 				return fmt.Errorf("failed to re-create cycle timer for start event %s of definition %d: %w", startEvent.GetId(), processDefinition.Key, err)
 			}
 		default:

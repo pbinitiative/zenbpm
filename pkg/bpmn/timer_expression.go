@@ -28,6 +28,45 @@ const (
 // marks it in a BPMN attribute, against variables.
 type feelEvaluator func(expression string, variables map[string]any) (any, error)
 
+// timerExpressionFeel is the FEEL a deployment checks its timer expressions
+// with: the check of the syntax of an expression, and its evaluation.
+type timerExpressionFeel struct {
+	validate func(expression string) error
+	evaluate feelEvaluator
+}
+
+// ResolvedStartTimer is what the FEEL expression of a timer start event of the
+// process itself evaluated to when the deployment was checked
+// (ParseProcessDefinitionIdentity). The partition which creates the timer of
+// the start event takes it from here rather than evaluate the expression once
+// more: at a later moment and by another clock it could come out otherwise,
+// after the key and version of the definition are taken.
+type ResolvedStartTimer struct {
+	// ElementId is the id of the start event.
+	ElementId string
+	// DueAt is the moment a timeDate expression evaluated to; zero for a
+	// timeCycle.
+	DueAt time.Time
+	// Cycle is the cycle a timeCycle expression evaluated to; empty for a
+	// timeDate.
+	Cycle string
+}
+
+// resolvedStartTimerOf returns what the expression of the start event
+// evaluated to at the check of its deployment, nil when it was not handed on.
+func resolvedStartTimerOf(resolved []ResolvedStartTimer, elementId string) *ResolvedStartTimer {
+	for i := range resolved {
+		if resolved[i].ElementId == elementId {
+			return &resolved[i]
+		}
+	}
+	return nil
+}
+
+// standaloneFeel checks on the FEEL runner of the feel package, which needs no
+// engine.
+var standaloneFeel = timerExpressionFeel{validate: feel.ValidateExpression, evaluate: feel.Evaluate}
+
 // timerOffset is how far a timeDuration expression puts a timer from the
 // moment it is created: years, months, weeks and days, which move it by the
 // calendar the way a literal duration does, and the rest, which moves it by the
@@ -250,8 +289,8 @@ func resolveTimeCycle(evaluate feelEvaluator, elementId string, info *bpmn20.TTi
 }
 
 // cycleWithoutOccurrence is the error of a timeCycle expression which
-// evaluated to a cycle that is over, on an element whose token waits for the
-// timer: no timer would ever let it go on.
+// evaluated to a cycle that is over, on a catch event whose token only the
+// timer lets go on: nothing would ever do so.
 func cycleWithoutOccurrence(elementId string, info *bpmn20.TTimeInfo, cycle string) error {
 	return &TimerExpressionError{
 		Kind:       timerKindCycle,
@@ -460,11 +499,13 @@ func describeTimerResult(result any) string {
 // deployment, where there are no variables, so its expression is evaluated
 // here as well, against no variables: one which needs a variable evaluates to
 // null and the deployment is refused, instead of storing a definition whose
-// start event can never be armed.
+// start event can never be armed. What these expressions evaluated to is
+// returned, for the partition which creates the timers (ResolvedStartTimer).
 //
 // The checks run where no engine exists (see ParseProcessDefinitionIdentity),
-// hence the FEEL runner of the feel package.
-func validateTimerExpressions(definitions *bpmn20.TDefinitions) error {
+// hence the FEEL runner of the feel package (standaloneFeel).
+func validateTimerExpressions(definitions *bpmn20.TDefinitions, feelRunner timerExpressionFeel) ([]ResolvedStartTimer, error) {
+	var startTimers []ResolvedStartTimer
 	for _, ref := range definitions.TimerDefinitions() {
 		values := []struct {
 			kind string
@@ -478,12 +519,20 @@ func validateTimerExpressions(definitions *bpmn20.TDefinitions) error {
 			if !value.info.IsExpression() {
 				continue
 			}
-			if err := validateTimerExpression(ref, value.kind, value.info); err != nil {
-				return fmt.Errorf("invalid timer definition of element id=%q: %w", ref.ElementID, err)
+			startTimer, err := validateTimerExpression(feelRunner, ref, value.kind, value.info)
+			if err != nil {
+				if errors.Is(err, ErrTimerExpressionsNotChecked) {
+					// nothing is known of the definition, so it is not called invalid
+					return nil, fmt.Errorf("timer definition of element id=%q: %w", ref.ElementID, err)
+				}
+				return nil, fmt.Errorf("invalid timer definition of element id=%q: %w", ref.ElementID, err)
+			}
+			if startTimer != nil {
+				startTimers = append(startTimers, *startTimer)
 			}
 		}
 	}
-	return nil
+	return startTimers, nil
 }
 
 // maxTimerExpressionLength bounds a timer expression. The check of its syntax
@@ -495,46 +544,72 @@ func validateTimerExpressions(definitions *bpmn20.TDefinitions) error {
 // ordinary ones short.
 const maxTimerExpressionLength = 4000
 
-func validateTimerExpression(ref bpmn20.TimerDefinitionRef, kind string, info *bpmn20.TTimeInfo) error {
+// validateTimerExpression checks one timer value which is a FEEL expression.
+// For the start event of the process itself, whose expression it evaluates, it
+// returns what the expression evaluated to.
+func validateTimerExpression(feelRunner timerExpressionFeel, ref bpmn20.TimerDefinitionRef, kind string, info *bpmn20.TTimeInfo) (*ResolvedStartTimer, error) {
 	expression := info.Text()
 	source := strings.TrimSpace(strings.TrimPrefix(expression, "="))
 	if source == "" {
-		return &TimerExpressionError{Kind: kind, ElementId: ref.ElementID, Expression: expression, Reason: "is empty"}
+		return nil, &TimerExpressionError{Kind: kind, ElementId: ref.ElementID, Expression: expression, Reason: "is empty"}
 	}
 	if strings.HasPrefix(source, "=") {
 		// The FEEL parser takes "=x" as well, and it evaluates to null at runtime.
-		return &TimerExpressionError{Kind: kind, ElementId: ref.ElementID, Expression: expression, Reason: "starts with more than one '=': one marks an expression"}
+		return nil, &TimerExpressionError{Kind: kind, ElementId: ref.ElementID, Expression: expression, Reason: "starts with more than one '=': one marks an expression"}
 	}
 	if length := utf8.RuneCountInString(source); length > maxTimerExpressionLength {
 		// not quoted: it is too long to read in a message
-		return &TimerExpressionError{Kind: kind, ElementId: ref.ElementID, Expression: "=...",
+		return nil, &TimerExpressionError{Kind: kind, ElementId: ref.ElementID, Expression: "=...",
 			Reason: fmt.Sprintf("has %d characters, and a timer expression has at most %d", length, maxTimerExpressionLength)}
 	}
-	if err := feel.ValidateExpression(source); err != nil {
+	if err := feelRunner.validate(source); err != nil {
+		if notChecked := timerExpressionNotChecked(err); notChecked != nil {
+			return nil, notChecked
+		}
 		reason := "is not a valid FEEL expression"
-		if errors.Is(err, feel.ErrEvaluationTookTooLong) || errors.Is(err, feel.ErrEarlierExpressionStillRunning) {
+		if errors.Is(err, feel.ErrEvaluationTookTooLong) {
 			reason = "could not be checked; write it shorter or nested less deeply"
 		}
-		return &TimerExpressionError{Kind: kind, ElementId: ref.ElementID, Expression: expression, Reason: reason, Err: err}
+		return nil, &TimerExpressionError{Kind: kind, ElementId: ref.ElementID, Expression: expression, Reason: reason, Err: err}
 	}
 	if !ref.ProcessLevelStart {
-		return nil
+		return nil, nil
 	}
+	resolved := ResolvedStartTimer{ElementId: ref.ElementID}
 	var err error
 	switch kind {
 	case timerKindDate:
-		_, err = resolveTimeDate(feel.Evaluate, ref.ElementID, info, nil)
+		resolved.DueAt, err = resolveTimeDate(feelRunner.evaluate, ref.ElementID, info, nil)
 	case timerKindCycle:
-		_, _, err = resolveTimeCycle(feel.Evaluate, ref.ElementID, info, nil)
+		resolved.Cycle, _, err = resolveTimeCycle(feelRunner.evaluate, ref.ElementID, info, nil)
 	default:
 		// There is nothing a duration could be measured from. A literal
 		// timeDuration is refused only when its timer is created, after the
 		// definition is stored, which is what happened to it before.
-		return &TimerExpressionError{Kind: kind, ElementId: ref.ElementID, Expression: expression,
+		return nil, &TimerExpressionError{Kind: kind, ElementId: ref.ElementID, Expression: expression,
 			Reason: "is not supported on the start event of a process, which takes a timeDate or a timeCycle"}
 	}
-	if err != nil {
-		return fmt.Errorf("%w (the timer of the start event of a process is evaluated without variables)", err)
+	if notChecked := timerExpressionNotChecked(err); notChecked != nil {
+		return nil, notChecked
 	}
-	return nil
+	if err != nil {
+		return nil, fmt.Errorf("%w (the timer of the start event of a process is evaluated without variables)", err)
+	}
+	return &resolved, nil
+}
+
+// timerExpressionNotChecked is the error of a deployment whose timer
+// expression the FEEL runner refused unseen, being still at work on one given
+// up earlier (feel.ErrEarlierExpressionStillRunning); nil for any other error.
+// Of err only what the runner says is kept: the expression was not looked at,
+// so nothing names it as one which is invalid or failed to evaluate.
+func timerExpressionNotChecked(err error) error {
+	if !errors.Is(err, feel.ErrEarlierExpressionStillRunning) {
+		return nil
+	}
+	var notEvaluated *TimerExpressionError
+	if errors.As(err, &notEvaluated) && notEvaluated.Err != nil {
+		err = notEvaluated.Err
+	}
+	return fmt.Errorf("%w: %w", ErrTimerExpressionsNotChecked, err)
 }

@@ -592,7 +592,7 @@ func latestObservedProcessDefinition(observed []observedProcessDefinition) *obse
 func (d *processDefinitionDeployer) Deploy(ctx context.Context, data []byte, resourceName string) (int64, bool, error) {
 	identity, err := bpmn.ParseProcessDefinitionIdentity(data)
 	if err != nil {
-		return 0, false, zenerr.BadRequest(fmt.Errorf("failed to get process definition id: %w", err))
+		return 0, false, refusedDeploymentError(err)
 	}
 	if identity.ProcessId == "" {
 		return 0, false, zenerr.BadRequest(fmt.Errorf("failed to get process definition id: process id is empty"))
@@ -610,6 +610,17 @@ func (d *processDefinitionDeployer) Deploy(ctx context.Context, data []byte, res
 		return 0, false, zenerr.ClusterError(fmt.Errorf("the partitions were replaced by a cluster restore while process %s was being deployed; deploy again: %w", identity.ProcessId, err))
 	}
 	return key, existing, err
+}
+
+// refusedDeploymentError classifies the error of a resource which was refused
+// before anything was allocated. It is a bad request, unless the node could
+// not check the resource at all (bpmn.ErrTimerExpressionsNotChecked): that
+// says nothing about the resource, and the same request is accepted later.
+func refusedDeploymentError(err error) *zenerr.ZenError {
+	if errors.Is(err, bpmn.ErrTimerExpressionsNotChecked) {
+		return zenerr.Unavailable(fmt.Errorf("the process definition was not deployed, deploy it again later: %w", err))
+	}
+	return zenerr.BadRequest(fmt.Errorf("failed to get process definition id: %w", err))
 }
 
 // deployOnce runs one observation, allocation and fan-out. A fan-out refused
@@ -661,6 +672,19 @@ func (d *processDefinitionDeployer) deployOnce(ctx context.Context, identity bpm
 		return 0, false, err
 	}
 
+	// what the timer expressions of the start events evaluated to in the
+	// check above goes to the partition which creates their timers
+	startTimers := make([]*proto.ResolvedStartTimer, 0, len(identity.StartTimers))
+	for _, startTimer := range identity.StartTimers {
+		resolved := &proto.ResolvedStartTimer{ElementId: new(startTimer.ElementId)}
+		if startTimer.Cycle != "" {
+			resolved.Cycle = new(startTimer.Cycle)
+		} else {
+			resolved.DueAtMillis = new(startTimer.DueAt.UnixMilli())
+		}
+		startTimers = append(startTimers, resolved)
+	}
+
 	group, groupCtx := errgroup.WithContext(ctx)
 	for _, partitionId := range observation.partitionIDs {
 		group.Go(func() error {
@@ -675,6 +699,7 @@ func (d *processDefinitionDeployer) deployOnce(ctx context.Context, identity bpm
 				// definition-level subscriptions live on exactly one partition;
 				// engine recovery and restore reconciliation use the same rule
 				RegisterProcessDefinitionSubscriptions: new(observation.subscriptionPartition == partitionId),
+				ResolvedStartTimers:                    startTimers,
 			})
 		})
 	}

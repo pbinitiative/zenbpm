@@ -57,7 +57,7 @@ func TestTimeInfoTextOfParsedDefinition(t *testing.T) {
 	assert.True(t, definition.Timer.TimeDuration.IsExpression())
 	assert.Equal(t, "R3/PT10S", definition.Timer.TimeCycle.Text())
 	assert.False(t, definition.Timer.TimeCycle.IsExpression())
-	assert.Equal(t, "R3/PT10S", definition.Timer.TimeCycle.XMLText, "a literal is still read as it stands in the file")
+	assert.Equal(t, "R3/PT10S", definition.Timer.TimeCycle.XMLText, "XMLText keeps the content as it stands in the file")
 }
 
 func TestTimerDefinitionsWalksEveryElementWhichCarriesATimer(t *testing.T) {

@@ -25,7 +25,16 @@ func (engine *Engine) LoadFromFile(ctx context.Context, filename string) (*runti
 }
 
 // LoadFromBytes loads a given BPMN file by xmlData byte array into the engine
-// and returns ProcessInfo details for the deployed workflow
+// and returns ProcessInfo details for the deployed workflow.
+//
+// It stores the definition as the next version of its process and registers
+// no definition-level subscriptions: those of the previously newest version are
+// retired when the definition is stored, and the caller registers the new ones
+// with RegisterProcessDefinitionSubscriptions. A registration which fails then
+// leaves the process without start events until it is repeated, and it
+// evaluates the expression of a timer start event again, after the check made
+// here. A deployment whose key and version the cluster allocated has neither
+// drawback: see DeployProcessDefinitionWithSubscriptions.
 func (engine *Engine) LoadFromBytes(ctx context.Context, xmlData []byte, key int64) (*runtime.ProcessDefinition, error) {
 	def, err := engine.load(ctx, xmlData, key)
 	if err != nil {
@@ -35,7 +44,7 @@ func (engine *Engine) LoadFromBytes(ctx context.Context, xmlData []byte, key int
 }
 
 func (engine *Engine) load(ctx context.Context, xmlData []byte, key int64) (*runtime.ProcessDefinition, error) {
-	processInfo, err := parseProcessDefinitionForDeployment(xmlData, key)
+	processInfo, _, err := parseProcessDefinitionForDeployment(xmlData, key)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +84,7 @@ func (engine *Engine) loadLocked(ctx context.Context, processInfo runtime.Proces
 		}
 		processInfo.Version = latest.Version + 1
 	}
-	stored, err := engine.storeProcessDefinitionVersion(ctx, processInfo, processes)
+	stored, err := engine.storeProcessDefinitionVersion(ctx, processInfo, processes, true)
 	if err != nil {
 		return nil, false, err
 	}
@@ -97,13 +106,52 @@ func (engine *Engine) loadLocked(ctx context.Context, processInfo runtime.Proces
 //
 // When the deployed version becomes the newest one of its process, the
 // definition-level subscriptions of the previously newest version are
-// retired, as any deployment does. Registering the subscriptions of the new
-// version is left to the caller (only one partition owns them).
+// retired, as any deployment does. The subscriptions of the new version are
+// not registered: only one partition owns them, which deploys with
+// DeployProcessDefinitionWithSubscriptions instead.
 //
 // The timer expressions of the definition are not checked again: the cluster
 // checked them before it allocated the key and version (see
 // parseProcessDefinitionForAllocatedDeployment).
 func (engine *Engine) DeployProcessDefinition(ctx context.Context, xmlData []byte, key int64, version int32) (*runtime.ProcessDefinition, error) {
+	return engine.deployAllocated(ctx, xmlData, key, version, true)
+}
+
+// DeployProcessDefinitionWithSubscriptions is DeployProcessDefinition on the
+// partition which owns the definition-level subscriptions of the process: it
+// registers those of the deployed definition as well
+// (RegisterProcessDefinitionSubscriptions).
+//
+// Here the subscriptions of the previously newest version are not retired when
+// the definition is stored, but by the registration, in the batch which writes
+// the new ones (handOverProcessDefinitionSubscriptions). A registration which
+// fails, because a start event cannot be registered, as one whose timer value
+// cannot be read, or because the storage refuses the write, therefore leaves
+// the process the start events it had: its timers keep firing and its messages
+// keep starting instances, of the previous version. The definition is stored
+// all the same, as it is on every other partition, and the error says so. The
+// call is idempotent; repeated, it completes the registration.
+//
+// startTimers is what the FEEL expressions of the timer start events of the
+// process evaluated to when the deployment was checked
+// (ProcessDefinitionIdentity.StartTimers). Their timers are created from it;
+// an expression it does not cover is evaluated here.
+func (engine *Engine) DeployProcessDefinitionWithSubscriptions(ctx context.Context, xmlData []byte, key int64, version int32, startTimers ...ResolvedStartTimer) (*runtime.ProcessDefinition, error) {
+	stored, err := engine.deployAllocated(ctx, xmlData, key, version, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := engine.registerProcessDefinitionSubscriptions(ctx, key, startTimers); err != nil {
+		return nil, fmt.Errorf("process definition %d is stored, but its subscriptions are not registered: %w", key, err)
+	}
+	return stored, nil
+}
+
+// deployAllocated stores xmlData under the key and version the cluster
+// allocated. retirePrevious tells whether the subscriptions of the previously
+// newest version are retired with it, or left to the registration of the new
+// ones (see DeployProcessDefinitionWithSubscriptions).
+func (engine *Engine) deployAllocated(ctx context.Context, xmlData []byte, key int64, version int32, retirePrevious bool) (*runtime.ProcessDefinition, error) {
 	if version < 1 {
 		return nil, fmt.Errorf("failed to deploy process definition %d: version must be positive, got %d", key, version)
 	}
@@ -112,7 +160,7 @@ func (engine *Engine) DeployProcessDefinition(ctx context.Context, xmlData []byt
 		return nil, fmt.Errorf("failed to deploy process definition %d: %w", key, err)
 	}
 	processInfo.Version = version
-	stored, existing, err := engine.deployLocked(ctx, processInfo)
+	stored, existing, err := engine.deployLocked(ctx, processInfo, retirePrevious)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +173,7 @@ func (engine *Engine) DeployProcessDefinition(ctx context.Context, xmlData []byt
 // deployLocked stores the definition under the key and version it carries,
 // or returns the definition already stored under its key with existing=true.
 // It holds definitionMu for the read-check-save.
-func (engine *Engine) deployLocked(ctx context.Context, processInfo runtime.ProcessDefinition) (*runtime.ProcessDefinition, bool, error) {
+func (engine *Engine) deployLocked(ctx context.Context, processInfo runtime.ProcessDefinition, retirePrevious bool) (*runtime.ProcessDefinition, bool, error) {
 	engine.definitionMu.Lock()
 	defer engine.definitionMu.Unlock()
 	processes, err := engine.persistence.FindProcessDefinitionsById(ctx, processInfo.BpmnProcessId)
@@ -137,7 +185,7 @@ func (engine *Engine) deployLocked(ctx context.Context, processInfo runtime.Proc
 			return &processes[i], true, nil
 		}
 	}
-	stored, err := engine.storeProcessDefinitionVersion(ctx, processInfo, processes)
+	stored, err := engine.storeProcessDefinitionVersion(ctx, processInfo, processes, retirePrevious)
 	if err != nil {
 		return nil, false, err
 	}
@@ -149,13 +197,16 @@ func (engine *Engine) deployLocked(ctx context.Context, processInfo runtime.Proc
 // definition holding the same version or version tag is refused with
 // storage.ErrUniqueConstraint before anything is written. When the definition
 // becomes the newest version of its process the definition-level
-// subscriptions of the previously newest one are retired first.
+// subscriptions of the previously newest one are retired with it, unless
+// retirePrevious is false: the caller then registers the subscriptions of the
+// new version, which retires those of every older one
+// (handOverProcessDefinitionSubscriptions).
 //
 // The callers hold definitionMu. Reporting the deployment to the exporters is
 // left to them, once the mutex is released: an exporter runs arbitrary code,
 // which may call back into the engine (RegisterProcessDefinitionSubscriptions
 // takes the same mutex).
-func (engine *Engine) storeProcessDefinitionVersion(ctx context.Context, definition runtime.ProcessDefinition, existing []runtime.ProcessDefinition) (*runtime.ProcessDefinition, error) {
+func (engine *Engine) storeProcessDefinitionVersion(ctx context.Context, definition runtime.ProcessDefinition, existing []runtime.ProcessDefinition, retirePrevious bool) (*runtime.ProcessDefinition, error) {
 	for i := range existing {
 		other := &existing[i]
 		if other.Version == definition.Version {
@@ -169,8 +220,8 @@ func (engine *Engine) storeProcessDefinitionVersion(ctx context.Context, definit
 	// the retirement of the previous subscriptions and the save go in one
 	// batch, so neither can land without the other
 	batch := engine.persistence.NewBatch()
-	if previousLatest := latestProcessDefinition(existing); previousLatest != nil && previousLatest.Version < definition.Version {
-		if err := queueProcessDefinitionSubscriptionsRetirement(ctx, batch, previousLatest); err != nil {
+	if previousLatest := latestProcessDefinition(existing); retirePrevious && previousLatest != nil && previousLatest.Version < definition.Version {
+		if err := queueProcessDefinitionSubscriptionsRetirement(ctx, batch, previousLatest.Key); err != nil {
 			return nil, err
 		}
 	}
@@ -204,36 +255,43 @@ type ProcessDefinitionIdentity struct {
 	// Checksum is the MD5 of the raw BPMN bytes, the same fingerprint a
 	// deployed definition stores.
 	Checksum [16]byte
+	// StartTimers is what the FEEL expressions of the timer start events of
+	// the process evaluated to in this check; hand it to the partition which
+	// registers the subscriptions (DeployProcessDefinitionWithSubscriptions).
+	StartTimers []ResolvedStartTimer
 }
 
 // ParseProcessDefinitionIdentity reads the identity of a BPMN resource
 // without touching storage. It is the first step of a deployment, so a
 // resource a deployment must refuse is refused here already.
 func ParseProcessDefinitionIdentity(xmlData []byte) (ProcessDefinitionIdentity, error) {
-	definition, err := parseProcessDefinitionForDeployment(xmlData, 0)
+	definition, startTimers, err := parseProcessDefinitionForDeployment(xmlData, 0)
 	if err != nil {
 		return ProcessDefinitionIdentity{}, err
 	}
 	return ProcessDefinitionIdentity{
-		ProcessId:  definition.BpmnProcessId,
-		VersionTag: definition.VersionTag,
-		Checksum:   definition.BpmnChecksum,
+		ProcessId:   definition.BpmnProcessId,
+		VersionTag:  definition.VersionTag,
+		Checksum:    definition.BpmnChecksum,
+		StartTimers: startTimers,
 	}, nil
 }
 
 // parseProcessDefinitionForDeployment is parseProcessDefinition plus the checks
 // only a new deployment has to pass. The import of a definition another engine
 // stored (ImportProcessDefinition) parses without them: what is stored has to
-// keep loading whatever a later engine would refuse.
-func parseProcessDefinitionForDeployment(xmlData []byte, key int64) (runtime.ProcessDefinition, error) {
+// keep loading whatever a later engine would refuse. It also returns what the
+// expressions of the timer start events of the process evaluated to.
+func parseProcessDefinitionForDeployment(xmlData []byte, key int64) (runtime.ProcessDefinition, []ResolvedStartTimer, error) {
 	definition, err := parseProcessDefinitionForAllocatedDeployment(xmlData, key)
 	if err != nil {
-		return runtime.ProcessDefinition{}, err
+		return runtime.ProcessDefinition{}, nil, err
 	}
-	if err := validateTimerExpressions(&definition.Definitions); err != nil {
-		return runtime.ProcessDefinition{}, fmt.Errorf("failed to deploy process %s: %w", definition.BpmnProcessId, err)
+	startTimers, err := validateTimerExpressions(&definition.Definitions, standaloneFeel)
+	if err != nil {
+		return runtime.ProcessDefinition{}, nil, fmt.Errorf("failed to deploy process %s: %w", definition.BpmnProcessId, err)
 	}
-	return definition, nil
+	return definition, startTimers, nil
 }
 
 // parseProcessDefinitionForAllocatedDeployment is parseProcessDefinitionForDeployment
@@ -244,6 +302,14 @@ func parseProcessDefinitionForDeployment(xmlData []byte, key int64) (runtime.Pro
 // evaluates the expression of the start event of the process, which may read
 // the clock: made again on a partition it may come out otherwise, after the
 // version is taken, and fail the deployment with a technical error.
+//
+// What the expression of a timer start event evaluated to in that check
+// travels with the deployment (ProcessDefinitionIdentity.StartTimers), and the
+// partition which registers the start events creates the timer from it
+// (DeployProcessDefinitionWithSubscriptions) rather than evaluate again. Only
+// where nothing was handed on, as for a definition which is imported, or
+// deployed by a node of an earlier version, does the partition evaluate the
+// expression itself (createTimerStartEventTimers).
 func parseProcessDefinitionForAllocatedDeployment(xmlData []byte, key int64) (runtime.ProcessDefinition, error) {
 	definition, err := parseProcessDefinition(xmlData, key)
 	if err != nil {
@@ -308,12 +374,15 @@ func extractProcessVersionTag(xmlData []byte) (string, error) {
 }
 
 // queueProcessDefinitionSubscriptionsRetirement queues the removal of the
-// definition-level subscriptions of the definition on the batch.
-func queueProcessDefinitionSubscriptionsRetirement(ctx context.Context, batch storage.Batch, definition *runtime.ProcessDefinition) error {
-	if err := batch.DeleteProcessDefinitionsTimers(ctx, []int64{definition.Key}); err != nil {
+// definition-level subscriptions of the definitions on the batch.
+func queueProcessDefinitionSubscriptionsRetirement(ctx context.Context, batch storage.Batch, definitionKeys ...int64) error {
+	if len(definitionKeys) == 0 {
+		return nil
+	}
+	if err := batch.DeleteProcessDefinitionsTimers(ctx, definitionKeys); err != nil {
 		return fmt.Errorf("failed to delete process definitions timers: %w", err)
 	}
-	if err := batch.DeleteProcessDefinitionsMessageSubscriptions(ctx, []int64{definition.Key}); err != nil {
+	if err := batch.DeleteProcessDefinitionsMessageSubscriptions(ctx, definitionKeys); err != nil {
 		return fmt.Errorf("failed to delete process definitions message subscriptions: %w", err)
 	}
 	return nil

@@ -104,6 +104,35 @@ func TestImportProcessDefinitionRetryRegistersMissingSubscriptions(t *testing.T)
 	assert.Len(t, timersOf(t, store, 100), 1, "a further retry registers nothing twice")
 }
 
+// An import which registers subscriptions retires those of the previous
+// version with that registration: when it fails, the previous version keeps
+// them; where no subscriptions are registered they go when the definition is
+// stored.
+func TestImportProcessDefinitionRetiresPreviousSubscriptionsWithTheRegistration(t *testing.T) {
+	store := inmemory.NewStorage()
+	engine := NewEngine(EngineWithStorage(store))
+	defer engine.Stop()
+	ctx := t.Context()
+
+	_, err := engine.ImportProcessDefinition(ctx, timerStartXML("imported-process", "PT1H"), 100, 1, true)
+	require.NoError(t, err)
+	require.Len(t, timersOf(t, store, 100), 1)
+
+	_, err = engine.ImportProcessDefinition(ctx, timerStartXML("imported-process", "no period"), 200, 2, true)
+	require.Error(t, err, "the cycle of version 2 cannot be read")
+	assert.Len(t, timersOf(t, store, 100), 1, "the previous version keeps its timer")
+	assert.Empty(t, timersOf(t, store, 200))
+
+	_, err = engine.ImportProcessDefinition(ctx, timerStartXML("imported-process", "PT3H"), 300, 3, true)
+	require.NoError(t, err)
+	assert.Empty(t, timersOf(t, store, 100))
+	assert.Len(t, timersOf(t, store, 300), 1)
+
+	_, err = engine.ImportProcessDefinition(ctx, timerStartXML("imported-process", "PT4H"), 400, 4, false)
+	require.NoError(t, err)
+	assert.Empty(t, timersOf(t, store, 300), "without a registration the previous subscriptions go with the save")
+}
+
 func TestImportProcessDefinitionDoesNotRegisterSubscriptionsWhenNotAsked(t *testing.T) {
 	store := inmemory.NewStorage()
 	engine := NewEngine(EngineWithStorage(store))

@@ -125,8 +125,9 @@ func parseISORepeatingInterval(expr string) (cycleSpec, error) {
 		}
 		start, shifted := shiftBackTimes(secondTime, firstDuration, shifts)
 		if reps > 0 {
-			// The repetitions before the year 1, which have passed long
-			// ago, are left out: the cycle begins with the first one after.
+			// Repetitions the count back left out, which have passed long
+			// ago (see shiftBackTimes), are not counted: the cycle begins
+			// with the first one after them.
 			spec.repetitions = reps - (shifts - shifted)
 		}
 		spec.start = start
@@ -196,12 +197,37 @@ func shiftBack(t time.Time, d duration.Duration) time.Time {
 	return t.AddDate(-d.Y, -d.M, -(d.W*7 + d.D))
 }
 
-// shiftBackTimes is shiftBack applied a number of times, but never back
-// before the year 1, and how many times it was applied. The number comes with
-// the cycle, as the repetitions of R[n]/<duration>/<end>, so the work must not
-// grow with it: a period of hours, minutes and seconds is taken off many times
-// at once, and a period of the calendar, which has to be stepped by, is at
-// least a day, which bounds the steps back to the year 1.
+// maxCalendarStepsBack is how many periods of the calendar shiftBackTimes
+// takes off one by one wherever they lead, as every cycle was counted back
+// before there was a bound. It is far beyond the repetitions a model gives a
+// cycle, and still little work. What a longer count comes to is told with the
+// cycle forms in the reference of the timer events.
+const maxCalendarStepsBack = 100_000
+
+// shiftBackTimes is shiftBack applied a number of times, and how many times it
+// was applied. The number comes with the cycle, as the repetitions of
+// R[n]/<duration>/<end>, so the work must not grow with it without bound.
+//
+// A period of hours, minutes and seconds is taken off many times at once, and
+// not back before the year 1: the occurrences left out have passed long ago,
+// and those which follow fall where they did, as such a period is the same
+// length wherever it is taken off.
+//
+// A period of the calendar has to be stepped by, and a step back is not undone
+// by a step forward: 29 February less a year is 1 March, and stays 1 March a
+// year later. Where the count back ends therefore decides when the cycle is
+// due, so up to maxCalendarStepsBack steps it ends where it always did, also
+// before the year 1. Beyond those it stops at the year 1, which a period of at
+// least a day reaches in a bounded number of steps.
+//
+// The stop keeps a cycle due when it would be without it as long as its steps
+// are undone from the year 1 on. Those of a period of days or weeks, with or
+// without a time, always are. Those of whole months or years are once a step
+// has moved the day of the month (31 January less a month is 1 December),
+// which one of the first steps back from the end does unless the period is
+// decades long. A period which mixes months or years with days or a time
+// keeps moving it, and such a cycle with more than maxCalendarStepsBack
+// repetitions may be due on other days than an unbounded count would make it.
 func shiftBackTimes(t time.Time, d duration.Duration, times int) (time.Time, int) {
 	shifted := 0
 	if !hasCalendarPart(d) {
@@ -219,6 +245,12 @@ func shiftBackTimes(t time.Time, d duration.Duration, times int) (time.Time, int
 			shifted += int(steps)
 		}
 		return t, shifted
+	}
+	if times <= maxCalendarStepsBack {
+		for range times {
+			t = shiftBack(t, d)
+		}
+		return t, times
 	}
 	for shifted < times {
 		previous := shiftBack(t, d)
@@ -266,8 +298,8 @@ func findCycleValue(timerDef bpmn20.TTimerEventDefinition) (cycleSpec, error) {
 	if timerDef.TimeCycle == nil {
 		return cycleSpec{}, fmt.Errorf("timerDef.TimeCycle is nil")
 	}
-	cycleStr := timerDef.TimeCycle.XMLText
-	if len(strings.TrimSpace(cycleStr)) == 0 {
+	cycleStr := timerDef.TimeCycle.Text()
+	if cycleStr == "" {
 		id := "<unknown>"
 		if timerDef.Id != nil {
 			id = *timerDef.Id
@@ -319,8 +351,10 @@ func (c cycleSpec) nextDueAt(now time.Time, consumedOccurrences int, firstDueFal
 	// Occurrences which have passed are skipped. How many there are comes with
 	// the cycle, as its start and its period, so they are not walked one by
 	// one where that can be avoided: a period of the clock is skipped by
-	// division. A period of the calendar is at least a day, which bounds the
-	// steps from any start to now.
+	// division. A period of the calendar is stepped by. It is at least a day,
+	// and a cycle begins no earlier than the year 1 or, when it is counted
+	// back from its end, maxCalendarStepsBack periods before that (see
+	// shiftBackTimes), which bounds the steps to now.
 	clockPeriod, hasClockPeriod := c.clockPeriod()
 	for !due.After(now) {
 		steps := 1
@@ -535,7 +569,10 @@ func (engine *Engine) findCycleTimersByState(ctx context.Context, processDefinit
 // A timeCycle which is a FEEL expression is evaluated against variables when
 // the first timer of the cycle is created; every later timer takes the cycle
 // the earlier ones carry (runtime.Timer.ResolvedCycle), so a renewal neither
-// needs the variables nor follows a change of them.
+// needs the variables nor follows a change of them. resolvedCycle is the cycle
+// the expression evaluated to already, when the deployment of a process start
+// event was checked (ResolvedStartTimer); with it the first timer does not
+// evaluate either. Empty where there is none.
 func (engine *Engine) createCycleStartTimer(
 	ctx context.Context,
 	processDefinitionKey int64,
@@ -544,6 +581,7 @@ func (engine *Engine) createCycleStartTimer(
 	timerDef bpmn20.TTimerEventDefinition,
 	inFlightTriggeredTimerKey *int64,
 	variables map[string]any,
+	resolvedCycle string,
 ) (*runtime.Timer, error) {
 	stats, err := engine.cycleTimerStats(ctx, processDefinitionKey, processInstanceKey, elementId, inFlightTriggeredTimerKey)
 	if err != nil {
@@ -552,7 +590,11 @@ func (engine *Engine) createCycleStartTimer(
 	if stats.createdExists {
 		return nil, nil
 	}
-	spec, resolvedCycle, err := engine.timeCycleOf(timerDef, elementId, stats.resolvedCycle, variables)
+	carried := stats.resolvedCycle
+	if carried == "" {
+		carried = resolvedCycle
+	}
+	spec, resolvedCycle, err := engine.timeCycleOf(timerDef, elementId, carried, variables)
 	if err != nil {
 		return nil, err
 	}

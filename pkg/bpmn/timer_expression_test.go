@@ -9,6 +9,7 @@ import (
 
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/model/bpmn20"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
+	"github.com/pbinitiative/zenbpm/pkg/script"
 	"github.com/pbinitiative/zenbpm/pkg/script/feel"
 	"github.com/pbinitiative/zenbpm/pkg/storage/inmemory"
 	"github.com/stretchr/testify/assert"
@@ -410,6 +411,59 @@ func TestTimerLiteralOfCatchEventIsReadAsBefore(t *testing.T) {
 	assert.Empty(t, timers[0].ResolvedCycle)
 }
 
+// A literal is read the way an expression is told from one: as its author
+// wrote it, whatever the file wraps it in. A CDATA section, a comment or the
+// line breaks of a formatted file around the value are not part of it.
+func TestTimerLiteralIsReadWithoutWhatTheFileWrapsItIn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		timer string
+		isDue func(timer runtime.Timer) bool
+	}{
+		"a duration in a CDATA section": {
+			timer: `<bpmn:timeDuration xsi:type="bpmn:tFormalExpression"><![CDATA[PT1H]]></bpmn:timeDuration>`,
+			isDue: func(timer runtime.Timer) bool { return timer.DueAt.Sub(timer.CreatedAt) == time.Hour },
+		},
+		"a duration on a line of its own": {
+			timer: "<bpmn:timeDuration xsi:type=\"bpmn:tFormalExpression\">\n          PT1H\n        </bpmn:timeDuration>",
+			isDue: func(timer runtime.Timer) bool { return timer.DueAt.Sub(timer.CreatedAt) == time.Hour },
+		},
+		"a date in a CDATA section": {
+			timer: `<bpmn:timeDate xsi:type="bpmn:tFormalExpression"><![CDATA[2099-11-30T14:30:00+01:00]]></bpmn:timeDate>`,
+			isDue: func(timer runtime.Timer) bool {
+				return time.Date(2099, 11, 30, 13, 30, 0, 0, time.UTC).Equal(timer.DueAt)
+			},
+		},
+		"a date after a comment, with space around": {
+			timer: `<bpmn:timeDate xsi:type="bpmn:tFormalExpression"><!-- the deadline --> 2099-11-30T14:30:00+01:00 </bpmn:timeDate>`,
+			isDue: func(timer runtime.Timer) bool {
+				return time.Date(2099, 11, 30, 13, 30, 0, 0, time.UTC).Equal(timer.DueAt)
+			},
+		},
+		"a cycle in a CDATA section": {
+			timer: `<bpmn:timeCycle xsi:type="bpmn:tFormalExpression"><![CDATA[R3/PT1H]]></bpmn:timeCycle>`,
+			isDue: func(timer runtime.Timer) bool { return timer.DueAt.Sub(timer.CreatedAt) == time.Hour },
+		},
+		"a cron expression after a comment": {
+			timer: `<bpmn:timeCycle xsi:type="bpmn:tFormalExpression"><!-- nightly -->0 2 * * *</bpmn:timeCycle>`,
+			isDue: func(timer runtime.Timer) bool {
+				return timer.DueAt.After(timer.CreatedAt) && timer.DueAt.Hour() == 2 && timer.DueAt.Minute() == 0
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			engine, store := newTimerExpressionEngine(t)
+			definition := deployTimerExpressionProcess(t, engine, "timer-expression-catch-event.bpmn", catchEventTimer, tc.timer)
+
+			instance, err := engine.CreateInstanceByKey(t.Context(), definition.Key, nil)
+			require.NoError(t, err)
+
+			timer := requireCreatedTimer(t, store, instance.ProcessInstance().Key, "timer-catch-event")
+			assert.True(t, tc.isDue(timer), "due at %s, created at %s", timer.DueAt, timer.CreatedAt)
+			assert.Empty(t, timer.ResolvedCycle, "a literal is read from the model each time")
+		})
+	}
+}
+
 func TestTimerExpressionWhichDoesNotEvaluateIsAnIncidentToResolve(t *testing.T) {
 	for name, tc := range map[string]struct {
 		variables map[string]any
@@ -682,19 +736,104 @@ func TestTimeCycleExpressionWithManyPassedOccurrencesCreatesItsTimer(t *testing.
 	}
 }
 
-// The token of an event-based gateway waits for the timer as that of a catch
-// event does, so a cycle which is over is an incident there as well.
-func TestTimeCycleExpressionOfEventBasedGatewayWhichIsOverIsAnIncident(t *testing.T) {
-	engine, store := newTimerExpressionEngine(t)
-	definition := deployTimerExpressionProcess(t, engine, "timer-expression-event-based-gateway.bpmn",
-		`<bpmn:timeDuration xsi:type="bpmn:tFormalExpression">=waitFor</bpmn:timeDuration>`,
-		`<bpmn:timeCycle xsi:type="bpmn:tFormalExpression">=waitFor</bpmn:timeCycle>`)
+// The token of an event-based gateway waits for the events of its other
+// branches as well. A timer branch whose cycle is over has no timer to give,
+// and that is all: the gateway goes on waiting for the message, as it does for
+// a literal.
+func TestTimeCycleExpressionOfEventBasedGatewayWhichIsOverLeavesTheOtherBranchesWaiting(t *testing.T) {
+	const spentCycle = "R1/2020-01-01T00:00:00Z/PT1H"
+	for name, timer := range map[string]string{
+		"an expression": `<bpmn:timeCycle xsi:type="bpmn:tFormalExpression">=waitFor</bpmn:timeCycle>`,
+		"a literal":     `<bpmn:timeCycle xsi:type="bpmn:tFormalExpression">` + spentCycle + `</bpmn:timeCycle>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			engine, store := newTimerExpressionEngine(t)
+			definition := deployTimerExpressionProcess(t, engine, "timer-expression-event-based-gateway.bpmn",
+				`<bpmn:timeDuration xsi:type="bpmn:tFormalExpression">=waitFor</bpmn:timeDuration>`, timer)
 
-	instance, err := engine.CreateInstanceByKey(t.Context(), definition.Key, map[string]any{"waitFor": "R1/2020-01-01T00:00:00Z/PT1H"})
-	require.ErrorContains(t, err, `timeCycle expression "=waitFor" of element timer1 evaluated to "R1/2020-01-01T00:00:00Z/PT1H", a cycle which has no occurrence left`)
-	incidents, err := store.FindIncidentsByProcessInstanceKey(t.Context(), instance.ProcessInstance().Key)
-	require.NoError(t, err)
-	require.Len(t, incidents, 1)
+			instance, err := engine.CreateInstanceByKey(t.Context(), definition.Key, map[string]any{"waitFor": spentCycle})
+			require.NoError(t, err)
+			processInstanceKey := instance.ProcessInstance().Key
+
+			incidents, err := store.FindIncidentsByProcessInstanceKey(t.Context(), processInstanceKey)
+			require.NoError(t, err)
+			assert.Empty(t, incidents)
+			timers, err := store.FindProcessInstanceTimers(t.Context(), processInstanceKey, runtime.TimerStateCreated)
+			require.NoError(t, err)
+			assert.Empty(t, timers)
+			subscriptions, err := store.FindProcessInstanceMessageSubscriptions(t.Context(), processInstanceKey, runtime.ActivityStateActive)
+			require.NoError(t, err)
+			assert.Len(t, subscriptions, 1, "the message branch is subscribed to")
+			assert.Equal(t, runtime.ActivityStateActive, instance.ProcessInstance().State)
+		})
+	}
+}
+
+// A gateway whose branches are all timers with a cycle which is over waits for
+// nothing: no event would ever let its token go on. For a cycle an expression
+// evaluated to that is an incident, as on a catch event the token arrived at,
+// and resolving it with a cycle which goes on arms the gateway.
+func TestTimeCycleExpressionOfEventBasedGatewayWithNoBranchLeftToWaitForIsAnIncident(t *testing.T) {
+	const spentCycle = "R1/2020-01-01T00:00:00Z/PT1H"
+	const messageBranch = `<bpmn:messageEventDefinition id="MessageEventDefinition_1gyy1p0" messageRef="Message_1ah4t8u" />`
+	const secondTimerBranch = `<bpmn:timerEventDefinition id="TimerEventDefinition_second"><bpmn:timeCycle xsi:type="bpmn:tFormalExpression">=otherwise</bpmn:timeCycle></bpmn:timerEventDefinition>`
+	deploy := func(t *testing.T, engine *Engine) *runtime.ProcessDefinition {
+		return deployTimerExpressionProcess(t, engine, "timer-expression-event-based-gateway.bpmn",
+			`<bpmn:timeDuration xsi:type="bpmn:tFormalExpression">=waitFor</bpmn:timeDuration>`,
+			`<bpmn:timeCycle xsi:type="bpmn:tFormalExpression">=waitFor</bpmn:timeCycle>`,
+			messageBranch, secondTimerBranch)
+	}
+
+	t.Run("every branch is over", func(t *testing.T) {
+		engine, store := newTimerExpressionEngine(t)
+		definition := deploy(t, engine)
+		evaluated := &countedFeelEvaluations{FeelRuntime: engine.feelRuntime, count: map[string]int{}}
+		engine.feelRuntime = evaluated
+
+		instance, err := engine.CreateInstanceByKey(t.Context(), definition.Key, map[string]any{"waitFor": spentCycle, "otherwise": spentCycle})
+		require.ErrorContains(t, err, `timeCycle expression "=waitFor" of element timer1 evaluated to "R1/2020-01-01T00:00:00Z/PT1H", a cycle which has no occurrence left`)
+		assert.Equal(t, map[string]int{"waitFor": 1, "otherwise": 1}, evaluated.count, "the incident is what the expressions evaluated to: they are not evaluated again for it")
+		engine.feelRuntime = evaluated.FeelRuntime
+		processInstanceKey := instance.ProcessInstance().Key
+		incidents, err := store.FindIncidentsByProcessInstanceKey(t.Context(), processInstanceKey)
+		require.NoError(t, err)
+		require.Len(t, incidents, 1)
+		timers, err := store.FindProcessInstanceTimers(t.Context(), processInstanceKey, runtime.TimerStateCreated)
+		require.NoError(t, err)
+		assert.Empty(t, timers)
+
+		store.ProcessInstances[processInstanceKey].ProcessInstance().VariableHolder.SetLocalVariable("waitFor", "R1/PT1H")
+		require.NoError(t, engine.ResolveIncident(t.Context(), incidents[0].Key))
+		timer := requireCreatedTimer(t, store, processInstanceKey, "timer1")
+		assert.Equal(t, "R1/PT1H", timer.ResolvedCycle)
+	})
+
+	t.Run("one branch goes on", func(t *testing.T) {
+		engine, store := newTimerExpressionEngine(t)
+		definition := deploy(t, engine)
+
+		instance, err := engine.CreateInstanceByKey(t.Context(), definition.Key, map[string]any{"waitFor": spentCycle, "otherwise": "R1/PT1H"})
+		require.NoError(t, err)
+		processInstanceKey := instance.ProcessInstance().Key
+		incidents, err := store.FindIncidentsByProcessInstanceKey(t.Context(), processInstanceKey)
+		require.NoError(t, err)
+		assert.Empty(t, incidents)
+		timers, err := store.FindProcessInstanceTimers(t.Context(), processInstanceKey, runtime.TimerStateCreated)
+		require.NoError(t, err)
+		require.Len(t, timers, 1)
+		assert.Equal(t, "message", timers[0].ElementId, "the timer of the branch which goes on")
+	})
+}
+
+// countedFeelEvaluations counts how many times each expression is evaluated.
+type countedFeelEvaluations struct {
+	script.FeelRuntime
+	count map[string]int
+}
+
+func (c *countedFeelEvaluations) Evaluate(expression string, variableContext map[string]any) (any, error) {
+	c.count[expression]++
+	return c.FeelRuntime.Evaluate(expression, variableContext)
 }
 
 // The token of an activity does not wait for the timer of its boundary event.
@@ -1154,13 +1293,114 @@ func TestTimerExpressionOfProcessStartEventIsEvaluatedWithoutVariables(t *testin
 				timers[0].ResolvedCycle == "R2/PT2H" && first.DueAt.Add(2*time.Hour).Equal(timers[0].DueAt)
 		}, 5*time.Second, 20*time.Millisecond, "the renewal repeats the cycle the first timer carries")
 	})
+
+	// The check of a deployment hands on what the expressions of the start
+	// events of the process evaluated to, and nothing of any other timer.
+	t.Run("the check of the deployment returns what the expression evaluated to", func(t *testing.T) {
+		before := time.Now()
+		identity, err := ParseProcessDefinitionIdentity(timerExpressionProcess(t, "timer-expression-process-start.bpmn"))
+		require.NoError(t, err)
+		require.Len(t, identity.StartTimers, 1)
+		assert.Equal(t, "timerStartEvent_1234", identity.StartTimers[0].ElementId)
+		assert.WithinDuration(t, before.Add(time.Hour), identity.StartTimers[0].DueAt, 30*time.Second)
+		assert.Empty(t, identity.StartTimers[0].Cycle)
+
+		identity, err = ParseProcessDefinitionIdentity(timerExpressionProcess(t, "timer-expression-process-start.bpmn",
+			processStartTimer, `<bpmn:timeCycle xsi:type="bpmn:tFormalExpression">="R2/PT" + string(2) + "H"</bpmn:timeCycle>`))
+		require.NoError(t, err)
+		assert.Equal(t, []ResolvedStartTimer{{ElementId: "timerStartEvent_1234", Cycle: "R2/PT2H"}}, identity.StartTimers)
+
+		for _, other := range [][]byte{
+			timerExpressionProcess(t, "timer-expression-catch-event.bpmn"),
+			timerExpressionProcess(t, "timer-expression-event-subprocess-cycle.bpmn"),
+			timerExpressionProcess(t, "timer-expression-process-start.bpmn",
+				processStartTimer, `<bpmn:timeDate xsi:type="bpmn:tFormalExpression">2099-11-30T14:30:00+01:00</bpmn:timeDate>`),
+		} {
+			identity, err = ParseProcessDefinitionIdentity(other)
+			require.NoError(t, err)
+			assert.Empty(t, identity.StartTimers)
+		}
+	})
+
+	// The partition which registers the start events creates the timer from
+	// what the check evaluated, without evaluating again: the expressions of
+	// these definitions evaluate to null here, and their timers are created
+	// all the same.
+	t.Run("the timer is created from what the check of the deployment evaluated", func(t *testing.T) {
+		engine, store := newTimerExpressionEngine(t)
+		dueAt := time.Date(2099, 11, 30, 13, 30, 0, 0, time.UTC)
+
+		date, err := engine.DeployProcessDefinitionWithSubscriptions(t.Context(),
+			timerExpressionProcess(t, "timer-expression-process-start.bpmn", processStartTimer, `<bpmn:timeDate xsi:type="bpmn:tFormalExpression">=startAt</bpmn:timeDate>`),
+			engine.generateKey(), 1, ResolvedStartTimer{ElementId: "timerStartEvent_1234", DueAt: dueAt})
+		require.NoError(t, err)
+		timers, err := store.FindProcessDefinitionTimers(t.Context(), date.Key, runtime.TimerStateCreated)
+		require.NoError(t, err)
+		require.Len(t, timers, 1)
+		assert.True(t, dueAt.Equal(timers[0].DueAt), "due at %s", timers[0].DueAt)
+
+		cycle, err := engine.DeployProcessDefinitionWithSubscriptions(t.Context(),
+			timerExpressionProcess(t, "timer-expression-process-start.bpmn", processStartTimer, `<bpmn:timeCycle xsi:type="bpmn:tFormalExpression">=schedule</bpmn:timeCycle>`),
+			engine.generateKey(), 2, ResolvedStartTimer{ElementId: "timerStartEvent_1234", Cycle: "R2/PT2H"})
+		require.NoError(t, err)
+		timers, err = store.FindProcessDefinitionTimers(t.Context(), cycle.Key, runtime.TimerStateCreated)
+		require.NoError(t, err)
+		require.Len(t, timers, 1)
+		assert.Equal(t, "R2/PT2H", timers[0].ResolvedCycle)
+		assert.Equal(t, 2*time.Hour, timers[0].DueAt.Sub(timers[0].CreatedAt))
+
+		// the renewal repeats the cycle the first timer carries, as ever
+		first := timers[0]
+		_, _, err = engine.TriggerTimer(t.Context(), first)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			timers, err := store.FindProcessDefinitionTimers(t.Context(), cycle.Key, runtime.TimerStateCreated)
+			return err == nil && len(timers) == 1 && timers[0].Key != first.Key && timers[0].ResolvedCycle == "R2/PT2H"
+		}, 5*time.Second, 20*time.Millisecond)
+	})
+
+	t.Run("a literal is read from the model whatever is handed on", func(t *testing.T) {
+		engine, store := newTimerExpressionEngine(t)
+		definition, err := engine.DeployProcessDefinitionWithSubscriptions(t.Context(),
+			timerExpressionProcess(t, "timer-expression-process-start.bpmn", processStartTimer, `<bpmn:timeDate xsi:type="bpmn:tFormalExpression">2099-11-30T14:30:00+01:00</bpmn:timeDate>`),
+			engine.generateKey(), 1, ResolvedStartTimer{ElementId: "timerStartEvent_1234", DueAt: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)})
+		require.NoError(t, err)
+		timers, err := store.FindProcessDefinitionTimers(t.Context(), definition.Key, runtime.TimerStateCreated)
+		require.NoError(t, err)
+		require.Len(t, timers, 1)
+		assert.True(t, time.Date(2099, 11, 30, 13, 30, 0, 0, time.UTC).Equal(timers[0].DueAt))
+	})
+
+	// Where nothing is handed on, as for a definition which is imported or
+	// deployed by a node of an earlier version, the expression is evaluated
+	// where the timer is created. One which fails there fails after the
+	// definition is stored.
+	t.Run("without a result of the check the expression is evaluated where the timer is created", func(t *testing.T) {
+		engine, store := newTimerExpressionEngine(t)
+		xml := timerExpressionProcess(t, "timer-expression-process-start.bpmn", processStartTimer,
+			`<bpmn:timeDate xsi:type="bpmn:tFormalExpression">=startAt</bpmn:timeDate>`)
+		definition, err := engine.DeployProcessDefinition(t.Context(), xml, engine.generateKey(), 1)
+		require.NoError(t, err, "a partition stores what the cluster allocated")
+
+		err = engine.RegisterProcessDefinitionSubscriptions(t.Context(), definition.Key)
+		require.ErrorContains(t, err, `timeDate expression "=startAt" of element timerStartEvent_1234 evaluated to null`)
+
+		stored, err := store.FindProcessDefinitionByKey(t.Context(), definition.Key)
+		require.NoError(t, err)
+		assert.Equal(t, definition.Key, stored.Key, "the definition is stored all the same")
+		timers, err := store.FindProcessDefinitionTimers(t.Context(), definition.Key, runtime.TimerStateCreated)
+		require.NoError(t, err)
+		assert.Empty(t, timers)
+	})
 }
 
 // A timer expression is checked when its definition is deployed: by
 // LoadFromBytes, and by the check the cluster makes before it allocates a key
 // and version. A partition stores what the cluster allocated without checking
 // it again, which could come out otherwise there, and what is stored already
-// keeps loading.
+// keeps loading. What the check evaluated the expression of a start event of
+// the process to is handed on to the partition which creates its timer: see
+// TestTimerExpressionOfProcessStartEventIsEvaluatedWithoutVariables.
 func TestTimerExpressionIsADeploymentCheck(t *testing.T) {
 	for name, tc := range map[string]struct {
 		fixture     string
@@ -1299,6 +1539,54 @@ func TestTimerExpressionIsADeploymentCheck(t *testing.T) {
 			catchEventTimer, `<bpmn:timeDate xsi:type="bpmn:tFormalExpression">no date at all</bpmn:timeDate>`)
 		_, err := engine.LoadFromBytes(t.Context(), xml, engine.generateKey())
 		assert.NoError(t, err)
+	})
+}
+
+// While the FEEL runner of the checks is still at work on an expression given
+// up earlier it refuses every other one unseen. That says nothing about the
+// definition, so the error neither calls it invalid nor tells to rewrite the
+// expression, and a caller can tell it from a refusal of the definition.
+func TestTimerExpressionWhichCouldNotBeCheckedIsNotAnInvalidOne(t *testing.T) {
+	busy := fmt.Errorf("%w, so this one was refused", feel.ErrEarlierExpressionStillRunning)
+	for name, tc := range map[string]struct {
+		fixture string
+		runner  timerExpressionFeel
+	}{
+		"the check of the syntax is refused": {
+			fixture: "timer-expression-catch-event.bpmn",
+			runner:  timerExpressionFeel{validate: func(string) error { return busy }, evaluate: feel.Evaluate},
+		},
+		"the evaluation of a start event of the process is refused": {
+			fixture: "timer-expression-process-start.bpmn",
+			runner: timerExpressionFeel{validate: feel.ValidateExpression, evaluate: func(string, map[string]any) (any, error) {
+				return nil, busy
+			}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			definition, err := parseProcessDefinition(timerExpressionProcess(t, tc.fixture), 1)
+			require.NoError(t, err)
+
+			_, err = validateTimerExpressions(&definition.Definitions, tc.runner)
+			require.ErrorIs(t, err, ErrTimerExpressionsNotChecked)
+			assert.ErrorIs(t, err, feel.ErrEarlierExpressionStillRunning)
+			assert.False(t, isTimerExpressionError(err), "the expression is not what failed")
+			assert.NotContains(t, err.Error(), "invalid")
+			assert.NotContains(t, err.Error(), "write it shorter")
+			assert.NotContains(t, err.Error(), "failed to evaluate")
+			assert.ErrorContains(t, err, "the timer expressions of a deployment cannot be checked at the moment: a FEEL expression given up earlier for taking too long is still running, so this one was refused")
+		})
+	}
+
+	t.Run("an expression which took too long itself is still the one to rewrite", func(t *testing.T) {
+		definition, err := parseProcessDefinition(timerExpressionProcess(t, "timer-expression-catch-event.bpmn"), 1)
+		require.NoError(t, err)
+		tooLong := timerExpressionFeel{validate: func(string) error { return feel.ErrEvaluationTookTooLong }, evaluate: feel.Evaluate}
+
+		_, err = validateTimerExpressions(&definition.Definitions, tooLong)
+		assert.NotErrorIs(t, err, ErrTimerExpressionsNotChecked)
+		assert.ErrorContains(t, err, `invalid timer definition of element id="timer-catch-event"`)
+		assert.ErrorContains(t, err, "could not be checked; write it shorter or nested less deeply")
 	})
 }
 

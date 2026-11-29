@@ -3,7 +3,6 @@ package bpmn
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/navsmb/datetime"
@@ -12,34 +11,62 @@ import (
 	"github.com/senseyeio/duration"
 )
 
-func (engine *Engine) createTimerCatchEvent(ctx context.Context, batch *EngineBatch, instance runtime.ProcessInstance, timerDef bpmn20.TTimerEventDefinition, element bpmn20.FlowNode, currentToken runtime.ExecutionToken) (runtime.ExecutionToken, error) {
+// createTimerCatchEvent creates the timer of a catch event or of a boundary
+// event, and leaves the token waiting. A timeCycle which has no occurrence left
+// creates no timer.
+//
+// onlyTimerLetsTokenGoOn tells that nothing but this timer moves the token on,
+// which holds for a catch event the token itself arrived at; the token of an
+// activity does not wait for the timer of its boundary event. Where it holds, a
+// timeCycle expression which evaluated to a cycle that is over is an error,
+// and so an incident to resolve: nothing would ever let the token go on.
+func (engine *Engine) createTimerCatchEvent(ctx context.Context, batch *EngineBatch, instance runtime.ProcessInstance, timerDef bpmn20.TTimerEventDefinition, element bpmn20.FlowNode, currentToken runtime.ExecutionToken, onlyTimerLetsTokenGoOn bool) (runtime.ExecutionToken, error) {
+	token, _, cycleIsOver, err := engine.createTimerOfCatchEvent(ctx, batch, instance, timerDef, element, currentToken)
+	if err == nil && cycleIsOver != nil && onlyTimerLetsTokenGoOn {
+		return failedToCreateTimer(token, cycleIsOver)
+	}
+	return token, err
+}
+
+// failedToCreateTimer is what the creation of a timer whose expression did not
+// give it a time comes to: the token has failed, with the error of the
+// expression.
+func failedToCreateTimer(token runtime.ExecutionToken, expressionErr error) (runtime.ExecutionToken, error) {
+	token.State = runtime.TokenStateFailed
+	return token, fmt.Errorf("failed to create timer: %w", expressionErr)
+}
+
+// createTimerOfCatchEvent creates the timer of a catch event, of a boundary
+// event or of a branch of an event-based gateway, and leaves the token
+// waiting. It reports whether a timer was created: a timeCycle which has no
+// occurrence left creates none. For a cycle an expression evaluated to,
+// cycleIsOver is then the error this is where nothing else lets the token go
+// on, which the caller knows (see createCycleTimer).
+func (engine *Engine) createTimerOfCatchEvent(ctx context.Context, batch *EngineBatch, instance runtime.ProcessInstance, timerDef bpmn20.TTimerEventDefinition, element bpmn20.FlowNode, currentToken runtime.ExecutionToken) (token runtime.ExecutionToken, created bool, cycleIsOver error, err error) {
 	var timer *runtime.Timer
-	var err error
 	switch {
 	case timerDef.TimeCycle != nil:
-		// The token of an activity does not wait for the timer of its boundary
-		// event; that of a catch event, or of the gateway before it, does.
-		tokenWaitsForTimer := element.GetType() != bpmn20.ElementTypeBoundaryEvent
-		timer, err = engine.createCycleTimer(instance, timerDef, element.GetId(), &currentToken, tokenWaitsForTimer)
+		timer, cycleIsOver, err = engine.createCycleTimer(instance, timerDef, element.GetId(), &currentToken)
 	case timerDef.TimeDate != nil:
 		timer, err = engine.createDateTimer(instance, timerDef, element.GetId(), &currentToken)
 	default:
 		timer, err = engine.createDurationTimer(instance, timerDef, element.GetId(), &currentToken)
 	}
 	if err != nil {
-		currentToken.State = runtime.TokenStateFailed
 		if isTimerExpressionError(err) {
-			return currentToken, fmt.Errorf("failed to create timer: %w", err)
+			token, err = failedToCreateTimer(currentToken, err)
+			return token, false, nil, err
 		}
-		return currentToken, fmt.Errorf("failed to create timer %+v: %w", timer, err)
+		currentToken.State = runtime.TokenStateFailed
+		return currentToken, false, nil, fmt.Errorf("failed to create timer %+v: %w", timer, err)
 	}
 	if timer == nil { // timeCycle with no remaining occurrences
 		currentToken.State = runtime.TokenStateWaiting
-		return currentToken, nil
+		return currentToken, false, cycleIsOver, nil
 	}
 	err = batch.SaveTimer(ctx, *timer)
 	if err != nil {
-		return currentToken, fmt.Errorf("failed to save timer: %w", err)
+		return currentToken, false, nil, fmt.Errorf("failed to save timer: %w", err)
 	}
 	batch.AddPostFlushAction(ctx, func() {
 		if timerManager := engine.currentTimerManager(); timerManager != nil {
@@ -48,7 +75,7 @@ func (engine *Engine) createTimerCatchEvent(ctx context.Context, batch *EngineBa
 	})
 
 	currentToken.State = runtime.TokenStateWaiting
-	return currentToken, err
+	return currentToken, true, nil, nil
 }
 
 // cancelTimer is the single place that cancels a timer.
@@ -137,8 +164,8 @@ func findDurationValue(timerDef bpmn20.TTimerEventDefinition) (duration.Duration
 	if timerDef.TimeDuration == nil {
 		return duration.Duration{}, fmt.Errorf("timerDef.TimeDuration is nil")
 	}
-	durationStr := timerDef.TimeDuration.XMLText
-	if len(strings.TrimSpace(durationStr)) == 0 {
+	durationStr := timerDef.TimeDuration.Text()
+	if durationStr == "" {
 		id := "<unknown>"
 		if timerDef.Id != nil {
 			id = *timerDef.Id
@@ -163,8 +190,8 @@ func findStartTime(timerDef bpmn20.TTimerEventDefinition) (time.Time, error) {
 	if timerDef.TimeDate == nil {
 		return time.Time{}, fmt.Errorf("timerDef.TimeDate is nil")
 	}
-	timeDateStr := timerDef.TimeDate.XMLText
-	if len(strings.TrimSpace(timeDateStr)) == 0 {
+	timeDateStr := timerDef.TimeDate.Text()
+	if timeDateStr == "" {
 		id := "<unknown>"
 		if timerDef.Id != nil {
 			id = *timerDef.Id
@@ -210,34 +237,35 @@ func (engine *Engine) createDateTimer(
 // createCycleTimer builds a runtime.Timer for the first iteration of a timer event definition
 // that uses timeCycle. Subsequent iterations are scheduled by scheduleNextCycleTimer after each fire.
 //
-// It returns nil for a cycle which has no occurrence left. For a literal that
-// is what it did before. A cycle an expression evaluated to may be over
-// because of a variable, a start in the past for one, and where the token
-// waits for the timer (tokenWaitsForTimer) nothing would ever let it go on:
-// that is an error, and so an incident to resolve.
+// It returns no timer for a cycle which has no occurrence left. For a literal
+// that is all, as it was before. A cycle an expression evaluated to may be
+// over because of a variable, a start in the past for one, and where only the
+// timer lets the token go on nothing would ever do so: that is an error, and
+// so an incident to resolve. Whether it is such a place the caller knows, so
+// the error comes back apart, as cycleIsOver, for the caller to raise or to
+// leave.
 func (engine *Engine) createCycleTimer(
 	instance runtime.ProcessInstance,
 	timerDef bpmn20.TTimerEventDefinition,
 	elementId string,
 	token *runtime.ExecutionToken,
-	tokenWaitsForTimer bool,
-) (*runtime.Timer, error) {
+) (timer *runtime.Timer, cycleIsOver error, err error) {
 	// resolvedCycle is the cycle an expression evaluated to, which the timers
 	// of the cycle keep
 	spec, resolvedCycle, err := engine.timeCycleOf(timerDef, elementId, "", timerVariables(instance))
 	if err != nil {
 		if isTimerExpressionError(err) {
-			return nil, err
+			return nil, nil, err
 		}
-		return nil, &BpmnEngineError{Msg: fmt.Sprintf("Error parsing 'timeCycle' value from element with ID=%s. Error:%s", elementId, err.Error())}
+		return nil, nil, &BpmnEngineError{Msg: fmt.Sprintf("Error parsing 'timeCycle' value from element with ID=%s. Error:%s", elementId, err.Error())}
 	}
 	now := time.Now()
 	dueAt, ok := spec.nextDueAt(now, 0, time.Time{})
 	if !ok {
-		if resolvedCycle != "" && tokenWaitsForTimer {
-			return nil, cycleWithoutOccurrence(elementId, timerDef.TimeCycle, resolvedCycle)
+		if resolvedCycle != "" {
+			return nil, cycleWithoutOccurrence(elementId, timerDef.TimeCycle, resolvedCycle), nil
 		}
-		return nil, nil
+		return nil, nil, nil
 	}
 	var elementInstanceKey *int64
 	if token != nil {
@@ -255,7 +283,7 @@ func (engine *Engine) createCycleTimer(
 		Duration:             dueAt.Sub(now),
 		Token:                token,
 		ResolvedCycle:        resolvedCycle,
-	}, nil
+	}, nil, nil
 }
 
 func (engine *Engine) handleBoundaryTimer(ctx context.Context, batch *EngineBatch, timer runtime.Timer, instance runtime.ProcessInstance, token runtime.ExecutionToken) ([]runtime.ExecutionToken, error) {

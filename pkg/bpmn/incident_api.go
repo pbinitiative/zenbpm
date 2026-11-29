@@ -108,7 +108,7 @@ func (engine *Engine) retryEventSubprocessSubscriptionIncident(ctx context.Conte
 		return fmt.Errorf("failed to find event subprocess start event %s in process definition %d", incident.ElementId, processDefinition.Key)
 	}
 
-	return engine.createStartEventSubscriptions(ctx, batch, subProcess.TProcess, *processDefinition, &instance)
+	return engine.createStartEventSubscriptions(ctx, batch, subProcess.TProcess, *processDefinition, &instance, nil)
 }
 
 // reevaluateJobInputVariables rebuilds the variables of a job from the

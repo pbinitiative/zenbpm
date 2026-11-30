@@ -243,10 +243,11 @@ type MessageStorageReader interface {
 // what it wrote before would undo it next to the write which lands after all.
 type CommittedMessageSubscriptionReader interface {
 	// FindCommittedMessageSubscriptionByKey is FindMessageSubscriptionByKey
-	// answered from every write the storage has committed. ErrNotFound says
-	// that no write of the subscription was committed, nor will one made
-	// before the call be. Where the storage cannot vouch for that, as on a
-	// node which does not lead, it returns another error.
+	// answered after every write the storage took before the call: one which
+	// is still on its way is waited for, whether it is committed or not in
+	// the end. ErrNotFound therefore says that no such write saved the
+	// subscription, nor will. Where the storage cannot vouch for that, as on
+	// a node which does not lead, it returns another error.
 	FindCommittedMessageSubscriptionByKey(ctx context.Context, key int64, state bpmnruntime.ActivityState) (bpmnruntime.MessageSubscription, error)
 }
 

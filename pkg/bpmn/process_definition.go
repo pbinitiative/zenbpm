@@ -118,7 +118,8 @@ const putBackTimeout = 10 * time.Second
 // the message name), so a name this version takes over from an older one has to
 // be free before the batch is written. The message subscriptions of that older
 // version are then removed first, and put back when the batch fails, or when
-// their removal itself reports an error: it may have been made all the same.
+// their removal itself reports an error: it may have been made all the same,
+// which is looked up for each of them (putBackDefinitionMessageSubscriptions).
 // So may the batch. It is looked up before anything is put back, and where it
 // was written nothing is: the older version would get back the message names
 // this one no longer subscribes to, next to the start events which replaced it
@@ -126,6 +127,10 @@ const putBackTimeout = 10 * time.Second
 // left is a node which stops between the two writes, or a storage which takes
 // neither the batch nor what is put back, or does not tell which of them it
 // took: the message then starts no instance until the deployment is repeated.
+//
+// A batch which reports an error and was written all the same is a
+// registration which is done, on whichever way it was written: no error is
+// returned for it (flushProcessDefinitionSubscriptions).
 //
 // The batch is one write as far as the rows of the subscriptions and timers
 // go. The storage of a partition also keeps a pointer for each message name,
@@ -181,7 +186,7 @@ func (engine *Engine) handOverProcessDefinitionSubscriptions(ctx context.Context
 		err = fmt.Errorf("failed to retire the message subscriptions of the older versions of process %s for definition %d: %w", definition.BpmnProcessId, definition.Key, err)
 		return engine.putBackAfterFailedWrite(ctx, err, definition, held)
 	}
-	err = engine.flushProcessDefinitionSubscriptions(ctx, created, definition)
+	err = engine.writeProcessDefinitionSubscriptions(ctx, created, definition)
 	if err == nil {
 		return nil
 	}
@@ -206,11 +211,17 @@ func (engine *Engine) putBackUnlessRegistered(ctx context.Context, writeErr erro
 		return fmt.Errorf("%w; whether it was made all the same is not known, so the message subscriptions of the older versions of process %s, removed for it, are not put back: %w", writeErr, definition.BpmnProcessId, err)
 	}
 	if registered {
-		engine.logger.Warn("the subscriptions of a process definition are registered although their write reported an error",
-			"processDefinition", definition.Key, "bpmnProcessId", definition.BpmnProcessId, "err", writeErr)
+		engine.warnRegisteredDespiteWriteError(definition, writeErr)
 		return nil
 	}
 	return engine.putBackAfterFailedWrite(ctx, writeErr, definition, held)
+}
+
+// warnRegisteredDespiteWriteError notes a registration which is done although
+// its write reported an error, which is not returned for it.
+func (engine *Engine) warnRegisteredDespiteWriteError(definition runtime.ProcessDefinition, writeErr error) {
+	engine.logger.Warn("the subscriptions of a process definition are registered although their write reported an error",
+		"processDefinition", definition.Key, "bpmnProcessId", definition.BpmnProcessId, "err", writeErr)
 }
 
 // registrationWritten reports whether the batch of a registration was written,
@@ -280,8 +291,28 @@ func (engine *Engine) putBackAfterFailedWrite(ctx context.Context, writeErr erro
 }
 
 // flushProcessDefinitionSubscriptions writes the batch of the registration of
-// the definition.
-func (engine *Engine) flushProcessDefinitionSubscriptions(ctx context.Context, batch storage.Batch, definition runtime.ProcessDefinition) error {
+// the definition where nothing has to be undone when it fails. A batch which
+// reports an error and is found written all the same (registrationWritten) is
+// a registration which is done, and no error is returned for it. The error of
+// the write is returned where the batch is not found, where the storage does
+// not tell, and where the batch saves no message subscription to tell by, as
+// one of timers alone.
+func (engine *Engine) flushProcessDefinitionSubscriptions(ctx context.Context, batch *registrationBatch, definition runtime.ProcessDefinition) error {
+	writeErr := engine.writeProcessDefinitionSubscriptions(ctx, batch, definition)
+	if writeErr == nil {
+		return nil
+	}
+	if written, err := engine.registrationWritten(ctx, batch.messageSubscriptionKeys); err == nil && written {
+		engine.warnRegisteredDespiteWriteError(definition, writeErr)
+		return nil
+	}
+	return writeErr
+}
+
+// writeProcessDefinitionSubscriptions writes the batch of the registration of
+// the definition, and returns the error the storage reports for it: the batch
+// may have been written all the same.
+func (engine *Engine) writeProcessDefinitionSubscriptions(ctx context.Context, batch storage.Batch, definition runtime.ProcessDefinition) error {
 	if err := batch.Flush(ctx); err != nil {
 		return fmt.Errorf("failed to flush batch for process definition %d: %w", definition.Key, err)
 	}
@@ -333,32 +364,52 @@ func (engine *Engine) activeDefinitionMessageSubscriptions(ctx context.Context, 
 }
 
 // putBackDefinitionMessageSubscriptions saves subscriptions which were removed
-// for a write which then failed. A message name which has a subscription is
-// left to it: the write may have been made although it reported an error, and
-// a removal which reported one may not have been made.
+// for a write which then failed, or whose removal itself reported an error and
+// may not have been made.
+//
+// What became of the removal is asked of what the storage has committed, for
+// each subscription by its key (messageSubscriptionWritten): a read which may
+// be behind the writes would still show a subscription whose removal is on
+// its way, and leave its message name without one once the removal lands. A
+// subscription which is still there is left alone. One which is gone is put
+// back, and so is one the storage does not tell of: saved again where it was
+// not removed, it is what it was.
+//
+// A message name another subscription holds is left to it in any case.
 func (engine *Engine) putBackDefinitionMessageSubscriptions(ctx context.Context, subscriptions []runtime.MessageSubscription) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), putBackTimeout)
 	defer cancel()
 	batch := engine.persistence.NewBatch()
 	putBack := false
+	var untold []error
 	for _, subscription := range subscriptions {
-		name := subscription.MessageSubscription().Name
-		_, err := engine.persistence.FindMessageSubscriptionByName(ctx, name, nil, runtime.ActivityStateActive)
-		if err == nil {
+		data := subscription.MessageSubscription()
+		kept, err := engine.messageSubscriptionWritten(ctx, data.Key)
+		if err != nil {
+			untold = append(untold, err)
+		} else if kept {
 			continue
 		}
-		if !errors.Is(err, storage.ErrNotFound) {
-			return fmt.Errorf("failed to look up the subscription which holds message %s: %w", name, err)
+		holder, err := engine.persistence.FindMessageSubscriptionByName(ctx, data.Name, nil, runtime.ActivityStateActive)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return errors.Join(append(untold, fmt.Errorf("failed to look up the subscription which holds message %s: %w", data.Name, err))...)
+		}
+		if err == nil && holder.MessageSubscription().Key != data.Key {
+			continue
 		}
 		if err := batch.SaveMessageSubscription(ctx, subscription); err != nil {
-			return fmt.Errorf("failed to save message subscription %d: %w", subscription.MessageSubscription().Key, err)
+			return errors.Join(append(untold, fmt.Errorf("failed to save message subscription %d: %w", data.Key, err))...)
 		}
 		putBack = true
 	}
 	if !putBack {
 		return nil
 	}
-	return batch.Flush(ctx)
+	if err := batch.Flush(ctx); err != nil {
+		// with what the storage did not tell, which may be why
+		return errors.Join(append(untold, err)...)
+	}
+	return nil
 }
 
 // messageStart is an element of a process which a message starts the process

@@ -2462,13 +2462,43 @@ func (rq *DB) FindMessageSubscriptionByKey(ctx context.Context, messageSubscript
 var _ storage.CommittedMessageSubscriptionReader = &DB{}
 
 // FindCommittedMessageSubscriptionByKey is FindMessageSubscriptionByKey at
-// LINEARIZABLE consistency (see queryDatabaseAt). It is for the caller which
-// has to know what became of a write that reported an error: on a node which
-// lost its leadership with the write on its way the read fails, and on one
-// which leads, again or still, it is answered once every entry of the log
-// before it is applied, the write among them if it was committed.
+// STRONG consistency: the read is an entry of the raft log of its own. It is
+// for the caller which has to know what became of a write that reported an
+// error. Such a write may be in the log, not committed yet, when the node lost
+// its leadership with it on its way. On a node which does not lead the read
+// fails. On one which leads, again or still, its entry comes after every entry
+// the log holds, so it is answered once those are applied, the write among
+// them if it is committed, and a write the log does not hold is lost.
+//
+// A LINEARIZABLE read would do as long as a write which reported an error is
+// never left on its way on a node which still leads in the same term, as
+// rqlite and raft have it today: it waits for what is committed, not for what
+// is appended. The read through the log does not rest on that.
 func (rq *DB) FindCommittedMessageSubscriptionByKey(ctx context.Context, messageSubscriptionKey int64, state bpmnruntime.ActivityState) (bpmnruntime.MessageSubscription, error) {
-	return rq.findMessageSubscriptionByKey(ctx, rq.LinearizableQueries, messageSubscriptionKey, state)
+	return rq.findMessageSubscriptionByKey(ctx, sql.New(strongDBTX{DB: rq}), messageSubscriptionKey, state)
+}
+
+// strongDBTX runs the generated queries at STRONG read consistency, through
+// the raft log (see FindCommittedMessageSubscriptionByKey); writes and
+// prepared statements are the partition's own.
+type strongDBTX struct {
+	*DB
+}
+
+func (s strongDBTX) QueryContext(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error) {
+	return s.DB.queryContextAt(ctx, proto.ConsistencyLevel_STRONG, query, args...)
+}
+
+func (s strongDBTX) QueryRowContext(ctx context.Context, query string, args ...interface{}) *sql.Row {
+	rows, err := s.QueryContext(ctx, query, args...)
+	if err != nil {
+		return sql.ConstructRow(ctx, []string{}, []string{}, nil, err)
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		return sql.ConstructRow(ctx, []string{}, []string{}, nil, sql.ErrNoRows)
+	}
+	return sql.ConstructRowFromRows(ctx, rows, nil)
 }
 
 func (rq *DB) findMessageSubscriptionByKey(ctx context.Context, queries *sql.Queries, messageSubscriptionKey int64, state bpmnruntime.ActivityState) (bpmnruntime.MessageSubscription, error) {

@@ -483,6 +483,89 @@ func TestRegistrationWhichFailsIsNotTakenForWrittenBecauseItsReceiveTaskWasArmed
 	assert.EqualValues(t, 200, shared.MessageSubscription().ProcessDefinitionKey)
 }
 
+// The same holds where no message name is taken over from the previous
+// version, so that nothing is removed ahead of the registration and nothing is
+// to be put back, and for the first version of a process: a write which was
+// made although it reported an error is a registration which is done.
+func TestRegistrationWhoseWriteWasMadeAfterAllIsDoneWhereNothingIsToPutBack(t *testing.T) {
+	startAt := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	t.Run("the new version is started by another message", func(t *testing.T) {
+		store := &refusingSubscriptionWrites{Storage: inmemory.NewStorage(), writeAllTheSame: true}
+		engine := NewEngine(EngineWithStorage(store))
+		defer engine.Stop()
+		ctx := t.Context()
+
+		_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, dateAndNamedMessageStartXML("scheduled-process", "start", startAt), 100, 1)
+		require.NoError(t, err)
+
+		store.refuse(200)
+		_, err = engine.DeployProcessDefinitionWithSubscriptions(ctx, dateAndNamedMessageStartXML("scheduled-process", "renamed", startAt), 200, 2)
+		require.NoError(t, err, "the subscriptions are registered")
+		assert.Equal(t, 2, store.flushes, "the definition and the registration")
+		assert.Empty(t, timersOf(t, store.Storage, 100))
+		assert.Empty(t, definitionMessageSubscriptionsOf(t, store.Storage, 100))
+		assert.Len(t, timersOf(t, store.Storage, 200), 1)
+		assert.Len(t, definitionMessageSubscriptionsOf(t, store.Storage, 200), 1)
+	})
+
+	t.Run("the first version of a process", func(t *testing.T) {
+		store := &refusingSubscriptionWrites{Storage: inmemory.NewStorage(), writeAllTheSame: true}
+		engine := NewEngine(EngineWithStorage(store))
+		defer engine.Stop()
+
+		store.refuse(100)
+		_, err := engine.DeployProcessDefinitionWithSubscriptions(t.Context(), dateAndNamedMessageStartXML("scheduled-process", "start", startAt), 100, 1)
+		require.NoError(t, err, "the subscriptions are registered")
+		assert.Len(t, timersOf(t, store.Storage, 100), 1)
+		assert.Len(t, definitionMessageSubscriptionsOf(t, store.Storage, 100), 1)
+	})
+
+	// where the write was not made, or the storage does not tell, the error
+	// of the write is returned as it was
+	for name, unreadable := range map[string]bool{
+		"the write was not made":                         false,
+		"whether the write was made cannot be looked up": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &refusingSubscriptionWrites{Storage: inmemory.NewStorage(), writeAllTheSame: unreadable, unreadableAfterRefusal: unreadable}
+			engine := NewEngine(EngineWithStorage(store))
+			defer engine.Stop()
+			ctx := t.Context()
+
+			_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, dateAndNamedMessageStartXML("scheduled-process", "start", startAt), 100, 1)
+			require.NoError(t, err)
+
+			store.refuse(200)
+			_, err = engine.DeployProcessDefinitionWithSubscriptions(ctx, dateAndNamedMessageStartXML("scheduled-process", "renamed", startAt), 200, 2)
+			require.ErrorIs(t, err, errRefusedWrite)
+			require.ErrorContains(t, err, "process definition 200 is stored, but its subscriptions are not registered")
+		})
+	}
+
+	// a batch of timers alone saves no message subscription to tell by
+	t.Run("a registration of timers alone keeps the error of its write", func(t *testing.T) {
+		store := &refusingSubscriptionWrites{Storage: inmemory.NewStorage(), writeAllTheSame: true}
+		engine := NewEngine(EngineWithStorage(store))
+		defer engine.Stop()
+		ctx := t.Context()
+		xml := dateStartXML("timed-process", time.Now().Add(time.Hour))
+
+		_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, xml, 100, 1)
+		require.NoError(t, err)
+
+		store.refuse(200)
+		_, err = engine.DeployProcessDefinitionWithSubscriptions(ctx, xml, 200, 2)
+		require.ErrorIs(t, err, errRefusedWrite)
+		assert.Len(t, timersOf(t, store.Storage, 200), 1)
+
+		store.refuse()
+		_, err = engine.DeployProcessDefinitionWithSubscriptions(ctx, xml, 200, 2)
+		require.NoError(t, err, "repeated, the deployment finds nothing left to register")
+		assert.Empty(t, timersOf(t, store.Storage, 100))
+		assert.Len(t, timersOf(t, store.Storage, 200), 1)
+	})
+}
+
 var errNotLeading = errors.New("not leading")
 
 // behindItsWrites is a storage whose ordinary reads do not show a write which
@@ -494,6 +577,16 @@ type behindItsWrites struct {
 	notLeading bool
 	// committedLookups counts the look-ups of what the storage has committed
 	committedLookups int
+	// stillRead are subscriptions the ordinary reads of a message name still
+	// show, whatever became of them
+	stillRead map[string]runtime.MessageSubscription
+}
+
+func (s *behindItsWrites) FindMessageSubscriptionByName(ctx context.Context, name string, correlationKey *string, state runtime.ActivityState) (runtime.MessageSubscription, error) {
+	if subscription, ok := s.stillRead[name]; ok && state == runtime.ActivityStateActive {
+		return subscription, nil
+	}
+	return s.Storage.FindMessageSubscriptionByName(ctx, name, correlationKey, state)
 }
 
 func (s *behindItsWrites) FindMessageSubscriptionByKey(context.Context, int64, runtime.ActivityState) (runtime.MessageSubscription, error) {
@@ -544,7 +637,9 @@ func TestRegistrationIsLookedUpInWhatTheStorageHasCommitted(t *testing.T) {
 		_, err = engine.DeployProcessDefinitionWithSubscriptions(ctx, messageStartsXML("renamed-process", "shared"), 200, 2)
 		require.ErrorIs(t, err, errRefusedWrite)
 		assert.NotContains(t, err.Error(), "are not put back")
-		assert.Equal(t, 3, store.committedLookups, "one for each state a subscription can be in")
+		// a subscription is looked up in each of the three states it can be
+		// in: one of the registration, then the two which are put back
+		assert.Equal(t, 3+2*3, store.committedLookups)
 		assert.Len(t, definitionMessageSubscriptionsOf(t, store.Storage, 100), 2, "both message start events of the previous version are put back")
 		assert.Empty(t, definitionMessageSubscriptionsOf(t, store.Storage, 200))
 	})
@@ -575,6 +670,73 @@ func TestRegistrationIsLookedUpInWhatTheStorageHasCommitted(t *testing.T) {
 			assert.Empty(t, definitionMessageSubscriptionsOf(t, store.Storage, 100))
 			_, err = store.FindMessageSubscriptionByName(ctx, "legacy", nil, runtime.ActivityStateActive)
 			assert.ErrorIs(t, err, storage.ErrNotFound, "the message the new version dropped starts nothing")
+		})
+	}
+}
+
+// The removal of the message subscription of the previous version may report
+// an error and be on its way still: a read which is behind the writes shows
+// the subscription as it was. What became of the removal is therefore asked of
+// what the storage has committed. Left to the read which is behind, the
+// subscription would not be put back, and the message would start nothing once
+// the removal lands.
+func TestRetirementWhichReportsAnErrorIsLookedUpInWhatTheStorageHasCommitted(t *testing.T) {
+	deploy := func(t *testing.T, removedAllTheSame bool, notLeading bool) (*behindItsWrites, runtime.MessageSubscription, error) {
+		t.Helper()
+		store := &behindItsWrites{notLeading: notLeading,
+			refusingSubscriptionWrites: &refusingSubscriptionWrites{Storage: inmemory.NewStorage(), writeAllTheSame: removedAllTheSame}}
+		engine := NewEngine(EngineWithStorage(store))
+		t.Cleanup(engine.Stop)
+		ctx := t.Context()
+
+		_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, messageStartsXML("renamed-process", "shared"), 100, 1)
+		require.NoError(t, err)
+		previous := definitionMessageSubscriptionsOf(t, store.Storage, 100)
+		require.Len(t, previous, 1)
+
+		// from here on the reads of the message name are behind the writes
+		store.stillRead = map[string]runtime.MessageSubscription{"shared": previous[0]}
+		store.refuse()
+		store.refuseRetirement = true
+		_, err = engine.DeployProcessDefinitionWithSubscriptions(ctx, messageStartsXML("renamed-process", "shared"), 200, 2)
+		require.ErrorIs(t, err, errRefusedWrite)
+		require.ErrorContains(t, err, "failed to retire the message subscriptions of the older versions of process renamed-process")
+		assert.Empty(t, definitionMessageSubscriptionsOf(t, store.Storage, 200))
+		return store, previous[0], err
+	}
+
+	t.Run("the removal was made: the subscription is put back", func(t *testing.T) {
+		store, previous, err := deploy(t, true, false)
+		assert.NotContains(t, err.Error(), "are not put back")
+		assert.Equal(t, 3, store.flushes, "the definition, the removal and what is put back")
+		kept := definitionMessageSubscriptionsOf(t, store.Storage, 100)
+		require.Len(t, kept, 1, "the previous version keeps its message start event")
+		assert.Equal(t, previous.MessageSubscription().Key, kept[0].MessageSubscription().Key)
+	})
+
+	t.Run("the removal was not made: nothing is put back next to what is there", func(t *testing.T) {
+		store, previous, err := deploy(t, false, false)
+		assert.NotContains(t, err.Error(), "are not put back")
+		assert.Equal(t, 2, store.flushes, "the definition and the removal")
+		kept := definitionMessageSubscriptionsOf(t, store.Storage, 100)
+		require.Len(t, kept, 1)
+		assert.Equal(t, previous.MessageSubscription().Key, kept[0].MessageSubscription().Key)
+	})
+
+	// The storage does not tell what became of the removal. The subscription
+	// is saved again all the same: where the removal was not made it is what
+	// it was, and where it was made the message keeps its start event.
+	for name, removedAllTheSame := range map[string]bool{
+		"the storage does not tell and the removal was made":     true,
+		"the storage does not tell and the removal was not made": false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, previous, _ := deploy(t, removedAllTheSame, true)
+			assert.Equal(t, 3, store.flushes, "the definition, the removal and what is put back")
+			kept := definitionMessageSubscriptionsOf(t, store.Storage, 100)
+			require.Len(t, kept, 1, "the previous version keeps its message start event")
+			assert.Equal(t, previous.MessageSubscription().Key, kept[0].MessageSubscription().Key)
+			assert.Equal(t, runtime.ActivityStateActive, kept[0].MessageSubscription().State)
 		})
 	}
 }

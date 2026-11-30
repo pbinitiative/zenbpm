@@ -61,6 +61,7 @@ Where each specification applies:
 
 - **Timer start event** — `timeDate` for a one-shot start, `timeCycle` for a schedule.
 - **Intermediate catch and boundary events** — typically `timeDuration` (relative to when the token arrived or the activity started) or `timeDate`; a non-interrupting boundary event additionally accepts `timeCycle` to fire repeatedly.
+- **Where a `timeCycle` repeats** — on the timer start event of a process, and on a non-interrupting boundary event or a non-interrupting start event of an event sub process, which can fire more than once. An intermediate catch event lets its token go on with the first occurrence, and an interrupting boundary event or start event of an event sub process ends its activity or its scope with it: the engine takes a `timeCycle` there too, but creates one timer, for the next occurrence of the cycle, and does not repeat it. The designer offers no cycle on these; use a `timeDate` or a `timeDuration`.
 
 ### FEEL expressions
 
@@ -99,7 +100,7 @@ A new version of the process takes over the start events: the schedule of the pr
 
 A top-level timer start carries no payload and creates an instance with an empty root variable scope. It supports `zenbpm:output` mappings that initialize root variables from literals or expressions before the outgoing flow runs. A mapping evaluation failure creates an incident on the start event and leaves the root variables unchanged.
 
-A timer start event inside an [Event sub process](../activities/event-sub-process.md) additionally supports `timeDuration`, measured from when its containing scope becomes active.
+A timer start event inside an [Event sub process](../activities/event-sub-process.md) additionally supports `timeDuration`, measured from when its containing scope becomes active. A `timeCycle` repeats there only on a non-interrupting start event.
 
 ### Timer intermediate catch event
 

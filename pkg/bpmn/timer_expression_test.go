@@ -3,6 +3,8 @@ package bpmn
 import (
 	"fmt"
 	"os"
+	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -300,19 +302,24 @@ func TestTimeCycleOfResult(t *testing.T) {
 // of the year 9999 in UTC are in the year 10000 already: the year a timer is
 // due in is held to its bounds in both.
 func TestTimerMomentIsCheckedInUTCAndInTheZoneOfTheEngine(t *testing.T) {
-	original := time.Local
-	time.Local = time.FixedZone("east of UTC", 60*60)
-	t.Cleanup(func() { time.Local = original })
+	t.Run("an hour east of UTC", func(t *testing.T) {
+		if !inTimeZone(t, anHourEastOfUTC) {
+			return
+		}
+		_, err := timeDateOfResult("9999-12-31T22:59:59Z")
+		assert.NoError(t, err)
+		_, err = timeDateOfResult("9999-12-31T23:30:00Z")
+		assert.ErrorContains(t, err, "which puts the timer into the year 10000: a timer is due in the years 1 to 9999")
+		assert.Error(t, checkTimerMoment(time.Date(10000, 1, 1, 0, 30, 0, 0, time.UTC)))
+	})
 
-	_, err := timeDateOfResult("9999-12-31T22:59:59Z")
-	assert.NoError(t, err)
-	_, err = timeDateOfResult("9999-12-31T23:30:00Z")
-	assert.ErrorContains(t, err, "which puts the timer into the year 10000: a timer is due in the years 1 to 9999")
-	assert.Error(t, checkTimerMoment(time.Date(10000, 1, 1, 0, 30, 0, 0, time.UTC)))
-
-	time.Local = time.FixedZone("west of UTC", -8*60*60)
-	assert.NoError(t, checkTimerMoment(time.Date(1, 1, 1, 8, 0, 0, 0, time.UTC)))
-	assert.ErrorContains(t, checkTimerMoment(time.Date(1, 1, 1, 7, 59, 59, 0, time.UTC)), "into the year 0")
+	t.Run("eight hours west of UTC", func(t *testing.T) {
+		if !inTimeZone(t, "Etc/GMT+8") {
+			return
+		}
+		assert.NoError(t, checkTimerMoment(time.Date(1, 1, 1, 8, 0, 0, 0, time.UTC)))
+		assert.ErrorContains(t, checkTimerMoment(time.Date(1, 1, 1, 7, 59, 59, 0, time.UTC)), "into the year 0")
+	})
 }
 
 func TestTimerExpressionOfCatchEventIsEvaluatedAgainstTheInstanceVariables(t *testing.T) {
@@ -1365,9 +1372,9 @@ func TestTimerExpressionOfProcessStartEventIsEvaluatedWithoutVariables(t *testin
 	// like any other. The expression evaluates to null here, so evaluating it
 	// again would fail the registration.
 	t.Run("a date which is the zero time is handed on like any other", func(t *testing.T) {
-		original := time.Local
-		time.Local = time.UTC
-		t.Cleanup(func() { time.Local = original })
+		if !inTimeZone(t, "UTC") {
+			return
+		}
 		engine, store := newTimerExpressionEngine(t)
 
 		definition, err := engine.DeployProcessDefinitionWithSubscriptions(t.Context(),
@@ -1385,9 +1392,9 @@ func TestTimerExpressionOfProcessStartEventIsEvaluatedWithoutVariables(t *testin
 	// which checked the deployment may be in another, where the same moment
 	// is in the year 9999 still. The expression is not evaluated for it.
 	t.Run("a date handed on is held to the years of a timer in the zone of this node", func(t *testing.T) {
-		original := time.Local
-		time.Local = time.FixedZone("east of UTC", 60*60)
-		t.Cleanup(func() { time.Local = original })
+		if !inTimeZone(t, anHourEastOfUTC) {
+			return
+		}
 		engine, store := newTimerExpressionEngine(t)
 		xml := timerExpressionProcess(t, "timer-expression-process-start.bpmn", processStartTimer, `<bpmn:timeDate xsi:type="bpmn:tFormalExpression">=startAt</bpmn:timeDate>`)
 
@@ -1408,6 +1415,65 @@ func TestTimerExpressionOfProcessStartEventIsEvaluatedWithoutVariables(t *testin
 		timers, err = store.FindProcessDefinitionTimers(t.Context(), definition.Key, runtime.TimerStateCreated)
 		require.NoError(t, err)
 		assert.Len(t, timers, 1)
+	})
+
+	// So is the first timer of a cycle handed on. Left out instead, the
+	// deployment would succeed with a start event which never fires, and
+	// retire the timer of the previous version for it.
+	t.Run("a cycle handed on is held to the years of a timer in the zone of this node", func(t *testing.T) {
+		const cycle = "R/9999-12-31T23:30:00Z/PT1H"
+		xml := timerExpressionProcess(t, "timer-expression-process-start.bpmn", processStartTimer,
+			`<bpmn:timeCycle xsi:type="bpmn:tFormalExpression">="`+cycle+`"</bpmn:timeCycle>`)
+		handedOn := ResolvedStartTimer{ElementId: "timerStartEvent_1234", Cycle: cycle}
+
+		// where the first occurrence is in the year 9999, the check lets the
+		// cycle through and hands it on
+		t.Run("the node which checks the deployment is in UTC", func(t *testing.T) {
+			if !inTimeZone(t, "UTC") {
+				return
+			}
+			identity, err := ParseProcessDefinitionIdentity(xml)
+			require.NoError(t, err)
+			require.Equal(t, []ResolvedStartTimer{handedOn}, identity.StartTimers)
+		})
+
+		t.Run("the partition which keeps the timer is an hour east of UTC", func(t *testing.T) {
+			if !inTimeZone(t, anHourEastOfUTC) {
+				return
+			}
+			engine, store := newTimerExpressionEngine(t)
+			previous, err := engine.DeployProcessDefinitionWithSubscriptions(t.Context(),
+				timerExpressionProcess(t, "timer-expression-process-start.bpmn", processStartTimer, `<bpmn:timeCycle xsi:type="bpmn:tFormalExpression">=schedule</bpmn:timeCycle>`),
+				engine.generateKey(), 1, ResolvedStartTimer{ElementId: "timerStartEvent_1234", Cycle: "R/PT1H"})
+			require.NoError(t, err)
+			previousTimers, err := store.FindProcessDefinitionTimers(t.Context(), previous.Key, runtime.TimerStateCreated)
+			require.NoError(t, err)
+			require.Len(t, previousTimers, 1)
+
+			key := engine.generateKey()
+			_, err = engine.DeployProcessDefinitionWithSubscriptions(t.Context(), xml, key, 2, handedOn)
+			require.ErrorContains(t, err, "is stored, but its subscriptions are not registered")
+			require.ErrorContains(t, err, `evaluated to "`+cycle+`", which puts the timer into the year 10000: a timer is due in the years 1 to 9999`)
+			assert.True(t, isTimerExpressionError(err))
+			timers, err := store.FindProcessDefinitionTimers(t.Context(), key, runtime.TimerStateCreated)
+			require.NoError(t, err)
+			assert.Empty(t, timers)
+			kept, err := store.FindProcessDefinitionTimers(t.Context(), previous.Key, runtime.TimerStateCreated)
+			require.NoError(t, err)
+			assert.Equal(t, previousTimers, kept, "the previous version keeps its timer")
+
+			// the last first occurrence which is in the year 9999 on this node as well
+			definition, err := engine.DeployProcessDefinitionWithSubscriptions(t.Context(), xml, engine.generateKey(), 3,
+				ResolvedStartTimer{ElementId: "timerStartEvent_1234", Cycle: "R/9999-12-31T22:59:59Z/PT1H"})
+			require.NoError(t, err)
+			timers, err = store.FindProcessDefinitionTimers(t.Context(), definition.Key, runtime.TimerStateCreated)
+			require.NoError(t, err)
+			require.Len(t, timers, 1)
+			assert.True(t, time.Date(9999, 12, 31, 22, 59, 59, 0, time.UTC).Equal(timers[0].DueAt), "due at %s", timers[0].DueAt)
+			kept, err = store.FindProcessDefinitionTimers(t.Context(), previous.Key, runtime.TimerStateCreated)
+			require.NoError(t, err)
+			assert.Empty(t, kept, "the timer of the previous version is retired with the registration")
+		})
 	})
 
 	t.Run("a literal is read from the model whatever is handed on", func(t *testing.T) {
@@ -1662,6 +1728,53 @@ const (
 	catchEventTimer   = `<bpmn:timeDate xsi:type="bpmn:tFormalExpression">=dueAt</bpmn:timeDate>`
 	processStartTimer = `<bpmn:timeDate xsi:type="bpmn:tFormalExpression">=now() + duration("PT1H")</bpmn:timeDate>`
 )
+
+// anHourEastOfUTC names a time zone an hour ahead of UTC all year: the sign of
+// an Etc zone is that of POSIX, the reverse of the offset.
+const anHourEastOfUTC = "Etc/GMT-1"
+
+// timeZoneOfTestProcess is the environment variable by which a process
+// started by inTimeZone knows the time zone it was started for.
+const timeZoneOfTestProcess = "ZENBPM_TEST_TIME_ZONE"
+
+// inTimeZone has the calling test run in the time zone of that name, and
+// reports whether the caller is to go on with the test.
+//
+// The time zone of a process is time.Local, which every time.Now() reads. The
+// engine of TestMain has goroutines which do so all the time, so a test which
+// assigned it would race with them, in whatever order the tests run. The test
+// is therefore run once more, alone, in a process started with TZ naming the
+// zone: its time zone is that one from the start, and nothing assigns it.
+// There inTimeZone returns true and the test goes on. In the process which
+// started it, it returns false once the other has passed, and the test is
+// over; a failure of the other fails it, with what the other printed.
+func inTimeZone(t *testing.T, zone string) bool {
+	t.Helper()
+	if os.Getenv(timeZoneOfTestProcess) == zone {
+		if time.Local.String() != zone {
+			// the Go runtime falls back to UTC where it cannot load the zone
+			t.Skipf("the time zone %s is not known here: the process runs in %s", zone, time.Local)
+		}
+		return true
+	}
+	// each level of the name is matched on its own
+	levels := strings.Split(t.Name(), "/")
+	for i, level := range levels {
+		levels[i] = "^" + regexp.QuoteMeta(level) + "$"
+	}
+	command := exec.Command(os.Args[0], "-test.run="+strings.Join(levels, "/"), "-test.count=1", "-test.v")
+	command.Env = append(os.Environ(), "TZ="+zone, timeZoneOfTestProcess+"="+zone)
+	output, err := command.CombinedOutput()
+	switch {
+	case err != nil:
+		t.Fatalf("the test failed in the time zone %s: %v\n%s", zone, err, output)
+	case strings.Contains(string(output), "--- SKIP: "+t.Name()+" ("):
+		t.Skipf("the test was skipped in the time zone %s:\n%s", zone, output)
+	case !strings.Contains(string(output), "--- PASS: "+t.Name()+" ("):
+		t.Fatalf("the test did not run in the time zone %s:\n%s", zone, output)
+	}
+	return false
+}
 
 // newTimerExpressionEngine creates an engine which is not started: no timer
 // fires on its own, the tests fire the timers they mean to.

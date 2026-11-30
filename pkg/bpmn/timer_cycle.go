@@ -204,6 +204,13 @@ func shiftBack(t time.Time, d duration.Duration) time.Time {
 // cycle forms in the reference of the timer events.
 const maxCalendarStepsBack = 100_000
 
+// minCountBackYear is the year before which shiftBackTimes takes no step
+// back. A time.Time reaches some 292 billion years either way, and beyond
+// them the calendar wraps around to a date which has nothing to do with the
+// cycle. The longest period a cycle may have (see checkCyclePeriod) is little
+// over 110 million years, so a step from this year on ends far within them.
+const minCountBackYear int64 = -200_000_000_000
+
 // shiftBackTimes is shiftBack applied a number of times, and how many times it
 // was applied. The number comes with the cycle, as the repetitions of
 // R[n]/<duration>/<end>, so the work must not grow with it without bound.
@@ -216,18 +223,34 @@ const maxCalendarStepsBack = 100_000
 // A period of the calendar has to be stepped by, and a step back is not undone
 // by a step forward: 29 February less a year is 1 March, and stays 1 March a
 // year later. Where the count back ends therefore decides when the cycle is
-// due, so up to maxCalendarStepsBack steps it ends where it always did, also
-// before the year 1. Beyond those it stops at the year 1, which a period of at
+// due, so its first maxCalendarStepsBack steps are taken wherever they lead,
+// also before the year 1, as all of them were before there was a bound. Only
+// what is left of a longer count stops at the year 1, which a period of at
 // least a day reaches in a bounded number of steps.
 //
-// The stop keeps a cycle due when it would be without it as long as its steps
-// are undone from the year 1 on. Those of a period of days or weeks, with or
-// without a time, always are. Those of whole months or years are once a step
-// has moved the day of the month (31 January less a month is 1 December),
-// which one of the first steps back from the end does unless the period is
-// decades long. A period which mixes months or years with days or a time
-// keeps moving it, and such a cycle with more than maxCalendarStepsBack
-// repetitions may be due on other days than an unbounded count would make it.
+// The stop keeps a cycle due when it would be without it as long as the steps
+// it leaves out are undone by the steps forward. Those of a period of days or
+// weeks, with or without a time, always are: they lie before the year 1, where
+// no time zone changes its offset, so none of them moves the hour either.
+// Those of whole months or years are as well. Such a step only fails to be
+// undone where it moves the day of the month (31 March less a month is 3
+// March), which leaves a day every month has, so it happens once. And it
+// happens early or never: a 30th or a 31st is moved by a month too short for
+// it, and the months a count visits come round within 12 steps; a 29th is
+// moved by a February without a leap day, and the Februaries it visits come
+// round within 100 of those, as the leap years repeat after 400 years. That
+// is 1200 steps at most, fewer than are taken wherever they lead. A period
+// which mixes months or years with days or a time keeps moving the day, and
+// such a cycle with more than maxCalendarStepsBack repetitions may be due on
+// other days than an unbounded count would make it.
+//
+// Two more things end the count, however few steps it has taken. It does not
+// go on from before minCountBackYear, which only a period of thousands of
+// years reaches: the steps left out are undone as those before the year 1 are,
+// the 1200 which may move the day being long taken by then. And it ends where
+// a step does not lead back: a day a time zone has skipped (Samoa had no 30
+// December 2011) is read as the day after it, so a day taken off the 31st
+// leaves the 31st, as often as it is taken off.
 func shiftBackTimes(t time.Time, d duration.Duration, times int) (time.Time, int) {
 	shifted := 0
 	if !hasCalendarPart(d) {
@@ -246,15 +269,12 @@ func shiftBackTimes(t time.Time, d duration.Duration, times int) (time.Time, int
 		}
 		return t, shifted
 	}
-	if times <= maxCalendarStepsBack {
-		for range times {
-			t = shiftBack(t, d)
-		}
-		return t, times
-	}
-	for shifted < times {
+	for shifted < times && int64(t.Year()) >= minCountBackYear {
 		previous := shiftBack(t, d)
-		if previous.Year() < 1 {
+		if !previous.Before(t) {
+			break
+		}
+		if shifted >= maxCalendarStepsBack && previous.Year() < 1 {
 			break
 		}
 		t = previous
@@ -603,6 +623,18 @@ func (engine *Engine) createCycleStartTimer(
 	if !ok {
 		return nil, nil
 	}
+	if resolvedCycle != "" && stats.triggeredCount == 0 {
+		// The first timer of the cycle is refused, not left out: the cycle
+		// would never fire, and a registration which returned without a timer
+		// would still retire the start events of the previous version. Where
+		// the expression is evaluated it was held to the years of a timer just
+		// now; a cycle handed on by the check of the deployment was held to
+		// them by the node which checked, in its time zone, and this one,
+		// which keeps the timer and writes its moment, may be in another.
+		if err := checkTimerMoment(dueAt); err != nil {
+			return nil, unusableTimerResult(timerKindCycle, elementId, timerDef.TimeCycle, resolvedCycle, err)
+		}
+	}
 	if resolvedCycle != "" && engine.endsCycleBeyondTimerYears(elementId, resolvedCycle, dueAt) {
 		return nil, nil
 	}
@@ -647,8 +679,9 @@ func (engine *Engine) timeCycleOf(timerDef bpmn20.TTimerEventDefinition, element
 // endsCycleBeyondTimerYears reports whether the next timer of a cycle an
 // expression evaluated to would be due outside of the years a timer is due in
 // (see checkTimerMoment), which ends the cycle. The first timer of such a cycle
-// is refused where the expression is evaluated; a later one has no expression
-// to fail and no token to raise an incident on, so the cycle is over instead.
+// is refused, where the expression is evaluated and where the timer is created
+// (createCycleStartTimer); a later one has no expression to fail and no token
+// to raise an incident on, so the cycle is over instead.
 func (engine *Engine) endsCycleBeyondTimerYears(elementId string, resolvedCycle string, dueAt time.Time) bool {
 	if err := checkTimerMoment(dueAt); err == nil {
 		return false

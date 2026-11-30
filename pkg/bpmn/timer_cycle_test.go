@@ -664,19 +664,97 @@ func TestParseCycle_WithDurationAndEndDate_ManyRepetitions(t *testing.T) {
 	// repetitions which would begin before the year 1 begin with the first
 	// one after it: those before are long past, and the cycle goes on as before
 	now := time.Date(2026, time.May, 11, 0, 0, 0, 0, time.UTC)
-	for cycle, want := range map[string]time.Time{
-		"R1000000000/PT1H/2099-12-03T09:00:00Z":          time.Date(2026, time.May, 11, 1, 0, 0, 0, time.UTC),
-		"R1000000000/P1D/2099-12-03T09:00:00Z":           time.Date(2026, time.May, 11, 9, 0, 0, 0, time.UTC),
-		"R9223372036854775807/P1M/2099-12-03T09:00:00Z":  time.Date(2026, time.June, 3, 9, 0, 0, 0, time.UTC),
-		"R9223372036854775807/PT1S/9999-12-31T23:59:59Z": now.Add(time.Second),
+	yearOne := func(month time.Month, day, hour, minute, second int) time.Time {
+		return time.Date(1, month, day, hour, minute, second, 0, time.UTC)
+	}
+	for cycle, want := range map[string]struct{ start, dueAt time.Time }{
+		"R1000000000/PT1H/2099-12-03T09:00:00Z":          {yearOne(time.January, 1, 0, 0, 0), time.Date(2026, time.May, 11, 1, 0, 0, 0, time.UTC)},
+		"R1000000000/P1D/2099-12-03T09:00:00Z":           {yearOne(time.January, 1, 9, 0, 0), time.Date(2026, time.May, 11, 9, 0, 0, 0, time.UTC)},
+		"R9223372036854775807/PT1S/9999-12-31T23:59:59Z": {yearOne(time.January, 1, 0, 0, 0), now.Add(time.Second)},
+		// a period of the calendar is first taken off maxCalendarStepsBack
+		// times wherever that leads, which for months is before the year 1:
+		// 100,000 months are 8333 years and four months
+		"R9223372036854775807/P1M/2099-12-03T09:00:00Z": {time.Date(2099-8333, time.August, 3, 9, 0, 0, 0, time.UTC), time.Date(2026, time.June, 3, 9, 0, 0, 0, time.UTC)},
 	} {
 		started := time.Now()
 		spec, err := parseCycle(cycle)
 		require.NoError(t, err, cycle)
-		assert.Equal(t, 1, spec.start.Year(), "%s begins in the year 1: %s", cycle, spec.start)
+		assert.True(t, want.start.Equal(spec.start), "%s begins at %s, want %s", cycle, spec.start, want.start)
 		dueAt, ok := spec.nextDueAt(now, 0, time.Time{})
 		require.True(t, ok, cycle)
-		assert.True(t, want.Equal(dueAt), "%s: due at %s, want %s", cycle, dueAt, want)
+		assert.True(t, want.dueAt.Equal(dueAt), "%s: due at %s, want %s", cycle, dueAt, want.dueAt)
+		assert.Less(t, time.Since(started), 5*time.Second, cycle)
+	}
+}
+
+// The count back does not leave the years a time.Time reaches, some 292
+// billion either way: beyond them the calendar wraps around, and the cycle
+// would begin at a date which has nothing to do with it. A period of millions
+// of years gets there within the steps which are taken wherever they lead, so
+// the count ends before it does, and the cycle is due when its end says.
+func TestParseCycle_WithDurationAndEndDate_StaysWithinTheYearsOfTheCalendar(t *testing.T) {
+	now := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)
+	for cycle, want := range map[string]time.Time{
+		// 6,000,000 years are a multiple of the 400 after which the calendar
+		// repeats: the leap day stays
+		"R100002/P6000000Y/2028-02-29T00:00:00Z": time.Date(2028, time.February, 29, 0, 0, 0, 0, time.UTC),
+		"R150000/P3000000Y/2030-01-01T00:00:00Z": time.Date(2030, time.January, 1, 0, 0, 0, 0, time.UTC),
+		// the longest period of each unit a cycle may have
+		"R150000/P100000000Y/2030-01-01T00:00:00Z": time.Date(2030, time.January, 1, 0, 0, 0, 0, time.UTC),
+		"R150000/P100000000W/2030-01-31T00:00:00Z": time.Date(2030, time.January, 31, 0, 0, 0, 0, time.UTC),
+		"R150000/P100000000D/2030-01-31T00:00:00Z": time.Date(2030, time.January, 31, 0, 0, 0, 0, time.UTC),
+		// 31 January less 100,000,000 months is 31 September, which is 1
+		// October, and the 1st it stays
+		"R150000/P100000000M/2030-01-31T00:00:00Z": time.Date(2030, time.February, 1, 0, 0, 0, 0, time.UTC),
+		// also with no more repetitions than steps are taken wherever they lead
+		"R100000/P6000000Y/2028-02-29T00:00:00Z":                time.Date(2028, time.February, 29, 0, 0, 0, 0, time.UTC),
+		"R50000/P100000000Y/2030-01-01T00:00:00Z":               time.Date(2030, time.January, 1, 0, 0, 0, 0, time.UTC),
+		"R9223372036854775807/P100000000Y/2030-01-01T00:00:00Z": time.Date(2030, time.January, 1, 0, 0, 0, 0, time.UTC),
+	} {
+		started := time.Now()
+		spec, err := parseCycle(cycle)
+		require.NoError(t, err, cycle)
+		// one step from minCountBackYear is the last, and no period is longer
+		// than 120 million years
+		assert.Greater(t, int64(spec.start.Year()), minCountBackYear-120_000_000, "%s begins at %s", cycle, spec.start)
+		assert.Less(t, spec.start.Year(), 1, "%s begins at %s", cycle, spec.start)
+		dueAt, ok := spec.nextDueAt(now, 0, time.Time{})
+		require.True(t, ok, cycle)
+		assert.True(t, want.Equal(dueAt), "%s: due at %s, want %s", cycle, dueAt.UTC(), want)
+		// the occurrence after it is one period on, and the last
+		_, ok = spec.nextDueAt(dueAt, 0, time.Time{})
+		assert.False(t, ok, "%s ends with its end", cycle)
+		assert.Less(t, time.Since(started), 5*time.Second, cycle)
+	}
+}
+
+// A step back which does not lead back ends the count: a time zone may have
+// skipped a day, which is then read as the day after it. Samoa had no 30
+// December 2011, so a day taken off the 31st leaves the 31st, as often as it
+// is taken off, and the count would go on for every repetition of the cycle.
+func TestParseCycle_WithDurationAndEndDate_EndsWhereAStepDoesNotLeadBack(t *testing.T) {
+	// a date without an offset is read in the time zone of the engine
+	if !inTimeZone(t, "Pacific/Apia") {
+		return
+	}
+	afterTheSkippedDay := time.Date(2011, time.December, 31, 10, 0, 0, 0, time.Local)
+	require.True(t, afterTheSkippedDay.AddDate(0, 0, -1).Equal(afterTheSkippedDay), "30 December 2011 is read as the 31st")
+
+	for cycle, want := range map[string]int{
+		"R9223372036854775807/P1D/2011-12-31T10:00:00": 1,
+		"R100002/P1D/2011-12-31T10:00:00":              1,
+		"R5/P1D/2011-12-31T10:00:00":                   1,
+		// counted back from three days later, to the day after the skipped one
+		"R9223372036854775807/P1D/2012-01-03T10:00:00": 4,
+		"R3/P1D/2012-01-03T10:00:00":                   3,
+	} {
+		started := time.Now()
+		spec, err := parseCycle(cycle)
+		require.NoError(t, err, cycle)
+		assert.Equal(t, want, spec.repetitions, "%s: the repetitions the count reached, the end among them", cycle)
+		if want != 3 {
+			assert.True(t, afterTheSkippedDay.Equal(spec.start), "%s begins at %s", cycle, spec.start)
+		}
 		assert.Less(t, time.Since(started), 5*time.Second, cycle)
 	}
 }
@@ -729,6 +807,19 @@ func TestParseCycle_WithDurationAndEndDate_BeginningBeforeTheYearOne(t *testing.
 		"R150000/P1Y6M/2030-08-31T00:00:00Z",
 		"R150000/P1W/2030-01-31T00:00:00Z",
 		"R150000/P1DT12H/2030-01-31T00:00:00Z",
+		// So is a period of whole years so long that the first step back is
+		// before the year 1 already, or that many steps pass before one moves
+		// the leap day: the steps which may move it are taken wherever they
+		// lead, and only those after them stop at the year 1.
+		"R100002/P2029Y/2028-02-29T00:00:00Z",
+		"R150000/P2029Y/2028-02-29T00:00:00Z",
+		"R100002/P30Y/2028-02-29T00:00:00Z",
+		"R150000/P4Y/2028-02-29T00:00:00Z",
+		"R150000/P8Y/2028-02-29T00:00:00Z",
+		"R150000/P400Y/2028-02-29T00:00:00Z",
+		"R100002/P100Y/2000-02-29T00:00:00Z",
+		"R150000/P7M/2030-08-31T00:00:00Z",
+		"R150000/P1Y1M/2030-01-30T00:00:00Z",
 	} {
 		spec, err := parseCycle(cycle)
 		require.NoError(t, err, cycle)
@@ -743,50 +834,70 @@ func TestParseCycle_WithDurationAndEndDate_BeginningBeforeTheYearOne(t *testing.
 
 	// A period which mixes months or years with days or a time is another
 	// matter beyond maxCalendarStepsBack: where it is counted from decides the
-	// day of every later occurrence, and from the year 1 that is another day
-	// than from the 8334 years before its end, where an unbounded count would
-	// begin. This is the limit of the count which the reference of the timer
-	// events tells: it is pinned here, not wanted.
-	for cycle, counted := range map[string]struct{ fromYearOne, unbounded time.Time }{
-		"R100002/P1MT1H/2030-01-30T08:00:00+01:00": {
-			fromYearOne: time.Date(2026, time.December, 5, 5, 0, 0, 0, time.UTC),
-			unbounded:   time.Date(2026, time.December, 16, 13, 0, 0, 0, time.UTC),
+	// day of every later occurrence, and from where the bounded count stops,
+	// maxCalendarStepsBack periods before its end, that is another day than
+	// from where an unbounded count would begin. This is the limit of the
+	// count which the reference of the timer events tells: it is pinned here,
+	// not wanted.
+	for cycle, counted := range map[string]struct{ bounded, unbounded time.Time }{
+		"R150000/P1MT1H/2030-01-30T08:00:00+01:00": {
+			bounded:   time.Date(2026, time.December, 16, 13, 0, 0, 0, time.UTC),
+			unbounded: time.Date(2026, time.December, 24, 11, 0, 0, 0, time.UTC),
 		},
 		"R150000/P1M1D/2030-01-31T00:00:00Z": {
-			fromYearOne: time.Date(2026, time.December, 16, 0, 0, 0, 0, time.UTC),
-			unbounded:   time.Date(2026, time.November, 27, 0, 0, 0, 0, time.UTC),
+			bounded:   time.Date(2026, time.December, 16, 0, 0, 0, 0, time.UTC),
+			unbounded: time.Date(2026, time.November, 27, 0, 0, 0, 0, time.UTC),
 		},
 	} {
 		spec, err := parseCycle(cycle)
 		require.NoError(t, err, cycle)
-		assert.Equal(t, 1, spec.start.Year(), "%s begins in the year 1: %s", cycle, spec.start)
+		assert.Equal(t, 150000-(149999-maxCalendarStepsBack), spec.repetitions, "%s: the repetitions left out are not counted", cycle)
 		dueAt, ok := spec.nextDueAt(now, 0, time.Time{})
 		require.True(t, ok, cycle)
-		assert.True(t, counted.fromYearOne.Equal(dueAt), "%s: due at %s, want %s", cycle, dueAt, counted.fromYearOne)
+		assert.True(t, counted.bounded.Equal(dueAt), "%s: due at %s, want %s", cycle, dueAt.UTC(), counted.bounded)
 		wantDue, ok := nextDueAtByStepping(unbounded(t, cycle), now, 0, time.Time{})
 		require.True(t, ok, cycle)
-		assert.True(t, counted.unbounded.Equal(wantDue), "%s: an unbounded count is due at %s, want %s", cycle, wantDue, counted.unbounded)
+		assert.True(t, counted.unbounded.Equal(wantDue), "%s: an unbounded count is due at %s, want %s", cycle, wantDue.UTC(), counted.unbounded)
+		assert.False(t, counted.bounded.Equal(counted.unbounded), "%s is no example of the limit", cycle)
 	}
 
 	// 29 February less 2029 years is 1 March of a year which has no leap day,
 	// and 2029 years on it is still 1 March: the cycle was due then before
-	// the count back had a bound, and is due then with it
-	leapDay, err := parseCycle("R2/P2029Y/2028-02-29T00:00:00Z")
-	require.NoError(t, err)
-	leapDayDue, ok := leapDay.nextDueAt(time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC), 0, time.Time{})
-	require.True(t, ok)
-	assert.True(t, time.Date(2028, time.March, 1, 0, 0, 0, 0, time.UTC).Equal(leapDayDue), "got %s", leapDayDue)
+	// the count back had a bound, and is due then with it, also where it has
+	// more repetitions than the count takes steps before the year 1
+	for _, cycle := range []string{"R2/P2029Y/2028-02-29T00:00:00Z", "R100002/P2029Y/2028-02-29T00:00:00Z"} {
+		leapDay, err := parseCycle(cycle)
+		require.NoError(t, err, cycle)
+		leapDayDue, ok := leapDay.nextDueAt(time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC), 0, time.Time{})
+		require.True(t, ok, cycle)
+		assert.True(t, time.Date(2028, time.March, 1, 0, 0, 0, 0, time.UTC).Equal(leapDayDue), "%s: got %s", cycle, leapDayDue)
+	}
 
-	// beyond maxCalendarStepsBack the count stops at the year 1, and the
-	// repetitions left after it are counted
+	// The first maxCalendarStepsBack steps are taken wherever they lead, so a
+	// count which is before the year 1 after them stops there, and the
+	// repetitions it left out are not counted
 	spec, err := parseCycle("R200000/P1Y/0002-06-01T00:00:00Z")
 	require.NoError(t, err)
-	assert.Equal(t, 2, spec.repetitions, "0001-06-01 and 0002-06-01")
+	assert.True(t, time.Date(2-maxCalendarStepsBack, time.June, 1, 0, 0, 0, 0, time.UTC).Equal(spec.start), "got %s", spec.start)
+	assert.Equal(t, maxCalendarStepsBack+1, spec.repetitions)
 	dueAt, ok := spec.nextDueAt(time.Date(1, time.July, 1, 0, 0, 0, 0, time.UTC), 0, time.Time{})
 	require.True(t, ok)
 	assert.True(t, time.Date(2, time.June, 1, 0, 0, 0, 0, time.UTC).Equal(dueAt), "got %s", dueAt)
 	_, ok = spec.nextDueAt(time.Date(2, time.July, 1, 0, 0, 0, 0, time.UTC), 0, time.Time{})
-	assert.False(t, ok, "both repetitions have passed")
+	assert.False(t, ok, "every repetition has passed")
+
+	// a count which is after the year 1 still goes on to it, and stops there
+	spec, err = parseCycle("R200000/P1D/0280-06-01T00:00:00Z")
+	require.NoError(t, err)
+	yearOne := time.Date(1, time.January, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(280, time.June, 1, 0, 0, 0, 0, time.UTC) // time.Sub tells no more than 292 years
+	assert.True(t, yearOne.Equal(spec.start), "got %s", spec.start)
+	assert.Equal(t, int(end.Sub(yearOne)/(24*time.Hour))+1, spec.repetitions, "a day from the first of the year 1 to the end")
+	dueAt, ok = spec.nextDueAt(end.Add(-12*time.Hour), 0, time.Time{})
+	require.True(t, ok)
+	assert.True(t, end.Equal(dueAt), "got %s", dueAt)
+	_, ok = spec.nextDueAt(end.Add(12*time.Hour), 0, time.Time{})
+	assert.False(t, ok, "every repetition has passed")
 }
 
 // Counting back in one go gives what counting back step by step gave.

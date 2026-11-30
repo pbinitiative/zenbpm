@@ -2456,8 +2456,24 @@ func (rq *DB) FindTokenMessageSubscriptions(ctx context.Context, tokenKey int64,
 }
 
 func (rq *DB) FindMessageSubscriptionByKey(ctx context.Context, messageSubscriptionKey int64, state bpmnruntime.ActivityState) (bpmnruntime.MessageSubscription, error) {
+	return rq.findMessageSubscriptionByKey(ctx, rq.Queries, messageSubscriptionKey, state)
+}
+
+var _ storage.CommittedMessageSubscriptionReader = &DB{}
+
+// FindCommittedMessageSubscriptionByKey is FindMessageSubscriptionByKey at
+// LINEARIZABLE consistency (see queryDatabaseAt). It is for the caller which
+// has to know what became of a write that reported an error: on a node which
+// lost its leadership with the write on its way the read fails, and on one
+// which leads, again or still, it is answered once every entry of the log
+// before it is applied, the write among them if it was committed.
+func (rq *DB) FindCommittedMessageSubscriptionByKey(ctx context.Context, messageSubscriptionKey int64, state bpmnruntime.ActivityState) (bpmnruntime.MessageSubscription, error) {
+	return rq.findMessageSubscriptionByKey(ctx, rq.LinearizableQueries, messageSubscriptionKey, state)
+}
+
+func (rq *DB) findMessageSubscriptionByKey(ctx context.Context, queries *sql.Queries, messageSubscriptionKey int64, state bpmnruntime.ActivityState) (bpmnruntime.MessageSubscription, error) {
 	var res bpmnruntime.MessageSubscription
-	dbMessageSub, err := rq.Queries.GetMessageSubscriptionByKey(ctx, sql.GetMessageSubscriptionByKeyParams{
+	dbMessageSub, err := queries.GetMessageSubscriptionByKey(ctx, sql.GetMessageSubscriptionByKeyParams{
 		Key:   messageSubscriptionKey,
 		State: int64(state),
 	})

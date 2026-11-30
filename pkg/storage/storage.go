@@ -232,6 +232,24 @@ type MessageStorageReader interface {
 	FindTokenMessageSubscriptions(ctx context.Context, tokenKey int64, state bpmnruntime.ActivityState) ([]bpmnruntime.MessageSubscription, error)
 }
 
+// CommittedMessageSubscriptionReader is implemented by a storage whose reads
+// may be answered from a state which is behind its writes, as those of a
+// replicated storage are which reads the database of the node it runs on.
+//
+// A write of such a storage can report an error and be made all the same, and
+// not yet be there when the error is reported: the node lost its leadership
+// while the write was on its way, and the next leader may still commit it. The
+// ordinary readers would answer ErrNotFound then, and a caller which undoes
+// what it wrote before would undo it next to the write which lands after all.
+type CommittedMessageSubscriptionReader interface {
+	// FindCommittedMessageSubscriptionByKey is FindMessageSubscriptionByKey
+	// answered from every write the storage has committed. ErrNotFound says
+	// that no write of the subscription was committed, nor will one made
+	// before the call be. Where the storage cannot vouch for that, as on a
+	// node which does not lead, it returns another error.
+	FindCommittedMessageSubscriptionByKey(ctx context.Context, key int64, state bpmnruntime.ActivityState) (bpmnruntime.MessageSubscription, error)
+}
+
 type MessageStorageWriter interface {
 	// SaveMessageSubscription persists the MessageSubscription
 	// returns an error if there is already an active conflicting message present.

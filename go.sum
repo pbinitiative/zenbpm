@@ -297,8 +297,8 @@ github.com/rqlite/go-sqlite3 v1.53.0 h1:JJu4qC/jyBwZozVMrDzhIP0oYZEBuRbWAGFDHXeo
 github.com/rqlite/go-sqlite3 v1.53.0/go.mod h1:XIq9SQymduohsJwPy++jWepF9QJ5gT/S3SkUivYSVZ0=
 github.com/rqlite/raft-boltdb/v2 v2.0.0-20230523104317-c08e70f4de48 h1:NZ62M+kT0JqhyFUMc8I4SMmfmD4NGJxhb2ePJQXjryc=
 github.com/rqlite/raft-boltdb/v2 v2.0.0-20230523104317-c08e70f4de48/go.mod h1:CRnsxgy5G8fAf5J+AM0yrsSdxXHKkIYOaq2sm+Q4DYc=
-github.com/rqlite/rqlite/v10 v10.7.4 h1:kYmIpLl1Nl5HNndm5OBqpB1lhSodBCm+Iy0LJcYFsfg=
-github.com/rqlite/rqlite/v10 v10.7.4/go.mod h1:4s+89iludUCo6rt2jy93a1MFsVYDxwA9e4BDEPuBGlk=
+github.com/rqlite/rqlite/v10 v10.8.0 h1:6BebrjYxTmB5Qkwf+vZ6QQnvUVdCVr7zPau97hdD18A=
+github.com/rqlite/rqlite/v10 v10.8.0/go.mod h1:4s+89iludUCo6rt2jy93a1MFsVYDxwA9e4BDEPuBGlk=
 github.com/rqlite/sql v0.0.0-20261016220845-5c0832fea6e1 h1:1mbwfLtm7LcV2n8F0n96ockOcVkuT2G0Jx/TpjzVChw=
 github.com/rqlite/sql v0.0.0-20261016220845-5c0832fea6e1/go.mod h1:ib9zVtNgRKiGuoMyUqqL5aNpk+r+++YlyiVIkclVqPg=
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 h1:1EYB5IzjZawrrnELUi78f9fPu57HuXjmddZPjrls/28=

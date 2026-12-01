@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -554,6 +555,9 @@ func TestControllerRejoinsPartitionStuckInInitializing(t *testing.T) {
 func TestControllerMarksPersistentlyBrokenPartitionAsError(t *testing.T) {
 	tracked := trackedErrors(t)
 	tStore, clientMgr, mux := setupControllerTestCluster(t)
+	// the first attempts to record the state fail: the partition is then
+	// initialized again, and is not reported as given up before it is
+	tStore.refusedErrorStates = 2
 	controller, err := NewController(mux, config.Cluster{
 		PartitionRetryDelay: time.Millisecond,
 		NodeId:              tStore.id, Addr: tStore.addr, Adv: tStore.addr,
@@ -583,28 +587,47 @@ func TestControllerMarksPersistentlyBrokenPartitionAsError(t *testing.T) {
 	require.Len(t, tracked, 1)
 	event := <-tracked
 	require.NotEmpty(t, event.Exception)
-	assert.Contains(t, event.Exception[len(event.Exception)-1].Value, "stays in state ERROR until the node is restarted")
+	message := event.Exception[len(event.Exception)-1].Value
+	assert.Contains(t, message, "stays in state ERROR until the node is restarted")
+	assert.Contains(t, message, fmt.Sprintf("failed to initialize %d times", maxInitializationAttempts+2),
+		"the partition is reported when its state is recorded, not when it is first given up")
 }
 
 // trackedErrors makes error tracking record into the channel returned for the
-// time of the test.
+// time of the test, instead of sending anything.
 func trackedErrors(t *testing.T) <-chan *sentry.Event {
 	t.Helper()
-	events := make(chan *sentry.Event, 16)
+	transport := recordingTransport{events: make(chan *sentry.Event, 16)}
 	client, err := sentry.NewClient(sentry.ClientOptions{
-		Dsn: "https://public@example.com/1",
-		BeforeSend: func(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
-			events <- event
-			return nil
-		},
+		Dsn:                  "https://public@example.com/1",
+		Transport:            transport,
+		DisableClientReports: true,
 	})
 	require.NoError(t, err)
 	hub := sentry.CurrentHub()
 	previous := hub.Client()
 	hub.BindClient(client)
-	t.Cleanup(func() { hub.BindClient(previous) })
-	return events
+	t.Cleanup(func() {
+		hub.BindClient(previous)
+		client.Close()
+	})
+	return transport.events
 }
+
+// recordingTransport keeps the events it is given.
+type recordingTransport struct {
+	events chan *sentry.Event
+}
+
+func (recordingTransport) Configure(sentry.ClientOptions) {}
+
+func (r recordingTransport) SendEvent(event *sentry.Event) { r.events <- event }
+
+func (recordingTransport) Flush(time.Duration) bool { return true }
+
+func (recordingTransport) FlushWithContext(context.Context) bool { return true }
+
+func (recordingTransport) Close() {}
 
 // TestRestoringFlagStopsEngines verifies that while a restore operation gates
 // the cluster, performMemberOperations stops all locally-running partition
@@ -889,6 +912,9 @@ type ControllerTestStore struct {
 	leader       bool
 	leaderAddr   string
 	leaderID     string
+	// refusedErrorStates is how many writes of the partition state ERROR
+	// fail before they are recorded
+	refusedErrorStates int
 }
 
 // Addr implements ControlledStore.
@@ -975,6 +1001,10 @@ func (c *ControllerTestStore) WriteNodeChange(change *proto.NodeChange) error {
 func (c *ControllerTestStore) WritePartitionChange(change *proto.NodePartitionChange) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if change.GetState() == proto.NodePartitionState_NODE_PARTITION_STATE_ERROR && c.refusedErrorStates > 0 {
+		c.refusedErrorStates--
+		return errors.New("the partition state could not be recorded")
+	}
 	tStore := controllerTestFsmStore{clusterState: *c.clusterState.DeepCopy(), leaderID: c.id}
 	c.clusterState = store.FsmApplyPartitionChange(tStore, change)
 	return nil

@@ -107,7 +107,7 @@ timer expressions the node could not check (`bpmn.ErrTimerExpressionsNotChecked`
 
 A partition whose initialization failed for good (`NodePartitionStateError`) is not told apart from one which is
 still initializing: requests which need it are answered with 503 until the node is restarted. So that this does
-not go unnoticed, the controller reports it to error tracking once, when it gives the partition up
+not go unnoticed, the controller reports it to error tracking once, when the state is recorded
 (`recordInitializationFailure`).
 
 A 503 to a mutation does not say that nothing was written: a leader which loses its lead while it writes, or the

@@ -601,13 +601,14 @@ paths:
       operationId: createProcessDefinition
       summary: Deploy a new process definition
       description: >
-        A definition sent again while it is still the latest version of its process creates no new
-        version (see `200`), so a request answered with `502` or `503`, or not answered at all, can be
-        sent again. This holds only as long as nobody deployed another version of the process
-        meanwhile: an older definition sent again then becomes the latest version once more. Besides
-        a partition which cannot serve at the moment, a `503` is also the answer of a node which
-        cannot check the timer expressions of the definition while those of an earlier deployment are
-        still being evaluated; nothing was deployed then.
+        A definition sent again while it is still the latest version of its process, and one which
+        carries a version tag at any time, creates no new version (see `200`), so a request answered
+        with `502` or `503`, or not answered at all, can be sent again. A definition without a version
+        tag is different once another version of the process was deployed meanwhile: sent again then,
+        it becomes the latest version once more. Besides a partition which cannot serve at the moment,
+        a `503` is also the answer of a node which cannot check the timer expressions of the
+        definition while those of an earlier deployment are still being evaluated; nothing was
+        deployed then.
       tags:
         - process-definition
       requestBody:

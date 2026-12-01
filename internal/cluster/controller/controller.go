@@ -69,6 +69,7 @@ type Controller struct {
 	announceRetryScheduled bool
 	announceAttempts       uint
 	initializationFailures map[uint32]uint
+	givenUpReported        map[uint32]bool // partitions whose ERROR was reported to error tracking, guarded by retryMu
 	lifecycleCtx           context.Context
 	lifecycleCancel        context.CancelFunc
 	// registrationMu guards the tracking of this node's own entry in the
@@ -141,6 +142,7 @@ func NewController(mux *tcp.Mux, conf config.Cluster, opts ...Option) (*Controll
 		retryScheduled:          make(map[uint32]bool),
 		retryAttempts:           make(map[uint32]uint),
 		initializationFailures:  make(map[uint32]uint),
+		givenUpReported:         make(map[uint32]bool),
 		lifecycleCtx:            lifecycleCtx,
 		lifecycleCancel:         lifecycleCancel,
 		jobRetryLimits:          bpmn.DefaultJobRetryLimits(),
@@ -925,6 +927,7 @@ func (c *Controller) resetPartitionRetry(partitionID uint32) {
 	c.retryMu.Lock()
 	delete(c.retryAttempts, partitionID)
 	delete(c.initializationFailures, partitionID)
+	delete(c.givenUpReported, partitionID)
 	c.retryMu.Unlock()
 }
 
@@ -933,7 +936,8 @@ func (c *Controller) resetPartitionRetry(partitionID uint32) {
 // partition is given up as ERROR until the node is restarted. Requests which
 // need it are answered as unavailable all the while, a condition the API calls
 // a passing one and does not report, so that this one does not pass by itself
-// is reported here, once.
+// is reported here: once, and only when the state is recorded, as a partition
+// whose ERROR could not be recorded is initialized again and may yet succeed.
 func (c *Controller) recordInitializationFailure(partitionID uint32, role proto.Role, cause error) {
 	c.retryMu.Lock()
 	c.initializationFailures[partitionID]++
@@ -943,13 +947,18 @@ func (c *Controller) recordInitializationFailure(partitionID uint32, role proto.
 		c.schedulePartitionRetry(partitionID, "partition-initializing-retry")
 		return
 	}
-	if failures == maxInitializationAttempts {
-		errortracking.CaptureUnexpected(c.lifecycleCtx, "", fmt.Errorf(
-			"partition %d failed to initialize %d times and stays in state ERROR until the node is restarted: %w", partitionID, failures, cause))
-	}
 	if err := c.reportPartitionState(partitionID, proto.NodePartitionState_NODE_PARTITION_STATE_ERROR, role); err != nil {
 		c.logger.Warn("Failed to mark persistently broken partition as ERROR", "partitionId", partitionID, "err", err)
 		c.schedulePartitionRetry(partitionID, "partition-error-state-retry")
+		return
+	}
+	c.retryMu.Lock()
+	reported := c.givenUpReported[partitionID]
+	c.givenUpReported[partitionID] = true
+	c.retryMu.Unlock()
+	if !reported {
+		errortracking.CaptureUnexpected(c.lifecycleCtx, "", fmt.Errorf(
+			"partition %d failed to initialize %d times and stays in state ERROR until the node is restarted: %w", partitionID, failures, cause))
 	}
 }
 

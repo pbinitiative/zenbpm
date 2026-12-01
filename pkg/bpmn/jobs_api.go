@@ -29,7 +29,7 @@ func (engine *Engine) JobAssignByKey(ctx context.Context, jobKey int64, assignee
 		if errors.Is(err, storage.ErrNotFound) {
 			return err
 		}
-		return fmt.Errorf("%w: %w", newEngineErrorf("failed to find job with key: %d", jobKey), err)
+		return failedRead(err, "failed to find job with key: %d", jobKey)
 	}
 	engine.runningInstances.lockInstance(job.ProcessInstanceKey)
 	defer engine.runningInstances.unlockInstance(job.ProcessInstanceKey)
@@ -103,7 +103,7 @@ func (engine *Engine) JobFailByKey(
 		if errors.Is(err, storage.ErrNotFound) {
 			return err
 		}
-		return fmt.Errorf("%w: %w", newEngineErrorf("failed to find job with key: %d", jobKey), err)
+		return failedRead(err, "failed to find job with key: %d, err: %s", jobKey, err)
 	}
 	if deliveryToken != nil {
 		if answered, err := engine.answerFailureNotToRecord(ctx, job, *deliveryToken); answered {
@@ -331,7 +331,7 @@ func (engine *Engine) JobCompleteByKey(ctx context.Context, jobKey int64, variab
 		if errors.Is(err, storage.ErrNotFound) {
 			return err
 		}
-		return fmt.Errorf("%w: %w", newEngineErrorf("failed to find job with key: %d", jobKey), err)
+		return failedRead(err, "failed to find job with key: %d", jobKey)
 	}
 
 	if job.State == runtime.ActivityStateCompleted {
@@ -362,7 +362,7 @@ func (engine *Engine) JobCompleteByKey(ctx context.Context, jobKey int64, variab
 
 	instance, err := engine.persistence.FindProcessInstanceByKey(ctx, job.ProcessInstanceKey)
 	if err != nil {
-		return fmt.Errorf("%w: %w", newEngineErrorf("failed to find process instance with key: %d", job.ProcessInstanceKey), err)
+		return failedReadOfDependency(err, "failed to find process instance with key: %d", job.ProcessInstanceKey)
 	}
 
 	batch, err := engine.NewEngineBatch(ctx, instance)
@@ -370,7 +370,7 @@ func (engine *Engine) JobCompleteByKey(ctx context.Context, jobKey int64, variab
 		if errors.Is(err, ErrInstanceAlreadyTerminal) {
 			return engine.completionRacedTheEndOfTheInstance(ctx, jobKey, err)
 		}
-		return fmt.Errorf("%w: %w", newEngineErrorf("failed to create engine batch"), err)
+		return failedReadOfDependency(err, "failed to create engine batch")
 	}
 	defer func() {
 		if retErr != nil {
@@ -385,7 +385,7 @@ func (engine *Engine) JobCompleteByKey(ctx context.Context, jobKey int64, variab
 	//refresh token
 	job, err = engine.persistence.FindJobByJobKey(ctx, jobKey)
 	if err != nil {
-		return fmt.Errorf("%w: %w", newEngineErrorf("failed to find job with key: %d", jobKey), err)
+		return failedRead(err, "failed to find job with key: %d", jobKey)
 	}
 	if job.State == runtime.ActivityStateCompleted {
 		// a repeated completion which raced the one that committed while the instance keeps running
@@ -603,7 +603,7 @@ func (engine *Engine) lockInstanceOfJob(
 	}
 	instance, err := engine.persistence.FindProcessInstanceByKey(ctx, job.ProcessInstanceKey)
 	if err != nil {
-		return runtime.Job{}, nil, EngineBatch{}, fmt.Errorf("%w: %w", newEngineErrorf("failed to find process instance with key: %d", job.ProcessInstanceKey), err)
+		return runtime.Job{}, nil, EngineBatch{}, failedReadOfDependency(err, "failed to find process instance with key: %d", job.ProcessInstanceKey)
 	}
 	batch, err := engine.NewEngineBatch(ctx, instance)
 	if err != nil {

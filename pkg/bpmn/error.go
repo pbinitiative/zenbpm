@@ -3,6 +3,8 @@ package bpmn
 import (
 	"errors"
 	"fmt"
+
+	"github.com/pbinitiative/zenbpm/pkg/storage"
 )
 
 type BpmnEngineError struct {
@@ -18,6 +20,39 @@ func newEngineErrorf(format string, a ...interface{}) error {
 	return &BpmnEngineError{
 		Msg: fmt.Sprintf(format, a...),
 	}
+}
+
+// failedRead is the engine error of a read which failed, cause being what the
+// storage answered. The cause is kept for errors.Is and errors.As, so that a
+// caller can tell a partition which cannot serve at the moment from a failure
+// nobody expected. It stays out of the message, which a requester may be
+// shown: the error of a statement quotes the statement and its parameters.
+func failedRead(cause error, format string, a ...interface{}) error {
+	return &engineErrorWithCause{err: newEngineErrorf(format, a...), cause: cause}
+}
+
+// failedReadOfDependency is failedRead for something the requested entity
+// depends on, as the process instance of a job. That it is not found says the
+// data is broken, not that the request names nothing, so that cause is dropped:
+// no caller is to answer "not found" for an entity which exists.
+func failedReadOfDependency(cause error, format string, a ...interface{}) error {
+	if errors.Is(cause, storage.ErrNotFound) {
+		return newEngineErrorf(format, a...)
+	}
+	return failedRead(cause, format, a...)
+}
+
+type engineErrorWithCause struct {
+	err   error
+	cause error
+}
+
+func (e *engineErrorWithCause) Error() string {
+	return e.err.Error()
+}
+
+func (e *engineErrorWithCause) Unwrap() []error {
+	return []error{e.err, e.cause}
 }
 
 type BpmnEngineUnmarshallingError struct {

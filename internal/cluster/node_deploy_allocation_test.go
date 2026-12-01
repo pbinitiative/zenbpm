@@ -336,6 +336,67 @@ func TestDeployRejectsResourcesWithoutProcessId(t *testing.T) {
 	assert.Zero(t, fc.allocations)
 }
 
+// The node which takes a deployment evaluates the timer expression of a start
+// event of the process once, to check it, and hands the result to the
+// partition which creates the timer: every partition request carries it, and
+// the timer is due at exactly that moment, not at one evaluated again later.
+func TestDeploymentHandsTheEvaluatedStartTimerToThePartition(t *testing.T) {
+	fc := newFakeDeployCluster(t, 2)
+	before := time.Now()
+	key, _, err := fc.deployer().Deploy(context.Background(), startTimerRevision("handed-on", `=now() + duration("PT1H")`), "process.bpmn")
+	require.NoError(t, err)
+
+	require.Len(t, fc.sent, 2)
+	for _, req := range fc.sent {
+		require.Len(t, req.GetResolvedStartTimers(), 1)
+		assert.Equal(t, "start", req.GetResolvedStartTimers()[0].GetElementId())
+		assert.Nil(t, req.GetResolvedStartTimers()[0].Cycle)
+	}
+	evaluated := time.UnixMilli(fc.sent[0].GetResolvedStartTimers()[0].GetDueAtMillis())
+	assert.WithinDuration(t, before.Add(time.Hour), evaluated, 30*time.Second)
+
+	timers, err := fc.stores[1].FindProcessDefinitionTimers(context.Background(), key, runtime.TimerStateCreated)
+	require.NoError(t, err)
+	require.Len(t, timers, 1, "partition 1 owns the subscriptions")
+	assert.True(t, evaluated.Equal(timers[0].DueAt), "the timer is due at %s, the check evaluated %s", timers[0].DueAt, evaluated)
+}
+
+// A deployment whose start event the owning partition cannot register, here a
+// timer literal the engine cannot read, fails after its version is allocated
+// and stored. It must not take the start events of the process with it: the
+// previous version keeps its timer.
+func TestFailedDeploymentKeepsTheStartTimerOfThePreviousVersion(t *testing.T) {
+	fc := newFakeDeployCluster(t, 2)
+	ctx := context.Background()
+	first, _, err := fc.deployer().Deploy(ctx, startTimerRevision("kept-schedule", `2099-01-01T00:00:00Z`), "process.bpmn")
+	require.NoError(t, err)
+
+	_, _, err = fc.deployer().Deploy(ctx, startTimerRevision("kept-schedule", `next tuesday`), "process.bpmn")
+	require.ErrorContains(t, err, "is stored, but its subscriptions are not registered")
+
+	for id, store := range fc.stores {
+		latest, err := store.FindLatestProcessDefinitionById(ctx, "kept-schedule")
+		require.NoError(t, err)
+		assert.Equal(t, int32(2), latest.Version, "partition %d stores the allocated version", id)
+	}
+	timers, err := fc.stores[1].FindProcessDefinitionTimers(ctx, first, runtime.TimerStateCreated)
+	require.NoError(t, err)
+	assert.Len(t, timers, 1, "the previous version still starts the process")
+}
+
+// A resource the node could not check says nothing about the request: the
+// caller is told to come again, not that the resource is bad.
+func TestDeployTellsAResourceItCouldNotCheckFromABadOne(t *testing.T) {
+	notChecked := refusedDeploymentError(fmt.Errorf("failed to deploy process p: %w: still running", bpmn.ErrTimerExpressionsNotChecked))
+	assert.Equal(t, zenerr.UnavailableCode, notChecked.Code)
+	assert.ErrorIs(t, notChecked, bpmn.ErrTimerExpressionsNotChecked)
+	assert.ErrorContains(t, notChecked, "deploy it again later")
+
+	bad := refusedDeploymentError(errors.New("failed to deploy process p: invalid timer definition"))
+	assert.Equal(t, zenerr.BadRequestCode, bad.Code)
+	assert.ErrorContains(t, bad, "failed to get process definition id: failed to deploy process p: invalid timer definition")
+}
+
 func TestAllocatedDeploymentCannotCrossRestore(t *testing.T) {
 	for _, partial := range []bool{false, true} {
 		t.Run(fmt.Sprintf("partial-fanout=%t", partial), func(t *testing.T) {
@@ -455,6 +516,21 @@ func TestDeployerAndAllocatorAgreeOnEqualVersionObservations(t *testing.T) {
 		assert.Equal(t, latest.key, allocated.Key)
 		assert.Equal(t, latest.version, allocated.Version)
 	}
+}
+
+// startTimerRevision is a process whose start event has the given timeDate.
+func startTimerRevision(processID string, timeDate string) []byte {
+	return []byte(fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" id="defs-%[1]s">
+  <bpmn:process id="%[1]s" isExecutable="true">
+    <bpmn:startEvent id="start">
+      <bpmn:outgoing>to-end</bpmn:outgoing>
+      <bpmn:timerEventDefinition><bpmn:timeDate><![CDATA[%[2]s]]></bpmn:timeDate></bpmn:timerEventDefinition>
+    </bpmn:startEvent>
+    <bpmn:endEvent id="end"><bpmn:incoming>to-end</bpmn:incoming></bpmn:endEvent>
+    <bpmn:sequenceFlow id="to-end" sourceRef="start" targetRef="end" />
+  </bpmn:process>
+</bpmn:definitions>`, processID, timeDate))
 }
 
 // fakeDeployCluster is a cluster of engine-backed partitions whose
@@ -606,13 +682,24 @@ func (fc *fakeDeployCluster) deploy(ctx context.Context, partitionId uint32, req
 	}
 	err = fc.guards[partitionId].RunDeployment(ctx, partition.RestoreToken{OperationID: req.GetRestoreOperationId(), Epoch: req.GetRestoreEpoch()}, func() error {
 		engine := fc.engines[partitionId]
-		if _, err := engine.DeployProcessDefinition(ctx, req.GetData(), req.GetKey(), req.GetVersion()); err != nil {
-			return zenerr.TechnicalError(fmt.Errorf("failed to deploy process definition: %w", err))
-		}
-		if req.GetRegisterProcessDefinitionSubscriptions() {
-			if err := engine.RegisterProcessDefinitionSubscriptions(ctx, req.GetKey()); err != nil {
-				return zenerr.TechnicalError(err)
+		if !req.GetRegisterProcessDefinitionSubscriptions() {
+			if _, err := engine.DeployProcessDefinition(ctx, req.GetData(), req.GetKey(), req.GetVersion()); err != nil {
+				return zenerr.TechnicalError(fmt.Errorf("failed to deploy process definition: %w", err))
 			}
+			return nil
+		}
+		// as the server does: the previous subscriptions go with the
+		// registration, which takes what the check of the deployment evaluated
+		var startTimers []bpmn.ResolvedStartTimer
+		for _, resolved := range req.GetResolvedStartTimers() {
+			startTimer := bpmn.ResolvedStartTimer{ElementId: resolved.GetElementId(), Cycle: resolved.GetCycle()}
+			if resolved.DueAtMillis != nil {
+				startTimer.DueAt = new(time.UnixMilli(resolved.GetDueAtMillis()))
+			}
+			startTimers = append(startTimers, startTimer)
+		}
+		if _, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, req.GetData(), req.GetKey(), req.GetVersion(), startTimers...); err != nil {
+			return zenerr.TechnicalError(fmt.Errorf("failed to deploy process definition: %w", err))
 		}
 		return nil
 	})

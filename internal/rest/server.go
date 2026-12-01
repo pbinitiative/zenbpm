@@ -616,18 +616,7 @@ func (s *Server) CreateProcessDefinition(ctx context.Context, request public.Cre
 
 	processDefinitionKey, alreadyExisted, err := s.node.DeployProcessDefinitionToAllPartitions(ctx, data, resourceName)
 	if err != nil {
-		var zerr *zenerr.ZenError
-		if errors.As(err, &zerr) {
-			switch zerr.Code {
-			case zenerr.ClusterErrorCode:
-				return public.CreateProcessDefinition500JSONResponse(trackInternalServerError(ctx, zerr)), nil
-			case zenerr.BadRequestCode:
-				return public.CreateProcessDefinition400JSONResponse(zerr.ToApiError()), nil
-			default:
-				return public.CreateProcessDefinition500JSONResponse(trackInternalServerError(ctx, zerr)), nil
-			}
-		}
-		return public.CreateProcessDefinition500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
+		return createProcessDefinitionErrorResponse(ctx, err), nil
 	}
 	if alreadyExisted {
 		return public.CreateProcessDefinition200JSONResponse{
@@ -637,6 +626,31 @@ func (s *Server) CreateProcessDefinition(ctx context.Context, request public.Cre
 	return public.CreateProcessDefinition201JSONResponse{
 		ProcessDefinitionKey: processDefinitionKey,
 	}, nil
+}
+
+// createProcessDefinitionErrorResponse answers a deployment which failed. A
+// resource the node refuses is a bad request. A node which cannot take the
+// deployment at the moment (zenerr.UnavailableCode) answers 503: the same
+// request is accepted later. It is reported like an internal error all the
+// same, as it may take a restart of the node to end. A deployment the cluster
+// could not route (zenerr.ClusterErrorCode), as one which found no leader of a
+// partition within the time it retries for, answers 502 like every other
+// request which could not be routed: a status to retry as well.
+func createProcessDefinitionErrorResponse(ctx context.Context, err error) public.CreateProcessDefinitionResponseObject {
+	var zerr *zenerr.ZenError
+	if !errors.As(err, &zerr) {
+		return public.CreateProcessDefinition500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err)))
+	}
+	switch zerr.Code {
+	case zenerr.BadRequestCode:
+		return public.CreateProcessDefinition400JSONResponse(zerr.ToApiError())
+	case zenerr.ClusterErrorCode:
+		return public.CreateProcessDefinition502JSONResponse(zerr.ToApiError())
+	case zenerr.UnavailableCode:
+		return public.CreateProcessDefinition503JSONResponse(trackInternalServerError(ctx, zerr))
+	default:
+		return public.CreateProcessDefinition500JSONResponse(trackInternalServerError(ctx, zerr))
+	}
 }
 
 func (s *Server) CompleteJob(ctx context.Context, request public.CompleteJobRequestObject) (public.CompleteJobResponseObject, error) {

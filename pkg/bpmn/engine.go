@@ -842,6 +842,21 @@ func (engine *Engine) createInstanceWithStartingElements(
 
 var errRecoverableEventSubprocessSubscription = errors.New("recoverable event subprocess subscription creation failure")
 
+// recoverableEventSubprocessSubscriptionError marks its cause as
+// errRecoverableEventSubprocessSubscription without adding to its text, which
+// becomes the message of the incident.
+type recoverableEventSubprocessSubscriptionError struct {
+	cause error
+}
+
+func (e recoverableEventSubprocessSubscriptionError) Error() string { return e.cause.Error() }
+
+func (e recoverableEventSubprocessSubscriptionError) Unwrap() error { return e.cause }
+
+func (e recoverableEventSubprocessSubscriptionError) Is(target error) bool {
+	return target == errRecoverableEventSubprocessSubscription
+}
+
 // createEventSubProcessSubscriptions scans the given flow elements container for event subprocesses(ones with TriggeredByEvent=true).
 // For each event subprocess that has only 1 StartEvent it creates a subscription to start that event sub process
 func (engine *Engine) createEventSubProcessSubscriptions(
@@ -861,6 +876,7 @@ func (engine *Engine) createEventSubProcessSubscriptions(
 			eventSubProcess.TProcess,
 			*instance.ProcessInstance().Definition,
 			&instance,
+			nil,
 		)
 		if err != nil {
 			if !errors.Is(err, errRecoverableEventSubprocessSubscription) {
@@ -922,6 +938,9 @@ Creates subscriptions for:
 
   - StartEvents of event sub processes. Those subscriptions are created when a process instance is created, and
     they are responsible for starting an event sub process instance when they fire.
+
+startTimers is what the FEEL expressions of the timer start events of the main process evaluated to when its
+deployment was checked (ResolvedStartTimer); nil where nothing was handed on, and for an event sub process.
 */
 func (engine *Engine) createStartEventSubscriptions(
 	ctx context.Context,
@@ -929,12 +948,22 @@ func (engine *Engine) createStartEventSubscriptions(
 	process bpmn20.TProcess,
 	processDefinition runtime.ProcessDefinition,
 	processInstance *runtime.ProcessInstance,
+	startTimers []ResolvedStartTimer,
 ) error {
 	for _, startEvent := range process.StartEvents {
 		for _, startEventDefinition := range startEvent.EventDefinitions {
-			err := engine.createTimerStartEventTimers(ctx, batch, startEventDefinition, startEvent, processDefinition.Key, processInstance, nil)
+			err := engine.createTimerStartEventTimers(ctx, batch, startEventDefinition, startEvent, processDefinition.Key, processInstance, nil,
+				resolvedStartTimerOf(startTimers, startEvent.GetId()))
 			if err != nil {
-				return fmt.Errorf("failed to create timers for timer start event %s of definition %d: %w", startEvent.GetId(), processDefinition.Key, err)
+				err = fmt.Errorf("failed to create timers for timer start event %s of definition %d: %w", startEvent.GetId(), processDefinition.Key, err)
+				// The timer expression of an event subprocess start event which does
+				// not evaluate against the variables of the instance is an incident
+				// to resolve once the variables are corrected, as a correlation key
+				// which does not evaluate is.
+				if processInstance != nil && isTimerExpressionError(err) {
+					return recoverableEventSubprocessSubscriptionError{cause: err}
+				}
+				return err
 			}
 			err = engine.createMessageStartEventMessageSubscriptions(ctx, batch, startEventDefinition, startEvent, processDefinition, processInstance)
 			if err != nil {
@@ -953,23 +982,50 @@ func (engine *Engine) createTimerStartEventTimers(
 	processDefinitionKey int64,
 	processInstance *runtime.ProcessInstance,
 	inFlightTriggeredCycleTimerKey *int64,
+	resolved *ResolvedStartTimer,
 ) error {
 	timerStartEventDefinition, ok := startEventDefinition.(bpmn20.TTimerEventDefinition)
 	if !ok {
 		return nil
 	}
+	if resolved == nil {
+		// nothing was handed on: an expression is evaluated here
+		resolved = &ResolvedStartTimer{}
+	}
 	var processInstanceKey *int64
+	// The start event of the process itself has no instance to take variables
+	// from: its expression is evaluated against none.
+	variables := map[string]any{}
 	if processInstance != nil {
 		key := (*processInstance).ProcessInstance().Key
 		processInstanceKey = &key
+		variables = timerVariables(*processInstance)
 	}
 	var timer *runtime.Timer
 	switch {
 	case timerStartEventDefinition.TimeDate != nil:
-		startTime, err := findStartTime(timerStartEventDefinition)
-		if err != nil {
-			return fmt.Errorf("error parsing 'timeDate' value for element %s of definition %d: %w",
-				startEvent.GetId(), processDefinitionKey, err)
+		var startTime time.Time
+		if resolved.DueAt != nil && timerStartEventDefinition.TimeDate.IsExpression() {
+			// what the check of the deployment evaluated the expression to is
+			// taken as it is: evaluated again, it could come out otherwise.
+			// The node which checked held it to the years of a timer by its
+			// own time zone; this one, which keeps the timer and writes its
+			// moment, may be in another.
+			startTime = *resolved.DueAt
+			if err := checkTimerMoment(startTime); err != nil {
+				return unusableTimerResult(timerKindDate, startEvent.GetId(), timerStartEventDefinition.TimeDate,
+					startTime.Local().Format(time.RFC3339), err)
+			}
+		} else {
+			var err error
+			startTime, err = engine.timeDateOf(timerStartEventDefinition, startEvent.GetId(), variables)
+			if err != nil {
+				if isTimerExpressionError(err) {
+					return err
+				}
+				return fmt.Errorf("error parsing 'timeDate' value for element %s of definition %d: %w",
+					startEvent.GetId(), processDefinitionKey, err)
+			}
 		}
 		now := time.Now()
 		t := runtime.Timer{
@@ -992,13 +1048,21 @@ func (engine *Engine) createTimerStartEventTimers(
 		}
 		t, err := engine.createDurationTimer(*processInstance, timerStartEventDefinition, startEvent.GetId(), nil)
 		if err != nil {
+			// the error of an expression names the element itself, and the
+			// caller names the start event and the definition
+			if isTimerExpressionError(err) {
+				return err
+			}
 			return fmt.Errorf("failed to create duration timer for timer start event %s of definition %d: %w",
 				startEvent.GetId(), processDefinitionKey, err)
 		}
 		timer = t
 	case timerStartEventDefinition.TimeCycle != nil:
-		t, err := engine.createCycleStartTimer(ctx, processDefinitionKey, processInstanceKey, startEvent.GetId(), timerStartEventDefinition, inFlightTriggeredCycleTimerKey)
+		t, err := engine.createCycleStartTimer(ctx, processDefinitionKey, processInstanceKey, startEvent.GetId(), timerStartEventDefinition, inFlightTriggeredCycleTimerKey, variables, resolved.Cycle)
 		if err != nil {
+			if isTimerExpressionError(err) {
+				return err
+			}
 			return fmt.Errorf("failed to create cycle timer for timer start event %s of definition %d: %w",
 				startEvent.GetId(), processDefinitionKey, err)
 		}
@@ -1404,7 +1468,7 @@ func (engine *Engine) createBoundaryEventSubscriptions(ctx context.Context, batc
 			// Persist the boundary event's own id as the timer's ElementId so that cycle repetition counting (cycleTimerStats)
 			// does not aggregate independent timer boundary events that happen to be attached to the same activity.
 			boundaryEvent := be
-			_, err := engine.createTimerCatchEvent(ctx, batch, instance, be.EventDefinition.(bpmn20.TTimerEventDefinition), &boundaryEvent, currentToken)
+			_, err := engine.createTimerCatchEvent(ctx, batch, instance, be.EventDefinition.(bpmn20.TTimerEventDefinition), &boundaryEvent, currentToken, false)
 			if err != nil {
 				return err
 			}
@@ -1733,7 +1797,7 @@ func (engine *Engine) createIntermediateCatchEvent(ctx context.Context, batch *E
 		token, err := engine.createMessageCatchEvent(ctx, batch, instance, ice.EventDefinition.(bpmn20.TMessageEventDefinition), ice, currentToken)
 		return []runtime.ExecutionToken{token}, err
 	case bpmn20.TTimerEventDefinition:
-		token, err := engine.createTimerCatchEvent(ctx, batch, instance, ice.EventDefinition.(bpmn20.TTimerEventDefinition), ice, currentToken)
+		token, err := engine.createTimerCatchEvent(ctx, batch, instance, ice.EventDefinition.(bpmn20.TTimerEventDefinition), ice, currentToken, true)
 		return []runtime.ExecutionToken{token}, err
 	case bpmn20.TLinkEventDefinition:
 		variableHolder := runtime.NewVariableHolder(&instance.ProcessInstance().VariableHolder, nil)

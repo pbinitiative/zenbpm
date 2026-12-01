@@ -657,6 +657,18 @@ paths:
               example:
                 code: "BAD_GATEWAY"
                 message: "Failed to redirect request to responsible node"
+        503:
+          description: >
+            The node cannot take the deployment at the moment, which says nothing about the request: a partition is
+            not ready for it, or the timer expressions of the definition cannot be checked while an earlier one is
+            still being evaluated. Send the same request again later.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "UNAVAILABLE"
+                message: "the process definition was not deployed, deploy it again later: the timer expressions of a deployment cannot be checked at the moment"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -3031,7 +3043,9 @@ paths:
             the error and the way out: correct the variables the expression reads and repeat the
             resolution, or repeat it with the job's `retries` in the body. Or the input mappings of
             the incident's element no longer evaluate: correct the variables they read and repeat
-            the resolution.
+            the resolution. Or the incident is on the timer start event of an event sub process and
+            the FEEL expression of its timer still does not evaluate: correct the variables of the
+            process instance the message names and repeat the resolution.
           content:
             application/json:
               schema:

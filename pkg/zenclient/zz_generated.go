@@ -6064,6 +6064,7 @@ type CreateProcessDefinitionResponse struct {
 	JSON415 *UnsupportedMediaType
 	JSON500 *Error
 	JSON502 *Error
+	JSON503 *Error
 }
 
 // Status returns HTTPResponse.Status
@@ -8527,6 +8528,13 @@ func ParseCreateProcessDefinitionResponse(rsp *http.Response) (*CreateProcessDef
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 

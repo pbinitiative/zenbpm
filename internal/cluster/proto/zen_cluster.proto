@@ -406,6 +406,28 @@ message DeployProcessDefinitionRequest {
   // asked to. Zero (a sender that predates the field) means every partition
   // the node leads.
   uint32 partition_id = 8;
+  // resolved_start_timers is what the FEEL expressions of the timer start
+  // events of the process evaluated to on the node which checked the
+  // deployment, before the key and version were allocated. The partition
+  // which registers the subscriptions creates the timers from it rather than
+  // evaluate the expressions again, at another moment and on another clock,
+  // where they could come out otherwise. Empty for a definition without such
+  // an expression and for a sender that predates the field: the partition
+  // then evaluates.
+  repeated ResolvedStartTimer resolved_start_timers = 9;
+}
+
+// ResolvedStartTimer is what the FEEL expression of one timer start event of
+// a process evaluated to.
+message ResolvedStartTimer {
+  // element_id is the id of the start event.
+  string element_id = 1;
+  // due_at_millis is the moment a timeDate expression evaluated to, in
+  // milliseconds since 1970. Not set for a timeCycle.
+  int64 due_at_millis = 2;
+  // cycle is the cycle a timeCycle expression evaluated to. Not set for a
+  // timeDate.
+  string cycle = 3;
 }
 
 message DeployProcessDefinitionResponse {

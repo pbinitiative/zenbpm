@@ -20,6 +20,20 @@ replica must use the same endpoint and compatible CDC settings. See the
 [configuration reference](configuration.md#rqlite-change-data-capture) for
 service identifiers, safe endpoint cutover, setup, and delivery semantics.
 
+An upgrade of the engine can add columns to its tables. The change stream
+carries a new column from the first row the upgraded engine writes, so a
+consumer which maps the rows onto tables of a fixed schema has to gain the
+column before the upgrade. The reporting schema of the local stack in `.dev`
+is such a consumer: its function refuses a row with a column the reporting
+table does not have, so the batch which carries it is not acknowledged, and
+delivering it again does not get it applied either. Add the columns to a
+reporting database which is kept across the upgrade before starting the new
+engine:
+
+| Added with | Column | Statement for the `.dev` reporting schema |
+| --- | --- | --- |
+| [FEEL expressions in timer events](./bpmn/supported-elements/events/timer-events.md#feel-expressions) | `timer.resolved_cycle`: the cycle a `timeCycle` expression evaluated to, `NULL` for every other timer | `ALTER TABLE reporting.timer ADD COLUMN IF NOT EXISTS resolved_cycle TEXT;` |
+
 :::note[Future plans]
 We plan to expose the RqLite endpoints on the system path so that the users can use those endpoints to interact with the database directly.
 :::

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/pbinitiative/zenbpm/internal/cluster/partition"
 	"github.com/pbinitiative/zenbpm/internal/cluster/proto"
@@ -78,6 +79,105 @@ func TestDeploymentRPCRejectsObsoleteGenerationBeforeWriting(t *testing.T) {
 	resp, err = srv.DeployProcessDefinition(ctx, &proto.DeployProcessDefinitionRequest{Key: new(int64(502)), Data: data})
 	require.NoError(t, err)
 	require.Nil(t, resp.GetError(), "the legacy path is not fenced by a generation it cannot know")
+}
+
+// The partition which registers the start events creates the timer of a FEEL
+// expression from what the node which checked the deployment evaluated it to,
+// as the request carries it over the wire. The expression of this definition
+// evaluates to null here, so a timer can only come from the request.
+func TestDeploymentRPCCreatesStartTimersFromWhatTheCheckEvaluated(t *testing.T) {
+	ctx := t.Context()
+	storage := inmemory.NewStorage()
+	engine := bpmn.NewEngine(bpmn.EngineWithStorage(storage))
+	t.Cleanup(engine.Stop)
+	guard := &partition.DB{}
+	srv := &Server{controller: &deploymentController{
+		engine:    &engine,
+		partition: &partition.ZenPartitionNode{PartitionId: 1, DB: guard},
+	}}
+	generation := guard.DeploymentGeneration()
+	dueAt := time.Date(2099, 11, 30, 13, 30, 0, 0, time.UTC)
+	deploy := func(key int64, processID string, timer string, resolved *proto.ResolvedStartTimer) *proto.DeployProcessDefinitionResponse {
+		req := &proto.DeployProcessDefinitionRequest{
+			PartitionId: new(uint32(1)), Key: new(key), Version: new(int32(1)),
+			Data:                                   startExpressionXML(processID, timer),
+			RegisterProcessDefinitionSubscriptions: new(true),
+			RestoreOperationId:                     new(generation.OperationID),
+			RestoreEpoch:                           new(generation.Epoch),
+		}
+		if resolved != nil {
+			req.ResolvedStartTimers = []*proto.ResolvedStartTimer{resolved}
+		}
+		wire, err := gproto.Marshal(req)
+		require.NoError(t, err)
+		var received proto.DeployProcessDefinitionRequest
+		require.NoError(t, gproto.Unmarshal(wire, &received))
+		resp, err := srv.DeployProcessDefinition(ctx, &received)
+		require.NoError(t, err)
+		return resp
+	}
+
+	resp := deploy(601, "date-from-the-check", `<bpmn:timeDate>=startAt</bpmn:timeDate>`,
+		&proto.ResolvedStartTimer{ElementId: new("start"), DueAtMillis: new(dueAt.UnixMilli())})
+	require.Nil(t, resp.GetError())
+	timers, err := storage.FindProcessDefinitionTimers(ctx, 601, runtime.TimerStateCreated)
+	require.NoError(t, err)
+	require.Len(t, timers, 1)
+	assert.True(t, dueAt.Equal(timers[0].DueAt), "due at %s", timers[0].DueAt)
+
+	resp = deploy(602, "cycle-from-the-check", `<bpmn:timeCycle>=schedule</bpmn:timeCycle>`,
+		&proto.ResolvedStartTimer{ElementId: new("start"), Cycle: new("R3/PT2H")})
+	require.Nil(t, resp.GetError())
+	timers, err = storage.FindProcessDefinitionTimers(ctx, 602, runtime.TimerStateCreated)
+	require.NoError(t, err)
+	require.Len(t, timers, 1)
+	assert.Equal(t, "R3/PT2H", timers[0].ResolvedCycle)
+	assert.Equal(t, 2*time.Hour, timers[0].DueAt.Sub(timers[0].CreatedAt))
+
+	// a sender which hands nothing on, as one of an earlier version, leaves
+	// the evaluation to the partition, which fails for this expression
+	resp = deploy(603, "nothing-from-the-check", `<bpmn:timeDate>=startAt</bpmn:timeDate>`, nil)
+	require.NotNil(t, resp.GetError())
+	assert.Contains(t, resp.GetError().GetMessage(), `timeDate expression "=startAt" of element start evaluated to null`)
+}
+
+// The date a start expression evaluated to arrives as a date whatever moment
+// it is: the zero time is one as well, told apart from no date at all, so the
+// partition does not take it for nothing handed on and evaluate again.
+func TestResolvedStartTimersKeepWhetherADateWasHandedOn(t *testing.T) {
+	wire, err := gproto.Marshal(&proto.DeployProcessDefinitionRequest{ResolvedStartTimers: []*proto.ResolvedStartTimer{
+		{ElementId: new("zero-time"), DueAtMillis: new(time.Time{}.UnixMilli())},
+		{ElementId: new("cycle"), Cycle: new("R3/PT2H")},
+	}})
+	require.NoError(t, err)
+	var received proto.DeployProcessDefinitionRequest
+	require.NoError(t, gproto.Unmarshal(wire, &received))
+
+	resolved := resolvedStartTimers(&received)
+	require.Len(t, resolved, 2)
+	assert.Equal(t, "zero-time", resolved[0].ElementId)
+	require.NotNil(t, resolved[0].DueAt, "the zero time is a date which was handed on")
+	assert.True(t, resolved[0].DueAt.IsZero())
+	assert.Empty(t, resolved[0].Cycle)
+	assert.Equal(t, "cycle", resolved[1].ElementId)
+	assert.Nil(t, resolved[1].DueAt)
+	assert.Equal(t, "R3/PT2H", resolved[1].Cycle)
+}
+
+// startExpressionXML is a process whose start event carries the given timer
+// value.
+func startExpressionXML(processID string, timer string) []byte {
+	return []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" id="defs-` + processID + `">
+  <bpmn:process id="` + processID + `" isExecutable="true">
+    <bpmn:startEvent id="start">
+      <bpmn:outgoing>to-end</bpmn:outgoing>
+      <bpmn:timerEventDefinition>` + timer + `</bpmn:timerEventDefinition>
+    </bpmn:startEvent>
+    <bpmn:endEvent id="end"><bpmn:incoming>to-end</bpmn:incoming></bpmn:endEvent>
+    <bpmn:sequenceFlow id="to-end" sourceRef="start" targetRef="end" />
+  </bpmn:process>
+</bpmn:definitions>`)
 }
 
 // Only deployment's controller methods are needed; unexpected calls fail rather

@@ -907,6 +907,14 @@ func (s *Server) DeployProcessDefinition(ctx context.Context, req *proto.DeployP
 			generation = pn.DB.DeploymentGeneration()
 		}
 		err := pn.DB.RunDeployment(ctx, generation, func() error {
+			if req.GetVersion() > 0 && register {
+				// the previous version keeps its subscriptions unless those of
+				// this one are registered
+				if _, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, req.GetData(), req.GetKey(), req.GetVersion(), resolvedStartTimers(req)...); err != nil {
+					return fmt.Errorf("deploy process definition with its subscriptions: %w", err)
+				}
+				return nil
+			}
 			var err error
 			if req.GetVersion() > 0 {
 				_, err = engine.DeployProcessDefinition(ctx, req.GetData(), req.GetKey(), req.GetVersion())
@@ -931,6 +939,20 @@ func (s *Server) DeployProcessDefinition(ctx context.Context, req *proto.DeployP
 		register = false
 	}
 	return &proto.DeployProcessDefinitionResponse{}, nil
+}
+
+// resolvedStartTimers reads what the timer expressions of the start events
+// evaluated to on the node which checked the deployment.
+func resolvedStartTimers(req *proto.DeployProcessDefinitionRequest) []bpmn.ResolvedStartTimer {
+	resolved := make([]bpmn.ResolvedStartTimer, 0, len(req.GetResolvedStartTimers()))
+	for _, startTimer := range req.GetResolvedStartTimers() {
+		timer := bpmn.ResolvedStartTimer{ElementId: startTimer.GetElementId(), Cycle: startTimer.GetCycle()}
+		if startTimer.DueAtMillis != nil {
+			timer.DueAt = new(time.UnixMilli(startTimer.GetDueAtMillis()))
+		}
+		resolved = append(resolved, timer)
+	}
+	return resolved
 }
 
 // deployError classifies a deploy failure: a partition store that is not open

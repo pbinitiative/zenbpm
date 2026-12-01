@@ -24,8 +24,10 @@ import (
 // With registerSubscriptions the definition-level subscriptions (timer and
 // message start events, instantiating receive tasks) are created, but only
 // when the imported definition is the newest version of its process. The
-// subscriptions of the previously newest definition are removed first, as a
-// deployment would do. A historical version never touches subscriptions.
+// subscriptions of the older definitions are removed by that registration,
+// as a deployment does; without registerSubscriptions they are removed when
+// the definition is stored. A historical version never touches
+// subscriptions.
 func (engine *Engine) ImportProcessDefinition(ctx context.Context, xmlData []byte, key int64, version int32, registerSubscriptions bool) (*runtime.ProcessDefinition, error) {
 	if version < 1 {
 		return nil, fmt.Errorf("failed to import process definition %d: version must be positive, got %d", key, version)
@@ -54,7 +56,7 @@ func (engine *Engine) ImportProcessDefinition(ctx context.Context, xmlData []byt
 					key, version, definition.BpmnProcessId, existing[i].Version, storage.ErrUniqueConstraint)
 			}
 			if registerSubscriptions {
-				if err := engine.registerProcessDefinitionSubscriptionsLocked(ctx, key); err != nil {
+				if err := engine.registerProcessDefinitionSubscriptionsLocked(ctx, key, nil); err != nil {
 					return nil, err
 				}
 			}
@@ -62,7 +64,10 @@ func (engine *Engine) ImportProcessDefinition(ctx context.Context, xmlData []byt
 		}
 	}
 	previousLatest := latestProcessDefinition(existing)
-	if _, err := engine.storeProcessDefinitionVersion(ctx, definition, existing); err != nil {
+	latest := previousLatest == nil || previousLatest.Version < version
+	// where the subscriptions are registered below, the registration retires
+	// those of the older versions, in the batch which writes the new ones
+	if _, err := engine.storeProcessDefinitionVersion(ctx, definition, existing, !registerSubscriptions || !latest); err != nil {
 		return nil, fmt.Errorf("failed to import process definition %d: %w", key, err)
 	}
 	if definition.Definitions.RunsExecutionListeners() {
@@ -71,11 +76,10 @@ func (engine *Engine) ImportProcessDefinition(ctx context.Context, xmlData []byt
 		engine.logger.Info("imported process definition carries execution listeners the engine runs: they run for every token which enters their elements",
 			"processDefinition", key, "bpmnProcessId", definition.BpmnProcessId, "version", version)
 	}
-	latest := previousLatest == nil || previousLatest.Version < version
 	if !registerSubscriptions || !latest {
 		return &definition, nil
 	}
-	if err := engine.registerProcessDefinitionSubscriptionsLocked(ctx, key); err != nil {
+	if err := engine.registerProcessDefinitionSubscriptionsLocked(ctx, key, nil); err != nil {
 		return nil, err
 	}
 	return &definition, nil

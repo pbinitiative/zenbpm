@@ -169,7 +169,7 @@ func (x SubscribeJobRequest_Type) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SubscribeJobRequest_Type.Descriptor instead.
 func (SubscribeJobRequest_Type) EnumDescriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{95, 0}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{96, 0}
 }
 
 // TODO: do we want to keep custom error struct or use the default error handling?
@@ -2609,9 +2609,18 @@ type DeployProcessDefinitionRequest struct {
 	// must lead, and registers the definition-level subscriptions there when
 	// asked to. Zero (a sender that predates the field) means every partition
 	// the node leads.
-	PartitionId   *uint32 `protobuf:"varint,8,opt,name=partition_id,json=partitionId" json:"partition_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	PartitionId *uint32 `protobuf:"varint,8,opt,name=partition_id,json=partitionId" json:"partition_id,omitempty"`
+	// resolved_start_timers is what the FEEL expressions of the timer start
+	// events of the process evaluated to on the node which checked the
+	// deployment, before the key and version were allocated. The partition
+	// which registers the subscriptions creates the timers from it rather than
+	// evaluate the expressions again, at another moment and on another clock,
+	// where they could come out otherwise. Empty for a definition without such
+	// an expression and for a sender that predates the field: the partition
+	// then evaluates.
+	ResolvedStartTimers []*ResolvedStartTimer `protobuf:"bytes,9,rep,name=resolved_start_timers,json=resolvedStartTimers" json:"resolved_start_timers,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *DeployProcessDefinitionRequest) Reset() {
@@ -2700,6 +2709,80 @@ func (x *DeployProcessDefinitionRequest) GetPartitionId() uint32 {
 	return 0
 }
 
+func (x *DeployProcessDefinitionRequest) GetResolvedStartTimers() []*ResolvedStartTimer {
+	if x != nil {
+		return x.ResolvedStartTimers
+	}
+	return nil
+}
+
+// ResolvedStartTimer is what the FEEL expression of one timer start event of
+// a process evaluated to.
+type ResolvedStartTimer struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// element_id is the id of the start event.
+	ElementId *string `protobuf:"bytes,1,opt,name=element_id,json=elementId" json:"element_id,omitempty"`
+	// due_at_millis is the moment a timeDate expression evaluated to, in
+	// milliseconds since 1970. Not set for a timeCycle.
+	DueAtMillis *int64 `protobuf:"varint,2,opt,name=due_at_millis,json=dueAtMillis" json:"due_at_millis,omitempty"`
+	// cycle is the cycle a timeCycle expression evaluated to. Not set for a
+	// timeDate.
+	Cycle         *string `protobuf:"bytes,3,opt,name=cycle" json:"cycle,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResolvedStartTimer) Reset() {
+	*x = ResolvedStartTimer{}
+	mi := &file_zen_cluster_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResolvedStartTimer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResolvedStartTimer) ProtoMessage() {}
+
+func (x *ResolvedStartTimer) ProtoReflect() protoreflect.Message {
+	mi := &file_zen_cluster_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResolvedStartTimer.ProtoReflect.Descriptor instead.
+func (*ResolvedStartTimer) Descriptor() ([]byte, []int) {
+	return file_zen_cluster_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *ResolvedStartTimer) GetElementId() string {
+	if x != nil && x.ElementId != nil {
+		return *x.ElementId
+	}
+	return ""
+}
+
+func (x *ResolvedStartTimer) GetDueAtMillis() int64 {
+	if x != nil && x.DueAtMillis != nil {
+		return *x.DueAtMillis
+	}
+	return 0
+}
+
+func (x *ResolvedStartTimer) GetCycle() string {
+	if x != nil && x.Cycle != nil {
+		return *x.Cycle
+	}
+	return ""
+}
+
 type DeployProcessDefinitionResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Error         *ErrorResult           `protobuf:"bytes,1,opt,name=error" json:"error,omitempty"`
@@ -2709,7 +2792,7 @@ type DeployProcessDefinitionResponse struct {
 
 func (x *DeployProcessDefinitionResponse) Reset() {
 	*x = DeployProcessDefinitionResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[35]
+	mi := &file_zen_cluster_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2721,7 +2804,7 @@ func (x *DeployProcessDefinitionResponse) String() string {
 func (*DeployProcessDefinitionResponse) ProtoMessage() {}
 
 func (x *DeployProcessDefinitionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[35]
+	mi := &file_zen_cluster_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2734,7 +2817,7 @@ func (x *DeployProcessDefinitionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeployProcessDefinitionResponse.ProtoReflect.Descriptor instead.
 func (*DeployProcessDefinitionResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{35}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *DeployProcessDefinitionResponse) GetError() *ErrorResult {
@@ -2753,7 +2836,7 @@ type AllocateProcessDefinitionRequest struct {
 
 func (x *AllocateProcessDefinitionRequest) Reset() {
 	*x = AllocateProcessDefinitionRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[36]
+	mi := &file_zen_cluster_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2765,7 +2848,7 @@ func (x *AllocateProcessDefinitionRequest) String() string {
 func (*AllocateProcessDefinitionRequest) ProtoMessage() {}
 
 func (x *AllocateProcessDefinitionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[36]
+	mi := &file_zen_cluster_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2778,7 +2861,7 @@ func (x *AllocateProcessDefinitionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AllocateProcessDefinitionRequest.ProtoReflect.Descriptor instead.
 func (*AllocateProcessDefinitionRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{36}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *AllocateProcessDefinitionRequest) GetAllocation() *proto.ProcessDefinitionAllocation {
@@ -2802,7 +2885,7 @@ type AllocateProcessDefinitionResponse struct {
 
 func (x *AllocateProcessDefinitionResponse) Reset() {
 	*x = AllocateProcessDefinitionResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[37]
+	mi := &file_zen_cluster_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2814,7 +2897,7 @@ func (x *AllocateProcessDefinitionResponse) String() string {
 func (*AllocateProcessDefinitionResponse) ProtoMessage() {}
 
 func (x *AllocateProcessDefinitionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[37]
+	mi := &file_zen_cluster_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2827,7 +2910,7 @@ func (x *AllocateProcessDefinitionResponse) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use AllocateProcessDefinitionResponse.ProtoReflect.Descriptor instead.
 func (*AllocateProcessDefinitionResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{37}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *AllocateProcessDefinitionResponse) GetError() *ErrorResult {
@@ -2876,7 +2959,7 @@ type GetProcessDefinitionVersionsRequest struct {
 
 func (x *GetProcessDefinitionVersionsRequest) Reset() {
 	*x = GetProcessDefinitionVersionsRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[38]
+	mi := &file_zen_cluster_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2888,7 +2971,7 @@ func (x *GetProcessDefinitionVersionsRequest) String() string {
 func (*GetProcessDefinitionVersionsRequest) ProtoMessage() {}
 
 func (x *GetProcessDefinitionVersionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[38]
+	mi := &file_zen_cluster_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2901,7 +2984,7 @@ func (x *GetProcessDefinitionVersionsRequest) ProtoReflect() protoreflect.Messag
 
 // Deprecated: Use GetProcessDefinitionVersionsRequest.ProtoReflect.Descriptor instead.
 func (*GetProcessDefinitionVersionsRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{38}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *GetProcessDefinitionVersionsRequest) GetPartitionId() uint32 {
@@ -2949,7 +3032,7 @@ type ProcessDefinitionVersion struct {
 
 func (x *ProcessDefinitionVersion) Reset() {
 	*x = ProcessDefinitionVersion{}
-	mi := &file_zen_cluster_proto_msgTypes[39]
+	mi := &file_zen_cluster_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2961,7 +3044,7 @@ func (x *ProcessDefinitionVersion) String() string {
 func (*ProcessDefinitionVersion) ProtoMessage() {}
 
 func (x *ProcessDefinitionVersion) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[39]
+	mi := &file_zen_cluster_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2974,7 +3057,7 @@ func (x *ProcessDefinitionVersion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessDefinitionVersion.ProtoReflect.Descriptor instead.
 func (*ProcessDefinitionVersion) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{39}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *ProcessDefinitionVersion) GetProcessId() string {
@@ -3029,7 +3112,7 @@ type GetProcessDefinitionVersionsResponse struct {
 
 func (x *GetProcessDefinitionVersionsResponse) Reset() {
 	*x = GetProcessDefinitionVersionsResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[40]
+	mi := &file_zen_cluster_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3041,7 +3124,7 @@ func (x *GetProcessDefinitionVersionsResponse) String() string {
 func (*GetProcessDefinitionVersionsResponse) ProtoMessage() {}
 
 func (x *GetProcessDefinitionVersionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[40]
+	mi := &file_zen_cluster_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3054,7 +3137,7 @@ func (x *GetProcessDefinitionVersionsResponse) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use GetProcessDefinitionVersionsResponse.ProtoReflect.Descriptor instead.
 func (*GetProcessDefinitionVersionsResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{40}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *GetProcessDefinitionVersionsResponse) GetError() *ErrorResult {
@@ -3082,7 +3165,7 @@ type CompleteJobRequest struct {
 
 func (x *CompleteJobRequest) Reset() {
 	*x = CompleteJobRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[41]
+	mi := &file_zen_cluster_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3094,7 +3177,7 @@ func (x *CompleteJobRequest) String() string {
 func (*CompleteJobRequest) ProtoMessage() {}
 
 func (x *CompleteJobRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[41]
+	mi := &file_zen_cluster_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3107,7 +3190,7 @@ func (x *CompleteJobRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteJobRequest.ProtoReflect.Descriptor instead.
 func (*CompleteJobRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{41}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *CompleteJobRequest) GetKey() int64 {
@@ -3140,7 +3223,7 @@ type CompleteJobResponse struct {
 
 func (x *CompleteJobResponse) Reset() {
 	*x = CompleteJobResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[42]
+	mi := &file_zen_cluster_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3152,7 +3235,7 @@ func (x *CompleteJobResponse) String() string {
 func (*CompleteJobResponse) ProtoMessage() {}
 
 func (x *CompleteJobResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[42]
+	mi := &file_zen_cluster_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3165,7 +3248,7 @@ func (x *CompleteJobResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteJobResponse.ProtoReflect.Descriptor instead.
 func (*CompleteJobResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{42}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *CompleteJobResponse) GetError() *ErrorResult {
@@ -3195,7 +3278,7 @@ type FailJobRequest struct {
 
 func (x *FailJobRequest) Reset() {
 	*x = FailJobRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[43]
+	mi := &file_zen_cluster_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3207,7 +3290,7 @@ func (x *FailJobRequest) String() string {
 func (*FailJobRequest) ProtoMessage() {}
 
 func (x *FailJobRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[43]
+	mi := &file_zen_cluster_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3220,7 +3303,7 @@ func (x *FailJobRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FailJobRequest.ProtoReflect.Descriptor instead.
 func (*FailJobRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{43}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *FailJobRequest) GetKey() int64 {
@@ -3288,7 +3371,7 @@ type FailJobResponse struct {
 
 func (x *FailJobResponse) Reset() {
 	*x = FailJobResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[44]
+	mi := &file_zen_cluster_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3300,7 +3383,7 @@ func (x *FailJobResponse) String() string {
 func (*FailJobResponse) ProtoMessage() {}
 
 func (x *FailJobResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[44]
+	mi := &file_zen_cluster_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3313,7 +3396,7 @@ func (x *FailJobResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FailJobResponse.ProtoReflect.Descriptor instead.
 func (*FailJobResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{44}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *FailJobResponse) GetError() *ErrorResult {
@@ -3337,7 +3420,7 @@ type ExtendJobLockRequest struct {
 
 func (x *ExtendJobLockRequest) Reset() {
 	*x = ExtendJobLockRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[45]
+	mi := &file_zen_cluster_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3349,7 +3432,7 @@ func (x *ExtendJobLockRequest) String() string {
 func (*ExtendJobLockRequest) ProtoMessage() {}
 
 func (x *ExtendJobLockRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[45]
+	mi := &file_zen_cluster_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3362,7 +3445,7 @@ func (x *ExtendJobLockRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExtendJobLockRequest.ProtoReflect.Descriptor instead.
 func (*ExtendJobLockRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{45}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *ExtendJobLockRequest) GetKey() int64 {
@@ -3406,7 +3489,7 @@ type ExtendJobLockResponse struct {
 
 func (x *ExtendJobLockResponse) Reset() {
 	*x = ExtendJobLockResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[46]
+	mi := &file_zen_cluster_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3418,7 +3501,7 @@ func (x *ExtendJobLockResponse) String() string {
 func (*ExtendJobLockResponse) ProtoMessage() {}
 
 func (x *ExtendJobLockResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[46]
+	mi := &file_zen_cluster_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3431,7 +3514,7 @@ func (x *ExtendJobLockResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExtendJobLockResponse.ProtoReflect.Descriptor instead.
 func (*ExtendJobLockResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{46}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *ExtendJobLockResponse) GetError() *ErrorResult {
@@ -3464,7 +3547,7 @@ type ActivateJobRequest struct {
 
 func (x *ActivateJobRequest) Reset() {
 	*x = ActivateJobRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[47]
+	mi := &file_zen_cluster_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3476,7 +3559,7 @@ func (x *ActivateJobRequest) String() string {
 func (*ActivateJobRequest) ProtoMessage() {}
 
 func (x *ActivateJobRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[47]
+	mi := &file_zen_cluster_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3489,7 +3572,7 @@ func (x *ActivateJobRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActivateJobRequest.ProtoReflect.Descriptor instead.
 func (*ActivateJobRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{47}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *ActivateJobRequest) GetJobType() string {
@@ -3509,7 +3592,7 @@ type ActivateJobResponse struct {
 
 func (x *ActivateJobResponse) Reset() {
 	*x = ActivateJobResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[48]
+	mi := &file_zen_cluster_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3521,7 +3604,7 @@ func (x *ActivateJobResponse) String() string {
 func (*ActivateJobResponse) ProtoMessage() {}
 
 func (x *ActivateJobResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[48]
+	mi := &file_zen_cluster_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3534,7 +3617,7 @@ func (x *ActivateJobResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActivateJobResponse.ProtoReflect.Descriptor instead.
 func (*ActivateJobResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{48}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *ActivateJobResponse) GetError() *ErrorResult {
@@ -3578,7 +3661,7 @@ type InternalJob struct {
 
 func (x *InternalJob) Reset() {
 	*x = InternalJob{}
-	mi := &file_zen_cluster_proto_msgTypes[49]
+	mi := &file_zen_cluster_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3590,7 +3673,7 @@ func (x *InternalJob) String() string {
 func (*InternalJob) ProtoMessage() {}
 
 func (x *InternalJob) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[49]
+	mi := &file_zen_cluster_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3603,7 +3686,7 @@ func (x *InternalJob) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InternalJob.ProtoReflect.Descriptor instead.
 func (*InternalJob) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{49}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *InternalJob) GetKey() int64 {
@@ -3718,7 +3801,7 @@ type SetMessageSubscriptionPointerRequest struct {
 
 func (x *SetMessageSubscriptionPointerRequest) Reset() {
 	*x = SetMessageSubscriptionPointerRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[50]
+	mi := &file_zen_cluster_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3730,7 +3813,7 @@ func (x *SetMessageSubscriptionPointerRequest) String() string {
 func (*SetMessageSubscriptionPointerRequest) ProtoMessage() {}
 
 func (x *SetMessageSubscriptionPointerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[50]
+	mi := &file_zen_cluster_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3743,7 +3826,7 @@ func (x *SetMessageSubscriptionPointerRequest) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use SetMessageSubscriptionPointerRequest.ProtoReflect.Descriptor instead.
 func (*SetMessageSubscriptionPointerRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{50}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *SetMessageSubscriptionPointerRequest) GetState() int64 {
@@ -3797,7 +3880,7 @@ type SetMessageSubscriptionPointerResponse struct {
 
 func (x *SetMessageSubscriptionPointerResponse) Reset() {
 	*x = SetMessageSubscriptionPointerResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[51]
+	mi := &file_zen_cluster_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3809,7 +3892,7 @@ func (x *SetMessageSubscriptionPointerResponse) String() string {
 func (*SetMessageSubscriptionPointerResponse) ProtoMessage() {}
 
 func (x *SetMessageSubscriptionPointerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[51]
+	mi := &file_zen_cluster_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3822,7 +3905,7 @@ func (x *SetMessageSubscriptionPointerResponse) ProtoReflect() protoreflect.Mess
 
 // Deprecated: Use SetMessageSubscriptionPointerResponse.ProtoReflect.Descriptor instead.
 func (*SetMessageSubscriptionPointerResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{51}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *SetMessageSubscriptionPointerResponse) GetError() *ErrorResult {
@@ -3843,7 +3926,7 @@ type FindActiveMessageRequest struct {
 
 func (x *FindActiveMessageRequest) Reset() {
 	*x = FindActiveMessageRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[52]
+	mi := &file_zen_cluster_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3855,7 +3938,7 @@ func (x *FindActiveMessageRequest) String() string {
 func (*FindActiveMessageRequest) ProtoMessage() {}
 
 func (x *FindActiveMessageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[52]
+	mi := &file_zen_cluster_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3868,7 +3951,7 @@ func (x *FindActiveMessageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FindActiveMessageRequest.ProtoReflect.Descriptor instead.
 func (*FindActiveMessageRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{52}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *FindActiveMessageRequest) GetName() string {
@@ -3909,7 +3992,7 @@ type FindActiveMessageResponse struct {
 
 func (x *FindActiveMessageResponse) Reset() {
 	*x = FindActiveMessageResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[53]
+	mi := &file_zen_cluster_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3921,7 +4004,7 @@ func (x *FindActiveMessageResponse) String() string {
 func (*FindActiveMessageResponse) ProtoMessage() {}
 
 func (x *FindActiveMessageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[53]
+	mi := &file_zen_cluster_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3934,7 +4017,7 @@ func (x *FindActiveMessageResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FindActiveMessageResponse.ProtoReflect.Descriptor instead.
 func (*FindActiveMessageResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{53}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *FindActiveMessageResponse) GetError() *ErrorResult {
@@ -4009,7 +4092,7 @@ type PublishMessageStartProcessInstanceResponse struct {
 
 func (x *PublishMessageStartProcessInstanceResponse) Reset() {
 	*x = PublishMessageStartProcessInstanceResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[54]
+	mi := &file_zen_cluster_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4021,7 +4104,7 @@ func (x *PublishMessageStartProcessInstanceResponse) String() string {
 func (*PublishMessageStartProcessInstanceResponse) ProtoMessage() {}
 
 func (x *PublishMessageStartProcessInstanceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[54]
+	mi := &file_zen_cluster_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4034,7 +4117,7 @@ func (x *PublishMessageStartProcessInstanceResponse) ProtoReflect() protoreflect
 
 // Deprecated: Use PublishMessageStartProcessInstanceResponse.ProtoReflect.Descriptor instead.
 func (*PublishMessageStartProcessInstanceResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{54}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *PublishMessageStartProcessInstanceResponse) GetError() *ErrorResult {
@@ -4055,7 +4138,7 @@ type PublishMessageStartProcessInstanceRequest struct {
 
 func (x *PublishMessageStartProcessInstanceRequest) Reset() {
 	*x = PublishMessageStartProcessInstanceRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[55]
+	mi := &file_zen_cluster_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4067,7 +4150,7 @@ func (x *PublishMessageStartProcessInstanceRequest) String() string {
 func (*PublishMessageStartProcessInstanceRequest) ProtoMessage() {}
 
 func (x *PublishMessageStartProcessInstanceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[55]
+	mi := &file_zen_cluster_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4080,7 +4163,7 @@ func (x *PublishMessageStartProcessInstanceRequest) ProtoReflect() protoreflect.
 
 // Deprecated: Use PublishMessageStartProcessInstanceRequest.ProtoReflect.Descriptor instead.
 func (*PublishMessageStartProcessInstanceRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{55}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *PublishMessageStartProcessInstanceRequest) GetMessageName() string {
@@ -4115,7 +4198,7 @@ type PublishMessageRequest struct {
 
 func (x *PublishMessageRequest) Reset() {
 	*x = PublishMessageRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[56]
+	mi := &file_zen_cluster_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4127,7 +4210,7 @@ func (x *PublishMessageRequest) String() string {
 func (*PublishMessageRequest) ProtoMessage() {}
 
 func (x *PublishMessageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[56]
+	mi := &file_zen_cluster_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4140,7 +4223,7 @@ func (x *PublishMessageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishMessageRequest.ProtoReflect.Descriptor instead.
 func (*PublishMessageRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{56}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *PublishMessageRequest) GetKey() int64 {
@@ -4173,7 +4256,7 @@ type PublishMessageResponse struct {
 
 func (x *PublishMessageResponse) Reset() {
 	*x = PublishMessageResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[57]
+	mi := &file_zen_cluster_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4185,7 +4268,7 @@ func (x *PublishMessageResponse) String() string {
 func (*PublishMessageResponse) ProtoMessage() {}
 
 func (x *PublishMessageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[57]
+	mi := &file_zen_cluster_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4198,7 +4281,7 @@ func (x *PublishMessageResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishMessageResponse.ProtoReflect.Descriptor instead.
 func (*PublishMessageResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{57}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *PublishMessageResponse) GetError() *ErrorResult {
@@ -4224,7 +4307,7 @@ type CreateInstanceRequest struct {
 
 func (x *CreateInstanceRequest) Reset() {
 	*x = CreateInstanceRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[58]
+	mi := &file_zen_cluster_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4236,7 +4319,7 @@ func (x *CreateInstanceRequest) String() string {
 func (*CreateInstanceRequest) ProtoMessage() {}
 
 func (x *CreateInstanceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[58]
+	mi := &file_zen_cluster_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4249,7 +4332,7 @@ func (x *CreateInstanceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateInstanceRequest.ProtoReflect.Descriptor instead.
 func (*CreateInstanceRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{58}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *CreateInstanceRequest) GetStartBy() isCreateInstanceRequest_StartBy {
@@ -4325,7 +4408,7 @@ type CreateInstanceResponse struct {
 
 func (x *CreateInstanceResponse) Reset() {
 	*x = CreateInstanceResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[59]
+	mi := &file_zen_cluster_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4337,7 +4420,7 @@ func (x *CreateInstanceResponse) String() string {
 func (*CreateInstanceResponse) ProtoMessage() {}
 
 func (x *CreateInstanceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[59]
+	mi := &file_zen_cluster_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4350,7 +4433,7 @@ func (x *CreateInstanceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateInstanceResponse.ProtoReflect.Descriptor instead.
 func (*CreateInstanceResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{59}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *CreateInstanceResponse) GetError() *ErrorResult {
@@ -4385,7 +4468,7 @@ type StartInstanceOnElementIdsRequest struct {
 
 func (x *StartInstanceOnElementIdsRequest) Reset() {
 	*x = StartInstanceOnElementIdsRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[60]
+	mi := &file_zen_cluster_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4397,7 +4480,7 @@ func (x *StartInstanceOnElementIdsRequest) String() string {
 func (*StartInstanceOnElementIdsRequest) ProtoMessage() {}
 
 func (x *StartInstanceOnElementIdsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[60]
+	mi := &file_zen_cluster_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4410,7 +4493,7 @@ func (x *StartInstanceOnElementIdsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartInstanceOnElementIdsRequest.ProtoReflect.Descriptor instead.
 func (*StartInstanceOnElementIdsRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{60}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *StartInstanceOnElementIdsRequest) GetDefinitionKey() int64 {
@@ -4444,7 +4527,7 @@ type StartInstanceOnElementIdsResponse struct {
 
 func (x *StartInstanceOnElementIdsResponse) Reset() {
 	*x = StartInstanceOnElementIdsResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[61]
+	mi := &file_zen_cluster_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4456,7 +4539,7 @@ func (x *StartInstanceOnElementIdsResponse) String() string {
 func (*StartInstanceOnElementIdsResponse) ProtoMessage() {}
 
 func (x *StartInstanceOnElementIdsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[61]
+	mi := &file_zen_cluster_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4469,7 +4552,7 @@ func (x *StartInstanceOnElementIdsResponse) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use StartInstanceOnElementIdsResponse.ProtoReflect.Descriptor instead.
 func (*StartInstanceOnElementIdsResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{61}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *StartInstanceOnElementIdsResponse) GetError() *ErrorResult {
@@ -4498,7 +4581,7 @@ type ModifyProcessInstanceRequest struct {
 
 func (x *ModifyProcessInstanceRequest) Reset() {
 	*x = ModifyProcessInstanceRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[62]
+	mi := &file_zen_cluster_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4510,7 +4593,7 @@ func (x *ModifyProcessInstanceRequest) String() string {
 func (*ModifyProcessInstanceRequest) ProtoMessage() {}
 
 func (x *ModifyProcessInstanceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[62]
+	mi := &file_zen_cluster_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4523,7 +4606,7 @@ func (x *ModifyProcessInstanceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ModifyProcessInstanceRequest.ProtoReflect.Descriptor instead.
 func (*ModifyProcessInstanceRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{62}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *ModifyProcessInstanceRequest) GetProcessInstanceKey() int64 {
@@ -4564,7 +4647,7 @@ type DeleteProcessInstanceVariableRequest struct {
 
 func (x *DeleteProcessInstanceVariableRequest) Reset() {
 	*x = DeleteProcessInstanceVariableRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[63]
+	mi := &file_zen_cluster_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4576,7 +4659,7 @@ func (x *DeleteProcessInstanceVariableRequest) String() string {
 func (*DeleteProcessInstanceVariableRequest) ProtoMessage() {}
 
 func (x *DeleteProcessInstanceVariableRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[63]
+	mi := &file_zen_cluster_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4589,7 +4672,7 @@ func (x *DeleteProcessInstanceVariableRequest) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use DeleteProcessInstanceVariableRequest.ProtoReflect.Descriptor instead.
 func (*DeleteProcessInstanceVariableRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{63}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *DeleteProcessInstanceVariableRequest) GetProcessInstanceKey() int64 {
@@ -4615,7 +4698,7 @@ type CancelProcessInstanceRequest struct {
 
 func (x *CancelProcessInstanceRequest) Reset() {
 	*x = CancelProcessInstanceRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[64]
+	mi := &file_zen_cluster_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4627,7 +4710,7 @@ func (x *CancelProcessInstanceRequest) String() string {
 func (*CancelProcessInstanceRequest) ProtoMessage() {}
 
 func (x *CancelProcessInstanceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[64]
+	mi := &file_zen_cluster_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4640,7 +4723,7 @@ func (x *CancelProcessInstanceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelProcessInstanceRequest.ProtoReflect.Descriptor instead.
 func (*CancelProcessInstanceRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{64}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *CancelProcessInstanceRequest) GetProcessInstanceKey() int64 {
@@ -4661,7 +4744,7 @@ type ModifyProcessInstanceResponse struct {
 
 func (x *ModifyProcessInstanceResponse) Reset() {
 	*x = ModifyProcessInstanceResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[65]
+	mi := &file_zen_cluster_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4673,7 +4756,7 @@ func (x *ModifyProcessInstanceResponse) String() string {
 func (*ModifyProcessInstanceResponse) ProtoMessage() {}
 
 func (x *ModifyProcessInstanceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[65]
+	mi := &file_zen_cluster_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4686,7 +4769,7 @@ func (x *ModifyProcessInstanceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ModifyProcessInstanceResponse.ProtoReflect.Descriptor instead.
 func (*ModifyProcessInstanceResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{65}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *ModifyProcessInstanceResponse) GetError() *ErrorResult {
@@ -4720,7 +4803,7 @@ type DeleteProcessInstanceVariableResponse struct {
 
 func (x *DeleteProcessInstanceVariableResponse) Reset() {
 	*x = DeleteProcessInstanceVariableResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[66]
+	mi := &file_zen_cluster_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4732,7 +4815,7 @@ func (x *DeleteProcessInstanceVariableResponse) String() string {
 func (*DeleteProcessInstanceVariableResponse) ProtoMessage() {}
 
 func (x *DeleteProcessInstanceVariableResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[66]
+	mi := &file_zen_cluster_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4745,7 +4828,7 @@ func (x *DeleteProcessInstanceVariableResponse) ProtoReflect() protoreflect.Mess
 
 // Deprecated: Use DeleteProcessInstanceVariableResponse.ProtoReflect.Descriptor instead.
 func (*DeleteProcessInstanceVariableResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{66}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *DeleteProcessInstanceVariableResponse) GetError() *ErrorResult {
@@ -4771,7 +4854,7 @@ type CancelProcessInstanceResponse struct {
 
 func (x *CancelProcessInstanceResponse) Reset() {
 	*x = CancelProcessInstanceResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[67]
+	mi := &file_zen_cluster_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4783,7 +4866,7 @@ func (x *CancelProcessInstanceResponse) String() string {
 func (*CancelProcessInstanceResponse) ProtoMessage() {}
 
 func (x *CancelProcessInstanceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[67]
+	mi := &file_zen_cluster_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4796,7 +4879,7 @@ func (x *CancelProcessInstanceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelProcessInstanceResponse.ProtoReflect.Descriptor instead.
 func (*CancelProcessInstanceResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{67}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *CancelProcessInstanceResponse) GetError() *ErrorResult {
@@ -4819,7 +4902,7 @@ type GetChildProcessInstancesRequest struct {
 
 func (x *GetChildProcessInstancesRequest) Reset() {
 	*x = GetChildProcessInstancesRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[68]
+	mi := &file_zen_cluster_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4831,7 +4914,7 @@ func (x *GetChildProcessInstancesRequest) String() string {
 func (*GetChildProcessInstancesRequest) ProtoMessage() {}
 
 func (x *GetChildProcessInstancesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[68]
+	mi := &file_zen_cluster_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4844,7 +4927,7 @@ func (x *GetChildProcessInstancesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetChildProcessInstancesRequest.ProtoReflect.Descriptor instead.
 func (*GetChildProcessInstancesRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{68}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *GetChildProcessInstancesRequest) GetPage() int32 {
@@ -4903,7 +4986,7 @@ type GetProcessInstancesRequest struct {
 
 func (x *GetProcessInstancesRequest) Reset() {
 	*x = GetProcessInstancesRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[69]
+	mi := &file_zen_cluster_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4915,7 +4998,7 @@ func (x *GetProcessInstancesRequest) String() string {
 func (*GetProcessInstancesRequest) ProtoMessage() {}
 
 func (x *GetProcessInstancesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[69]
+	mi := &file_zen_cluster_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4928,7 +5011,7 @@ func (x *GetProcessInstancesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetProcessInstancesRequest.ProtoReflect.Descriptor instead.
 func (*GetProcessInstancesRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{69}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *GetProcessInstancesRequest) GetPage() int32 {
@@ -5031,7 +5114,7 @@ type GetDecisionInstanceRequest struct {
 
 func (x *GetDecisionInstanceRequest) Reset() {
 	*x = GetDecisionInstanceRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[70]
+	mi := &file_zen_cluster_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5043,7 +5126,7 @@ func (x *GetDecisionInstanceRequest) String() string {
 func (*GetDecisionInstanceRequest) ProtoMessage() {}
 
 func (x *GetDecisionInstanceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[70]
+	mi := &file_zen_cluster_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5056,7 +5139,7 @@ func (x *GetDecisionInstanceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDecisionInstanceRequest.ProtoReflect.Descriptor instead.
 func (*GetDecisionInstanceRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{70}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *GetDecisionInstanceRequest) GetDecisionInstanceKey() int64 {
@@ -5083,7 +5166,7 @@ type GetDecisionInstancesRequest struct {
 
 func (x *GetDecisionInstancesRequest) Reset() {
 	*x = GetDecisionInstancesRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[71]
+	mi := &file_zen_cluster_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5095,7 +5178,7 @@ func (x *GetDecisionInstancesRequest) String() string {
 func (*GetDecisionInstancesRequest) ProtoMessage() {}
 
 func (x *GetDecisionInstancesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[71]
+	mi := &file_zen_cluster_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5108,7 +5191,7 @@ func (x *GetDecisionInstancesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDecisionInstancesRequest.ProtoReflect.Descriptor instead.
 func (*GetDecisionInstancesRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{71}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *GetDecisionInstancesRequest) GetPage() int32 {
@@ -5189,7 +5272,7 @@ type GetDmnResourceDefinitionsRequest struct {
 
 func (x *GetDmnResourceDefinitionsRequest) Reset() {
 	*x = GetDmnResourceDefinitionsRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[72]
+	mi := &file_zen_cluster_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5201,7 +5284,7 @@ func (x *GetDmnResourceDefinitionsRequest) String() string {
 func (*GetDmnResourceDefinitionsRequest) ProtoMessage() {}
 
 func (x *GetDmnResourceDefinitionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[72]
+	mi := &file_zen_cluster_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5214,7 +5297,7 @@ func (x *GetDmnResourceDefinitionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDmnResourceDefinitionsRequest.ProtoReflect.Descriptor instead.
 func (*GetDmnResourceDefinitionsRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{72}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *GetDmnResourceDefinitionsRequest) GetPage() int32 {
@@ -5276,7 +5359,7 @@ type DmnResourceDefinitionsPage struct {
 
 func (x *DmnResourceDefinitionsPage) Reset() {
 	*x = DmnResourceDefinitionsPage{}
-	mi := &file_zen_cluster_proto_msgTypes[73]
+	mi := &file_zen_cluster_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5288,7 +5371,7 @@ func (x *DmnResourceDefinitionsPage) String() string {
 func (*DmnResourceDefinitionsPage) ProtoMessage() {}
 
 func (x *DmnResourceDefinitionsPage) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[73]
+	mi := &file_zen_cluster_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5301,7 +5384,7 @@ func (x *DmnResourceDefinitionsPage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DmnResourceDefinitionsPage.ProtoReflect.Descriptor instead.
 func (*DmnResourceDefinitionsPage) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{73}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *DmnResourceDefinitionsPage) GetItems() []*DmnResourceDefinition {
@@ -5329,7 +5412,7 @@ type PartitionedProcessInstances struct {
 
 func (x *PartitionedProcessInstances) Reset() {
 	*x = PartitionedProcessInstances{}
-	mi := &file_zen_cluster_proto_msgTypes[74]
+	mi := &file_zen_cluster_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5341,7 +5424,7 @@ func (x *PartitionedProcessInstances) String() string {
 func (*PartitionedProcessInstances) ProtoMessage() {}
 
 func (x *PartitionedProcessInstances) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[74]
+	mi := &file_zen_cluster_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5354,7 +5437,7 @@ func (x *PartitionedProcessInstances) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PartitionedProcessInstances.ProtoReflect.Descriptor instead.
 func (*PartitionedProcessInstances) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{74}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *PartitionedProcessInstances) GetPartitionId() uint32 {
@@ -5389,7 +5472,7 @@ type PartitionedDecisionInstances struct {
 
 func (x *PartitionedDecisionInstances) Reset() {
 	*x = PartitionedDecisionInstances{}
-	mi := &file_zen_cluster_proto_msgTypes[75]
+	mi := &file_zen_cluster_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5401,7 +5484,7 @@ func (x *PartitionedDecisionInstances) String() string {
 func (*PartitionedDecisionInstances) ProtoMessage() {}
 
 func (x *PartitionedDecisionInstances) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[75]
+	mi := &file_zen_cluster_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5414,7 +5497,7 @@ func (x *PartitionedDecisionInstances) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PartitionedDecisionInstances.ProtoReflect.Descriptor instead.
 func (*PartitionedDecisionInstances) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{75}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *PartitionedDecisionInstances) GetPartitionId() uint32 {
@@ -5448,7 +5531,7 @@ type GetProcessInstancesResponse struct {
 
 func (x *GetProcessInstancesResponse) Reset() {
 	*x = GetProcessInstancesResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[76]
+	mi := &file_zen_cluster_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5460,7 +5543,7 @@ func (x *GetProcessInstancesResponse) String() string {
 func (*GetProcessInstancesResponse) ProtoMessage() {}
 
 func (x *GetProcessInstancesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[76]
+	mi := &file_zen_cluster_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5473,7 +5556,7 @@ func (x *GetProcessInstancesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetProcessInstancesResponse.ProtoReflect.Descriptor instead.
 func (*GetProcessInstancesResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{76}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *GetProcessInstancesResponse) GetError() *ErrorResult {
@@ -5501,7 +5584,7 @@ type GetChildProcessInstancesResponse struct {
 
 func (x *GetChildProcessInstancesResponse) Reset() {
 	*x = GetChildProcessInstancesResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[77]
+	mi := &file_zen_cluster_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5513,7 +5596,7 @@ func (x *GetChildProcessInstancesResponse) String() string {
 func (*GetChildProcessInstancesResponse) ProtoMessage() {}
 
 func (x *GetChildProcessInstancesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[77]
+	mi := &file_zen_cluster_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5526,7 +5609,7 @@ func (x *GetChildProcessInstancesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetChildProcessInstancesResponse.ProtoReflect.Descriptor instead.
 func (*GetChildProcessInstancesResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{77}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *GetChildProcessInstancesResponse) GetError() *ErrorResult {
@@ -5560,7 +5643,7 @@ type GetDecisionInstancesResponse struct {
 
 func (x *GetDecisionInstancesResponse) Reset() {
 	*x = GetDecisionInstancesResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[78]
+	mi := &file_zen_cluster_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5572,7 +5655,7 @@ func (x *GetDecisionInstancesResponse) String() string {
 func (*GetDecisionInstancesResponse) ProtoMessage() {}
 
 func (x *GetDecisionInstancesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[78]
+	mi := &file_zen_cluster_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5585,7 +5668,7 @@ func (x *GetDecisionInstancesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDecisionInstancesResponse.ProtoReflect.Descriptor instead.
 func (*GetDecisionInstancesResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{78}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *GetDecisionInstancesResponse) GetError() *ErrorResult {
@@ -5611,7 +5694,7 @@ type GetProcessInstanceRequest struct {
 
 func (x *GetProcessInstanceRequest) Reset() {
 	*x = GetProcessInstanceRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[79]
+	mi := &file_zen_cluster_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5623,7 +5706,7 @@ func (x *GetProcessInstanceRequest) String() string {
 func (*GetProcessInstanceRequest) ProtoMessage() {}
 
 func (x *GetProcessInstanceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[79]
+	mi := &file_zen_cluster_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5636,7 +5719,7 @@ func (x *GetProcessInstanceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetProcessInstanceRequest.ProtoReflect.Descriptor instead.
 func (*GetProcessInstanceRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{79}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *GetProcessInstanceRequest) GetProcessInstanceKey() int64 {
@@ -5657,7 +5740,7 @@ type GetProcessInstanceResponse struct {
 
 func (x *GetProcessInstanceResponse) Reset() {
 	*x = GetProcessInstanceResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[80]
+	mi := &file_zen_cluster_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5669,7 +5752,7 @@ func (x *GetProcessInstanceResponse) String() string {
 func (*GetProcessInstanceResponse) ProtoMessage() {}
 
 func (x *GetProcessInstanceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[80]
+	mi := &file_zen_cluster_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5682,7 +5765,7 @@ func (x *GetProcessInstanceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetProcessInstanceResponse.ProtoReflect.Descriptor instead.
 func (*GetProcessInstanceResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{80}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *GetProcessInstanceResponse) GetError() *ErrorResult {
@@ -5716,7 +5799,7 @@ type GetDecisionInstanceResponse struct {
 
 func (x *GetDecisionInstanceResponse) Reset() {
 	*x = GetDecisionInstanceResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[81]
+	mi := &file_zen_cluster_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5728,7 +5811,7 @@ func (x *GetDecisionInstanceResponse) String() string {
 func (*GetDecisionInstanceResponse) ProtoMessage() {}
 
 func (x *GetDecisionInstanceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[81]
+	mi := &file_zen_cluster_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5741,7 +5824,7 @@ func (x *GetDecisionInstanceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDecisionInstanceResponse.ProtoReflect.Descriptor instead.
 func (*GetDecisionInstanceResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{81}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *GetDecisionInstanceResponse) GetError() *ErrorResult {
@@ -5769,7 +5852,7 @@ type GetProcessInstanceJobsRequest struct {
 
 func (x *GetProcessInstanceJobsRequest) Reset() {
 	*x = GetProcessInstanceJobsRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[82]
+	mi := &file_zen_cluster_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5781,7 +5864,7 @@ func (x *GetProcessInstanceJobsRequest) String() string {
 func (*GetProcessInstanceJobsRequest) ProtoMessage() {}
 
 func (x *GetProcessInstanceJobsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[82]
+	mi := &file_zen_cluster_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5794,7 +5877,7 @@ func (x *GetProcessInstanceJobsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetProcessInstanceJobsRequest.ProtoReflect.Descriptor instead.
 func (*GetProcessInstanceJobsRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{82}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *GetProcessInstanceJobsRequest) GetProcessInstanceKey() int64 {
@@ -5829,7 +5912,7 @@ type GetProcessInstanceJobsResponse struct {
 
 func (x *GetProcessInstanceJobsResponse) Reset() {
 	*x = GetProcessInstanceJobsResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[83]
+	mi := &file_zen_cluster_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5841,7 +5924,7 @@ func (x *GetProcessInstanceJobsResponse) String() string {
 func (*GetProcessInstanceJobsResponse) ProtoMessage() {}
 
 func (x *GetProcessInstanceJobsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[83]
+	mi := &file_zen_cluster_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5854,7 +5937,7 @@ func (x *GetProcessInstanceJobsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetProcessInstanceJobsResponse.ProtoReflect.Descriptor instead.
 func (*GetProcessInstanceJobsResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{83}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *GetProcessInstanceJobsResponse) GetError() *ErrorResult {
@@ -5890,7 +5973,7 @@ type GetFlowElementHistoryRequest struct {
 
 func (x *GetFlowElementHistoryRequest) Reset() {
 	*x = GetFlowElementHistoryRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[84]
+	mi := &file_zen_cluster_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5902,7 +5985,7 @@ func (x *GetFlowElementHistoryRequest) String() string {
 func (*GetFlowElementHistoryRequest) ProtoMessage() {}
 
 func (x *GetFlowElementHistoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[84]
+	mi := &file_zen_cluster_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5915,7 +5998,7 @@ func (x *GetFlowElementHistoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetFlowElementHistoryRequest.ProtoReflect.Descriptor instead.
 func (*GetFlowElementHistoryRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{84}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *GetFlowElementHistoryRequest) GetSort() string {
@@ -5957,7 +6040,7 @@ type GetFlowElementHistoryResponse struct {
 
 func (x *GetFlowElementHistoryResponse) Reset() {
 	*x = GetFlowElementHistoryResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[85]
+	mi := &file_zen_cluster_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5969,7 +6052,7 @@ func (x *GetFlowElementHistoryResponse) String() string {
 func (*GetFlowElementHistoryResponse) ProtoMessage() {}
 
 func (x *GetFlowElementHistoryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[85]
+	mi := &file_zen_cluster_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5982,7 +6065,7 @@ func (x *GetFlowElementHistoryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetFlowElementHistoryResponse.ProtoReflect.Descriptor instead.
 func (*GetFlowElementHistoryResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{85}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *GetFlowElementHistoryResponse) GetError() *ErrorResult {
@@ -6018,7 +6101,7 @@ type GetIncidentsRequest struct {
 
 func (x *GetIncidentsRequest) Reset() {
 	*x = GetIncidentsRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[86]
+	mi := &file_zen_cluster_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6030,7 +6113,7 @@ func (x *GetIncidentsRequest) String() string {
 func (*GetIncidentsRequest) ProtoMessage() {}
 
 func (x *GetIncidentsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[86]
+	mi := &file_zen_cluster_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6043,7 +6126,7 @@ func (x *GetIncidentsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetIncidentsRequest.ProtoReflect.Descriptor instead.
 func (*GetIncidentsRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{86}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *GetIncidentsRequest) GetProcessInstanceKey() int64 {
@@ -6085,7 +6168,7 @@ type GetIncidentsResponse struct {
 
 func (x *GetIncidentsResponse) Reset() {
 	*x = GetIncidentsResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[87]
+	mi := &file_zen_cluster_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6097,7 +6180,7 @@ func (x *GetIncidentsResponse) String() string {
 func (*GetIncidentsResponse) ProtoMessage() {}
 
 func (x *GetIncidentsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[87]
+	mi := &file_zen_cluster_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6110,7 +6193,7 @@ func (x *GetIncidentsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetIncidentsResponse.ProtoReflect.Descriptor instead.
 func (*GetIncidentsResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{87}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{88}
 }
 
 func (x *GetIncidentsResponse) GetError() *ErrorResult {
@@ -6150,7 +6233,7 @@ type GetJobsRequest struct {
 
 func (x *GetJobsRequest) Reset() {
 	*x = GetJobsRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[88]
+	mi := &file_zen_cluster_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6162,7 +6245,7 @@ func (x *GetJobsRequest) String() string {
 func (*GetJobsRequest) ProtoMessage() {}
 
 func (x *GetJobsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[88]
+	mi := &file_zen_cluster_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6175,7 +6258,7 @@ func (x *GetJobsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetJobsRequest.ProtoReflect.Descriptor instead.
 func (*GetJobsRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{88}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{89}
 }
 
 func (x *GetJobsRequest) GetPage() int32 {
@@ -6243,7 +6326,7 @@ type GetJobRequest struct {
 
 func (x *GetJobRequest) Reset() {
 	*x = GetJobRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[89]
+	mi := &file_zen_cluster_proto_msgTypes[90]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6255,7 +6338,7 @@ func (x *GetJobRequest) String() string {
 func (*GetJobRequest) ProtoMessage() {}
 
 func (x *GetJobRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[89]
+	mi := &file_zen_cluster_proto_msgTypes[90]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6268,7 +6351,7 @@ func (x *GetJobRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetJobRequest.ProtoReflect.Descriptor instead.
 func (*GetJobRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{89}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{90}
 }
 
 func (x *GetJobRequest) GetJobKey() int64 {
@@ -6288,7 +6371,7 @@ type GetJobResponse struct {
 
 func (x *GetJobResponse) Reset() {
 	*x = GetJobResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[90]
+	mi := &file_zen_cluster_proto_msgTypes[91]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6300,7 +6383,7 @@ func (x *GetJobResponse) String() string {
 func (*GetJobResponse) ProtoMessage() {}
 
 func (x *GetJobResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[90]
+	mi := &file_zen_cluster_proto_msgTypes[91]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6313,7 +6396,7 @@ func (x *GetJobResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetJobResponse.ProtoReflect.Descriptor instead.
 func (*GetJobResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{90}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{91}
 }
 
 func (x *GetJobResponse) GetError() *ErrorResult {
@@ -6341,7 +6424,7 @@ type PartitionedJobs struct {
 
 func (x *PartitionedJobs) Reset() {
 	*x = PartitionedJobs{}
-	mi := &file_zen_cluster_proto_msgTypes[91]
+	mi := &file_zen_cluster_proto_msgTypes[92]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6353,7 +6436,7 @@ func (x *PartitionedJobs) String() string {
 func (*PartitionedJobs) ProtoMessage() {}
 
 func (x *PartitionedJobs) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[91]
+	mi := &file_zen_cluster_proto_msgTypes[92]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6366,7 +6449,7 @@ func (x *PartitionedJobs) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PartitionedJobs.ProtoReflect.Descriptor instead.
 func (*PartitionedJobs) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{91}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{92}
 }
 
 func (x *PartitionedJobs) GetPartitionId() uint32 {
@@ -6400,7 +6483,7 @@ type GetJobsResponse struct {
 
 func (x *GetJobsResponse) Reset() {
 	*x = GetJobsResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[92]
+	mi := &file_zen_cluster_proto_msgTypes[93]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6412,7 +6495,7 @@ func (x *GetJobsResponse) String() string {
 func (*GetJobsResponse) ProtoMessage() {}
 
 func (x *GetJobsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[92]
+	mi := &file_zen_cluster_proto_msgTypes[93]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6425,7 +6508,7 @@ func (x *GetJobsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetJobsResponse.ProtoReflect.Descriptor instead.
 func (*GetJobsResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{92}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{93}
 }
 
 func (x *GetJobsResponse) GetError() *ErrorResult {
@@ -6457,7 +6540,7 @@ type ResolveIncidentRequest struct {
 
 func (x *ResolveIncidentRequest) Reset() {
 	*x = ResolveIncidentRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[93]
+	mi := &file_zen_cluster_proto_msgTypes[94]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6469,7 +6552,7 @@ func (x *ResolveIncidentRequest) String() string {
 func (*ResolveIncidentRequest) ProtoMessage() {}
 
 func (x *ResolveIncidentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[93]
+	mi := &file_zen_cluster_proto_msgTypes[94]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6482,7 +6565,7 @@ func (x *ResolveIncidentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveIncidentRequest.ProtoReflect.Descriptor instead.
 func (*ResolveIncidentRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{93}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{94}
 }
 
 func (x *ResolveIncidentRequest) GetIncidentKey() int64 {
@@ -6515,7 +6598,7 @@ type ResolveIncidentResponse struct {
 
 func (x *ResolveIncidentResponse) Reset() {
 	*x = ResolveIncidentResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[94]
+	mi := &file_zen_cluster_proto_msgTypes[95]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6527,7 +6610,7 @@ func (x *ResolveIncidentResponse) String() string {
 func (*ResolveIncidentResponse) ProtoMessage() {}
 
 func (x *ResolveIncidentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[94]
+	mi := &file_zen_cluster_proto_msgTypes[95]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6540,7 +6623,7 @@ func (x *ResolveIncidentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveIncidentResponse.ProtoReflect.Descriptor instead.
 func (*ResolveIncidentResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{94}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{95}
 }
 
 func (x *ResolveIncidentResponse) GetError() *ErrorResult {
@@ -6565,7 +6648,7 @@ type SubscribeJobRequest struct {
 
 func (x *SubscribeJobRequest) Reset() {
 	*x = SubscribeJobRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[95]
+	mi := &file_zen_cluster_proto_msgTypes[96]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6577,7 +6660,7 @@ func (x *SubscribeJobRequest) String() string {
 func (*SubscribeJobRequest) ProtoMessage() {}
 
 func (x *SubscribeJobRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[95]
+	mi := &file_zen_cluster_proto_msgTypes[96]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6590,7 +6673,7 @@ func (x *SubscribeJobRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubscribeJobRequest.ProtoReflect.Descriptor instead.
 func (*SubscribeJobRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{95}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{96}
 }
 
 func (x *SubscribeJobRequest) GetJobType() string {
@@ -6639,7 +6722,7 @@ type SubscribeJobResponse struct {
 
 func (x *SubscribeJobResponse) Reset() {
 	*x = SubscribeJobResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[96]
+	mi := &file_zen_cluster_proto_msgTypes[97]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6651,7 +6734,7 @@ func (x *SubscribeJobResponse) String() string {
 func (*SubscribeJobResponse) ProtoMessage() {}
 
 func (x *SubscribeJobResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[96]
+	mi := &file_zen_cluster_proto_msgTypes[97]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6664,7 +6747,7 @@ func (x *SubscribeJobResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubscribeJobResponse.ProtoReflect.Descriptor instead.
 func (*SubscribeJobResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{96}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{97}
 }
 
 func (x *SubscribeJobResponse) GetJobType() string {
@@ -6697,7 +6780,7 @@ type ReassignJobRequest struct {
 
 func (x *ReassignJobRequest) Reset() {
 	*x = ReassignJobRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[97]
+	mi := &file_zen_cluster_proto_msgTypes[98]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6709,7 +6792,7 @@ func (x *ReassignJobRequest) String() string {
 func (*ReassignJobRequest) ProtoMessage() {}
 
 func (x *ReassignJobRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[97]
+	mi := &file_zen_cluster_proto_msgTypes[98]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6722,7 +6805,7 @@ func (x *ReassignJobRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReassignJobRequest.ProtoReflect.Descriptor instead.
 func (*ReassignJobRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{97}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{98}
 }
 
 func (x *ReassignJobRequest) GetKey() int64 {
@@ -6741,7 +6824,7 @@ type ReassignJobResponse struct {
 
 func (x *ReassignJobResponse) Reset() {
 	*x = ReassignJobResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[98]
+	mi := &file_zen_cluster_proto_msgTypes[99]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6753,7 +6836,7 @@ func (x *ReassignJobResponse) String() string {
 func (*ReassignJobResponse) ProtoMessage() {}
 
 func (x *ReassignJobResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[98]
+	mi := &file_zen_cluster_proto_msgTypes[99]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6766,7 +6849,7 @@ func (x *ReassignJobResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReassignJobResponse.ProtoReflect.Descriptor instead.
 func (*ReassignJobResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{98}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{99}
 }
 
 func (x *ReassignJobResponse) GetError() *ErrorResult {
@@ -6786,7 +6869,7 @@ type AssignJobToAssigneeRequest struct {
 
 func (x *AssignJobToAssigneeRequest) Reset() {
 	*x = AssignJobToAssigneeRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[99]
+	mi := &file_zen_cluster_proto_msgTypes[100]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6798,7 +6881,7 @@ func (x *AssignJobToAssigneeRequest) String() string {
 func (*AssignJobToAssigneeRequest) ProtoMessage() {}
 
 func (x *AssignJobToAssigneeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[99]
+	mi := &file_zen_cluster_proto_msgTypes[100]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6811,7 +6894,7 @@ func (x *AssignJobToAssigneeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AssignJobToAssigneeRequest.ProtoReflect.Descriptor instead.
 func (*AssignJobToAssigneeRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{99}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{100}
 }
 
 func (x *AssignJobToAssigneeRequest) GetKey() int64 {
@@ -6837,7 +6920,7 @@ type AssignJobToAssigneeResponse struct {
 
 func (x *AssignJobToAssigneeResponse) Reset() {
 	*x = AssignJobToAssigneeResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[100]
+	mi := &file_zen_cluster_proto_msgTypes[101]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6849,7 +6932,7 @@ func (x *AssignJobToAssigneeResponse) String() string {
 func (*AssignJobToAssigneeResponse) ProtoMessage() {}
 
 func (x *AssignJobToAssigneeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[100]
+	mi := &file_zen_cluster_proto_msgTypes[101]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6862,7 +6945,7 @@ func (x *AssignJobToAssigneeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AssignJobToAssigneeResponse.ProtoReflect.Descriptor instead.
 func (*AssignJobToAssigneeResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{100}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{101}
 }
 
 func (x *AssignJobToAssigneeResponse) GetError() *ErrorResult {
@@ -6884,7 +6967,7 @@ type UpdateJobRetriesRequest struct {
 
 func (x *UpdateJobRetriesRequest) Reset() {
 	*x = UpdateJobRetriesRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[101]
+	mi := &file_zen_cluster_proto_msgTypes[102]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6896,7 +6979,7 @@ func (x *UpdateJobRetriesRequest) String() string {
 func (*UpdateJobRetriesRequest) ProtoMessage() {}
 
 func (x *UpdateJobRetriesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[101]
+	mi := &file_zen_cluster_proto_msgTypes[102]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6909,7 +6992,7 @@ func (x *UpdateJobRetriesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateJobRetriesRequest.ProtoReflect.Descriptor instead.
 func (*UpdateJobRetriesRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{101}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{102}
 }
 
 func (x *UpdateJobRetriesRequest) GetKey() int64 {
@@ -6942,7 +7025,7 @@ type UpdateJobRetriesResponse struct {
 
 func (x *UpdateJobRetriesResponse) Reset() {
 	*x = UpdateJobRetriesResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[102]
+	mi := &file_zen_cluster_proto_msgTypes[103]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6954,7 +7037,7 @@ func (x *UpdateJobRetriesResponse) String() string {
 func (*UpdateJobRetriesResponse) ProtoMessage() {}
 
 func (x *UpdateJobRetriesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[102]
+	mi := &file_zen_cluster_proto_msgTypes[103]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6967,7 +7050,7 @@ func (x *UpdateJobRetriesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateJobRetriesResponse.ProtoReflect.Descriptor instead.
 func (*UpdateJobRetriesResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{102}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{103}
 }
 
 func (x *UpdateJobRetriesResponse) GetError() *ErrorResult {
@@ -6988,7 +7071,7 @@ type GetJobFailuresRequest struct {
 
 func (x *GetJobFailuresRequest) Reset() {
 	*x = GetJobFailuresRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[103]
+	mi := &file_zen_cluster_proto_msgTypes[104]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7000,7 +7083,7 @@ func (x *GetJobFailuresRequest) String() string {
 func (*GetJobFailuresRequest) ProtoMessage() {}
 
 func (x *GetJobFailuresRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[103]
+	mi := &file_zen_cluster_proto_msgTypes[104]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7013,7 +7096,7 @@ func (x *GetJobFailuresRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetJobFailuresRequest.ProtoReflect.Descriptor instead.
 func (*GetJobFailuresRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{103}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{104}
 }
 
 func (x *GetJobFailuresRequest) GetJobKey() int64 {
@@ -7048,7 +7131,7 @@ type GetJobFailuresResponse struct {
 
 func (x *GetJobFailuresResponse) Reset() {
 	*x = GetJobFailuresResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[104]
+	mi := &file_zen_cluster_proto_msgTypes[105]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7060,7 +7143,7 @@ func (x *GetJobFailuresResponse) String() string {
 func (*GetJobFailuresResponse) ProtoMessage() {}
 
 func (x *GetJobFailuresResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[104]
+	mi := &file_zen_cluster_proto_msgTypes[105]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7073,7 +7156,7 @@ func (x *GetJobFailuresResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetJobFailuresResponse.ProtoReflect.Descriptor instead.
 func (*GetJobFailuresResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{104}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{105}
 }
 
 func (x *GetJobFailuresResponse) GetError() *ErrorResult {
@@ -7107,7 +7190,7 @@ type GetProcessDefinitionElementStatisticsRequest struct {
 
 func (x *GetProcessDefinitionElementStatisticsRequest) Reset() {
 	*x = GetProcessDefinitionElementStatisticsRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[105]
+	mi := &file_zen_cluster_proto_msgTypes[106]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7119,7 +7202,7 @@ func (x *GetProcessDefinitionElementStatisticsRequest) String() string {
 func (*GetProcessDefinitionElementStatisticsRequest) ProtoMessage() {}
 
 func (x *GetProcessDefinitionElementStatisticsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[105]
+	mi := &file_zen_cluster_proto_msgTypes[106]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7132,7 +7215,7 @@ func (x *GetProcessDefinitionElementStatisticsRequest) ProtoReflect() protorefle
 
 // Deprecated: Use GetProcessDefinitionElementStatisticsRequest.ProtoReflect.Descriptor instead.
 func (*GetProcessDefinitionElementStatisticsRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{105}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{106}
 }
 
 func (x *GetProcessDefinitionElementStatisticsRequest) GetProcessDefinitionKey() int64 {
@@ -7157,7 +7240,7 @@ type PprofServerRequest struct {
 
 func (x *PprofServerRequest) Reset() {
 	*x = PprofServerRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[106]
+	mi := &file_zen_cluster_proto_msgTypes[107]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7169,7 +7252,7 @@ func (x *PprofServerRequest) String() string {
 func (*PprofServerRequest) ProtoMessage() {}
 
 func (x *PprofServerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[106]
+	mi := &file_zen_cluster_proto_msgTypes[107]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7182,7 +7265,7 @@ func (x *PprofServerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PprofServerRequest.ProtoReflect.Descriptor instead.
 func (*PprofServerRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{106}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{107}
 }
 
 type ElementStatisticEntry struct {
@@ -7198,7 +7281,7 @@ type ElementStatisticEntry struct {
 
 func (x *ElementStatisticEntry) Reset() {
 	*x = ElementStatisticEntry{}
-	mi := &file_zen_cluster_proto_msgTypes[107]
+	mi := &file_zen_cluster_proto_msgTypes[108]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7210,7 +7293,7 @@ func (x *ElementStatisticEntry) String() string {
 func (*ElementStatisticEntry) ProtoMessage() {}
 
 func (x *ElementStatisticEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[107]
+	mi := &file_zen_cluster_proto_msgTypes[108]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7223,7 +7306,7 @@ func (x *ElementStatisticEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ElementStatisticEntry.ProtoReflect.Descriptor instead.
 func (*ElementStatisticEntry) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{107}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{108}
 }
 
 func (x *ElementStatisticEntry) GetElementId() string {
@@ -7271,7 +7354,7 @@ type PartitionedElementStatistics struct {
 
 func (x *PartitionedElementStatistics) Reset() {
 	*x = PartitionedElementStatistics{}
-	mi := &file_zen_cluster_proto_msgTypes[108]
+	mi := &file_zen_cluster_proto_msgTypes[109]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7283,7 +7366,7 @@ func (x *PartitionedElementStatistics) String() string {
 func (*PartitionedElementStatistics) ProtoMessage() {}
 
 func (x *PartitionedElementStatistics) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[108]
+	mi := &file_zen_cluster_proto_msgTypes[109]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7296,7 +7379,7 @@ func (x *PartitionedElementStatistics) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PartitionedElementStatistics.ProtoReflect.Descriptor instead.
 func (*PartitionedElementStatistics) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{108}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{109}
 }
 
 func (x *PartitionedElementStatistics) GetPartitionId() uint32 {
@@ -7323,7 +7406,7 @@ type GetProcessDefinitionElementStatisticsResponse struct {
 
 func (x *GetProcessDefinitionElementStatisticsResponse) Reset() {
 	*x = GetProcessDefinitionElementStatisticsResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[109]
+	mi := &file_zen_cluster_proto_msgTypes[110]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7335,7 +7418,7 @@ func (x *GetProcessDefinitionElementStatisticsResponse) String() string {
 func (*GetProcessDefinitionElementStatisticsResponse) ProtoMessage() {}
 
 func (x *GetProcessDefinitionElementStatisticsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[109]
+	mi := &file_zen_cluster_proto_msgTypes[110]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7348,7 +7431,7 @@ func (x *GetProcessDefinitionElementStatisticsResponse) ProtoReflect() protorefl
 
 // Deprecated: Use GetProcessDefinitionElementStatisticsResponse.ProtoReflect.Descriptor instead.
 func (*GetProcessDefinitionElementStatisticsResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{109}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{110}
 }
 
 func (x *GetProcessDefinitionElementStatisticsResponse) GetError() *ErrorResult {
@@ -7375,7 +7458,7 @@ type GetProcessInstanceElementStatisticsRequest struct {
 
 func (x *GetProcessInstanceElementStatisticsRequest) Reset() {
 	*x = GetProcessInstanceElementStatisticsRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[110]
+	mi := &file_zen_cluster_proto_msgTypes[111]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7387,7 +7470,7 @@ func (x *GetProcessInstanceElementStatisticsRequest) String() string {
 func (*GetProcessInstanceElementStatisticsRequest) ProtoMessage() {}
 
 func (x *GetProcessInstanceElementStatisticsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[110]
+	mi := &file_zen_cluster_proto_msgTypes[111]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7400,7 +7483,7 @@ func (x *GetProcessInstanceElementStatisticsRequest) ProtoReflect() protoreflect
 
 // Deprecated: Use GetProcessInstanceElementStatisticsRequest.ProtoReflect.Descriptor instead.
 func (*GetProcessInstanceElementStatisticsRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{110}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{111}
 }
 
 func (x *GetProcessInstanceElementStatisticsRequest) GetProcessInstanceKey() int64 {
@@ -7427,7 +7510,7 @@ type GetProcessInstanceElementStatisticsResponse struct {
 
 func (x *GetProcessInstanceElementStatisticsResponse) Reset() {
 	*x = GetProcessInstanceElementStatisticsResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[111]
+	mi := &file_zen_cluster_proto_msgTypes[112]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7439,7 +7522,7 @@ func (x *GetProcessInstanceElementStatisticsResponse) String() string {
 func (*GetProcessInstanceElementStatisticsResponse) ProtoMessage() {}
 
 func (x *GetProcessInstanceElementStatisticsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[111]
+	mi := &file_zen_cluster_proto_msgTypes[112]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7452,7 +7535,7 @@ func (x *GetProcessInstanceElementStatisticsResponse) ProtoReflect() protoreflec
 
 // Deprecated: Use GetProcessInstanceElementStatisticsResponse.ProtoReflect.Descriptor instead.
 func (*GetProcessInstanceElementStatisticsResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{111}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{112}
 }
 
 func (x *GetProcessInstanceElementStatisticsResponse) GetError() *ErrorResult {
@@ -7485,7 +7568,7 @@ type GetProcessDefinitionStatisticsRequest struct {
 
 func (x *GetProcessDefinitionStatisticsRequest) Reset() {
 	*x = GetProcessDefinitionStatisticsRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[112]
+	mi := &file_zen_cluster_proto_msgTypes[113]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7497,7 +7580,7 @@ func (x *GetProcessDefinitionStatisticsRequest) String() string {
 func (*GetProcessDefinitionStatisticsRequest) ProtoMessage() {}
 
 func (x *GetProcessDefinitionStatisticsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[112]
+	mi := &file_zen_cluster_proto_msgTypes[113]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7510,7 +7593,7 @@ func (x *GetProcessDefinitionStatisticsRequest) ProtoReflect() protoreflect.Mess
 
 // Deprecated: Use GetProcessDefinitionStatisticsRequest.ProtoReflect.Descriptor instead.
 func (*GetProcessDefinitionStatisticsRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{112}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{113}
 }
 
 func (x *GetProcessDefinitionStatisticsRequest) GetPage() int32 {
@@ -7582,7 +7665,7 @@ type ProcessDefinitionStatistics struct {
 
 func (x *ProcessDefinitionStatistics) Reset() {
 	*x = ProcessDefinitionStatistics{}
-	mi := &file_zen_cluster_proto_msgTypes[113]
+	mi := &file_zen_cluster_proto_msgTypes[114]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7594,7 +7677,7 @@ func (x *ProcessDefinitionStatistics) String() string {
 func (*ProcessDefinitionStatistics) ProtoMessage() {}
 
 func (x *ProcessDefinitionStatistics) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[113]
+	mi := &file_zen_cluster_proto_msgTypes[114]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7607,7 +7690,7 @@ func (x *ProcessDefinitionStatistics) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessDefinitionStatistics.ProtoReflect.Descriptor instead.
 func (*ProcessDefinitionStatistics) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{113}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{114}
 }
 
 func (x *ProcessDefinitionStatistics) GetKey() int64 {
@@ -7659,7 +7742,7 @@ type InstanceCounts struct {
 
 func (x *InstanceCounts) Reset() {
 	*x = InstanceCounts{}
-	mi := &file_zen_cluster_proto_msgTypes[114]
+	mi := &file_zen_cluster_proto_msgTypes[115]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7671,7 +7754,7 @@ func (x *InstanceCounts) String() string {
 func (*InstanceCounts) ProtoMessage() {}
 
 func (x *InstanceCounts) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[114]
+	mi := &file_zen_cluster_proto_msgTypes[115]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7684,7 +7767,7 @@ func (x *InstanceCounts) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InstanceCounts.ProtoReflect.Descriptor instead.
 func (*InstanceCounts) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{114}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{115}
 }
 
 func (x *InstanceCounts) GetTotal() int64 {
@@ -7740,7 +7823,7 @@ type PartitionedProcessDefinitionStatistics struct {
 
 func (x *PartitionedProcessDefinitionStatistics) Reset() {
 	*x = PartitionedProcessDefinitionStatistics{}
-	mi := &file_zen_cluster_proto_msgTypes[115]
+	mi := &file_zen_cluster_proto_msgTypes[116]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7752,7 +7835,7 @@ func (x *PartitionedProcessDefinitionStatistics) String() string {
 func (*PartitionedProcessDefinitionStatistics) ProtoMessage() {}
 
 func (x *PartitionedProcessDefinitionStatistics) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[115]
+	mi := &file_zen_cluster_proto_msgTypes[116]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7765,7 +7848,7 @@ func (x *PartitionedProcessDefinitionStatistics) ProtoReflect() protoreflect.Mes
 
 // Deprecated: Use PartitionedProcessDefinitionStatistics.ProtoReflect.Descriptor instead.
 func (*PartitionedProcessDefinitionStatistics) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{115}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{116}
 }
 
 func (x *PartitionedProcessDefinitionStatistics) GetPartitionId() uint32 {
@@ -7799,7 +7882,7 @@ type GetProcessDefinitionStatisticsResponse struct {
 
 func (x *GetProcessDefinitionStatisticsResponse) Reset() {
 	*x = GetProcessDefinitionStatisticsResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[116]
+	mi := &file_zen_cluster_proto_msgTypes[117]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7811,7 +7894,7 @@ func (x *GetProcessDefinitionStatisticsResponse) String() string {
 func (*GetProcessDefinitionStatisticsResponse) ProtoMessage() {}
 
 func (x *GetProcessDefinitionStatisticsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[116]
+	mi := &file_zen_cluster_proto_msgTypes[117]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7824,7 +7907,7 @@ func (x *GetProcessDefinitionStatisticsResponse) ProtoReflect() protoreflect.Mes
 
 // Deprecated: Use GetProcessDefinitionStatisticsResponse.ProtoReflect.Descriptor instead.
 func (*GetProcessDefinitionStatisticsResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{116}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{117}
 }
 
 func (x *GetProcessDefinitionStatisticsResponse) GetError() *ErrorResult {
@@ -7850,7 +7933,7 @@ type PprofServerStartResult struct {
 
 func (x *PprofServerStartResult) Reset() {
 	*x = PprofServerStartResult{}
-	mi := &file_zen_cluster_proto_msgTypes[117]
+	mi := &file_zen_cluster_proto_msgTypes[118]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7862,7 +7945,7 @@ func (x *PprofServerStartResult) String() string {
 func (*PprofServerStartResult) ProtoMessage() {}
 
 func (x *PprofServerStartResult) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[117]
+	mi := &file_zen_cluster_proto_msgTypes[118]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7875,7 +7958,7 @@ func (x *PprofServerStartResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PprofServerStartResult.ProtoReflect.Descriptor instead.
 func (*PprofServerStartResult) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{117}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{118}
 }
 
 func (x *PprofServerStartResult) GetError() *ErrorResult {
@@ -7894,7 +7977,7 @@ type PprofServerStopResult struct {
 
 func (x *PprofServerStopResult) Reset() {
 	*x = PprofServerStopResult{}
-	mi := &file_zen_cluster_proto_msgTypes[118]
+	mi := &file_zen_cluster_proto_msgTypes[119]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7906,7 +7989,7 @@ func (x *PprofServerStopResult) String() string {
 func (*PprofServerStopResult) ProtoMessage() {}
 
 func (x *PprofServerStopResult) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[118]
+	mi := &file_zen_cluster_proto_msgTypes[119]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7919,7 +8002,7 @@ func (x *PprofServerStopResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PprofServerStopResult.ProtoReflect.Descriptor instead.
 func (*PprofServerStopResult) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{118}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{119}
 }
 
 func (x *PprofServerStopResult) GetError() *ErrorResult {
@@ -7938,7 +8021,7 @@ type PartitionBackupRequest struct {
 
 func (x *PartitionBackupRequest) Reset() {
 	*x = PartitionBackupRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[119]
+	mi := &file_zen_cluster_proto_msgTypes[120]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7950,7 +8033,7 @@ func (x *PartitionBackupRequest) String() string {
 func (*PartitionBackupRequest) ProtoMessage() {}
 
 func (x *PartitionBackupRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[119]
+	mi := &file_zen_cluster_proto_msgTypes[120]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7963,7 +8046,7 @@ func (x *PartitionBackupRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PartitionBackupRequest.ProtoReflect.Descriptor instead.
 func (*PartitionBackupRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{119}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{120}
 }
 
 func (x *PartitionBackupRequest) GetPartitionId() uint32 {
@@ -7987,7 +8070,7 @@ type BackupChunk struct {
 
 func (x *BackupChunk) Reset() {
 	*x = BackupChunk{}
-	mi := &file_zen_cluster_proto_msgTypes[120]
+	mi := &file_zen_cluster_proto_msgTypes[121]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7999,7 +8082,7 @@ func (x *BackupChunk) String() string {
 func (*BackupChunk) ProtoMessage() {}
 
 func (x *BackupChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[120]
+	mi := &file_zen_cluster_proto_msgTypes[121]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8012,7 +8095,7 @@ func (x *BackupChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BackupChunk.ProtoReflect.Descriptor instead.
 func (*BackupChunk) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{120}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{121}
 }
 
 func (x *BackupChunk) GetData() []byte {
@@ -8060,7 +8143,7 @@ type RestoreMeta struct {
 
 func (x *RestoreMeta) Reset() {
 	*x = RestoreMeta{}
-	mi := &file_zen_cluster_proto_msgTypes[121]
+	mi := &file_zen_cluster_proto_msgTypes[122]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8072,7 +8155,7 @@ func (x *RestoreMeta) String() string {
 func (*RestoreMeta) ProtoMessage() {}
 
 func (x *RestoreMeta) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[121]
+	mi := &file_zen_cluster_proto_msgTypes[122]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8085,7 +8168,7 @@ func (x *RestoreMeta) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RestoreMeta.ProtoReflect.Descriptor instead.
 func (*RestoreMeta) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{121}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{122}
 }
 
 func (x *RestoreMeta) GetPartitionId() uint32 {
@@ -8145,7 +8228,7 @@ type RestoreChunk struct {
 
 func (x *RestoreChunk) Reset() {
 	*x = RestoreChunk{}
-	mi := &file_zen_cluster_proto_msgTypes[122]
+	mi := &file_zen_cluster_proto_msgTypes[123]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8157,7 +8240,7 @@ func (x *RestoreChunk) String() string {
 func (*RestoreChunk) ProtoMessage() {}
 
 func (x *RestoreChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[122]
+	mi := &file_zen_cluster_proto_msgTypes[123]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8170,7 +8253,7 @@ func (x *RestoreChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RestoreChunk.ProtoReflect.Descriptor instead.
 func (*RestoreChunk) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{122}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{123}
 }
 
 func (x *RestoreChunk) GetPayload() isRestoreChunk_Payload {
@@ -8230,7 +8313,7 @@ type PartitionRestoreResponse struct {
 
 func (x *PartitionRestoreResponse) Reset() {
 	*x = PartitionRestoreResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[123]
+	mi := &file_zen_cluster_proto_msgTypes[124]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8242,7 +8325,7 @@ func (x *PartitionRestoreResponse) String() string {
 func (*PartitionRestoreResponse) ProtoMessage() {}
 
 func (x *PartitionRestoreResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[123]
+	mi := &file_zen_cluster_proto_msgTypes[124]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8255,7 +8338,7 @@ func (x *PartitionRestoreResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PartitionRestoreResponse.ProtoReflect.Descriptor instead.
 func (*PartitionRestoreResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{123}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{124}
 }
 
 func (x *PartitionRestoreResponse) GetError() *ErrorResult {
@@ -8273,7 +8356,7 @@ type ClusterBackupRequest struct {
 
 func (x *ClusterBackupRequest) Reset() {
 	*x = ClusterBackupRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[124]
+	mi := &file_zen_cluster_proto_msgTypes[125]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8285,7 +8368,7 @@ func (x *ClusterBackupRequest) String() string {
 func (*ClusterBackupRequest) ProtoMessage() {}
 
 func (x *ClusterBackupRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[124]
+	mi := &file_zen_cluster_proto_msgTypes[125]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8298,7 +8381,7 @@ func (x *ClusterBackupRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterBackupRequest.ProtoReflect.Descriptor instead.
 func (*ClusterBackupRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{124}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{125}
 }
 
 type ClusterRestoreResponse struct {
@@ -8311,7 +8394,7 @@ type ClusterRestoreResponse struct {
 
 func (x *ClusterRestoreResponse) Reset() {
 	*x = ClusterRestoreResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[125]
+	mi := &file_zen_cluster_proto_msgTypes[126]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8323,7 +8406,7 @@ func (x *ClusterRestoreResponse) String() string {
 func (*ClusterRestoreResponse) ProtoMessage() {}
 
 func (x *ClusterRestoreResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[125]
+	mi := &file_zen_cluster_proto_msgTypes[126]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8336,7 +8419,7 @@ func (x *ClusterRestoreResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterRestoreResponse.ProtoReflect.Descriptor instead.
 func (*ClusterRestoreResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{125}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{126}
 }
 
 func (x *ClusterRestoreResponse) GetError() *ErrorResult {
@@ -8362,7 +8445,7 @@ type PartitionDataStatsRequest struct {
 
 func (x *PartitionDataStatsRequest) Reset() {
 	*x = PartitionDataStatsRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[126]
+	mi := &file_zen_cluster_proto_msgTypes[127]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8374,7 +8457,7 @@ func (x *PartitionDataStatsRequest) String() string {
 func (*PartitionDataStatsRequest) ProtoMessage() {}
 
 func (x *PartitionDataStatsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[126]
+	mi := &file_zen_cluster_proto_msgTypes[127]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8387,7 +8470,7 @@ func (x *PartitionDataStatsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PartitionDataStatsRequest.ProtoReflect.Descriptor instead.
 func (*PartitionDataStatsRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{126}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{127}
 }
 
 func (x *PartitionDataStatsRequest) GetPartitionId() uint32 {
@@ -8408,7 +8491,7 @@ type PartitionDataStatsResponse struct {
 
 func (x *PartitionDataStatsResponse) Reset() {
 	*x = PartitionDataStatsResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[127]
+	mi := &file_zen_cluster_proto_msgTypes[128]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8420,7 +8503,7 @@ func (x *PartitionDataStatsResponse) String() string {
 func (*PartitionDataStatsResponse) ProtoMessage() {}
 
 func (x *PartitionDataStatsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[127]
+	mi := &file_zen_cluster_proto_msgTypes[128]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8433,7 +8516,7 @@ func (x *PartitionDataStatsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PartitionDataStatsResponse.ProtoReflect.Descriptor instead.
 func (*PartitionDataStatsResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{127}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{128}
 }
 
 func (x *PartitionDataStatsResponse) GetError() *ErrorResult {
@@ -8470,7 +8553,7 @@ type MessageSubscriptionRow struct {
 
 func (x *MessageSubscriptionRow) Reset() {
 	*x = MessageSubscriptionRow{}
-	mi := &file_zen_cluster_proto_msgTypes[128]
+	mi := &file_zen_cluster_proto_msgTypes[129]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8482,7 +8565,7 @@ func (x *MessageSubscriptionRow) String() string {
 func (*MessageSubscriptionRow) ProtoMessage() {}
 
 func (x *MessageSubscriptionRow) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[128]
+	mi := &file_zen_cluster_proto_msgTypes[129]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8495,7 +8578,7 @@ func (x *MessageSubscriptionRow) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MessageSubscriptionRow.ProtoReflect.Descriptor instead.
 func (*MessageSubscriptionRow) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{128}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{129}
 }
 
 func (x *MessageSubscriptionRow) GetKey() int64 {
@@ -8542,7 +8625,7 @@ type ListActiveMessageSubscriptionsRequest struct {
 
 func (x *ListActiveMessageSubscriptionsRequest) Reset() {
 	*x = ListActiveMessageSubscriptionsRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[129]
+	mi := &file_zen_cluster_proto_msgTypes[130]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8554,7 +8637,7 @@ func (x *ListActiveMessageSubscriptionsRequest) String() string {
 func (*ListActiveMessageSubscriptionsRequest) ProtoMessage() {}
 
 func (x *ListActiveMessageSubscriptionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[129]
+	mi := &file_zen_cluster_proto_msgTypes[130]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8567,7 +8650,7 @@ func (x *ListActiveMessageSubscriptionsRequest) ProtoReflect() protoreflect.Mess
 
 // Deprecated: Use ListActiveMessageSubscriptionsRequest.ProtoReflect.Descriptor instead.
 func (*ListActiveMessageSubscriptionsRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{129}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{130}
 }
 
 func (x *ListActiveMessageSubscriptionsRequest) GetPartitionId() uint32 {
@@ -8587,7 +8670,7 @@ type ListActiveMessageSubscriptionsResponse struct {
 
 func (x *ListActiveMessageSubscriptionsResponse) Reset() {
 	*x = ListActiveMessageSubscriptionsResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[130]
+	mi := &file_zen_cluster_proto_msgTypes[131]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8599,7 +8682,7 @@ func (x *ListActiveMessageSubscriptionsResponse) String() string {
 func (*ListActiveMessageSubscriptionsResponse) ProtoMessage() {}
 
 func (x *ListActiveMessageSubscriptionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[130]
+	mi := &file_zen_cluster_proto_msgTypes[131]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8612,7 +8695,7 @@ func (x *ListActiveMessageSubscriptionsResponse) ProtoReflect() protoreflect.Mes
 
 // Deprecated: Use ListActiveMessageSubscriptionsResponse.ProtoReflect.Descriptor instead.
 func (*ListActiveMessageSubscriptionsResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{130}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{131}
 }
 
 func (x *ListActiveMessageSubscriptionsResponse) GetError() *ErrorResult {
@@ -8641,7 +8724,7 @@ type RebuildMessageSubscriptionPointersRequest struct {
 
 func (x *RebuildMessageSubscriptionPointersRequest) Reset() {
 	*x = RebuildMessageSubscriptionPointersRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[131]
+	mi := &file_zen_cluster_proto_msgTypes[132]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8653,7 +8736,7 @@ func (x *RebuildMessageSubscriptionPointersRequest) String() string {
 func (*RebuildMessageSubscriptionPointersRequest) ProtoMessage() {}
 
 func (x *RebuildMessageSubscriptionPointersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[131]
+	mi := &file_zen_cluster_proto_msgTypes[132]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8666,7 +8749,7 @@ func (x *RebuildMessageSubscriptionPointersRequest) ProtoReflect() protoreflect.
 
 // Deprecated: Use RebuildMessageSubscriptionPointersRequest.ProtoReflect.Descriptor instead.
 func (*RebuildMessageSubscriptionPointersRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{131}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{132}
 }
 
 func (x *RebuildMessageSubscriptionPointersRequest) GetPartitionId() uint32 {
@@ -8706,7 +8789,7 @@ type RebuildMessageSubscriptionPointersResponse struct {
 
 func (x *RebuildMessageSubscriptionPointersResponse) Reset() {
 	*x = RebuildMessageSubscriptionPointersResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[132]
+	mi := &file_zen_cluster_proto_msgTypes[133]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8718,7 +8801,7 @@ func (x *RebuildMessageSubscriptionPointersResponse) String() string {
 func (*RebuildMessageSubscriptionPointersResponse) ProtoMessage() {}
 
 func (x *RebuildMessageSubscriptionPointersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[132]
+	mi := &file_zen_cluster_proto_msgTypes[133]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8731,7 +8814,7 @@ func (x *RebuildMessageSubscriptionPointersResponse) ProtoReflect() protoreflect
 
 // Deprecated: Use RebuildMessageSubscriptionPointersResponse.ProtoReflect.Descriptor instead.
 func (*RebuildMessageSubscriptionPointersResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{132}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{133}
 }
 
 func (x *RebuildMessageSubscriptionPointersResponse) GetError() *ErrorResult {
@@ -8751,7 +8834,7 @@ type DefinitionRef struct {
 
 func (x *DefinitionRef) Reset() {
 	*x = DefinitionRef{}
-	mi := &file_zen_cluster_proto_msgTypes[133]
+	mi := &file_zen_cluster_proto_msgTypes[134]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8763,7 +8846,7 @@ func (x *DefinitionRef) String() string {
 func (*DefinitionRef) ProtoMessage() {}
 
 func (x *DefinitionRef) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[133]
+	mi := &file_zen_cluster_proto_msgTypes[134]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8776,7 +8859,7 @@ func (x *DefinitionRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DefinitionRef.ProtoReflect.Descriptor instead.
 func (*DefinitionRef) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{133}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{134}
 }
 
 func (x *DefinitionRef) GetKey() int64 {
@@ -8802,7 +8885,7 @@ type ListDefinitionsRequest struct {
 
 func (x *ListDefinitionsRequest) Reset() {
 	*x = ListDefinitionsRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[134]
+	mi := &file_zen_cluster_proto_msgTypes[135]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8814,7 +8897,7 @@ func (x *ListDefinitionsRequest) String() string {
 func (*ListDefinitionsRequest) ProtoMessage() {}
 
 func (x *ListDefinitionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[134]
+	mi := &file_zen_cluster_proto_msgTypes[135]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8827,7 +8910,7 @@ func (x *ListDefinitionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDefinitionsRequest.ProtoReflect.Descriptor instead.
 func (*ListDefinitionsRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{134}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{135}
 }
 
 func (x *ListDefinitionsRequest) GetPartitionId() uint32 {
@@ -8847,7 +8930,7 @@ type ListDefinitionsResponse struct {
 
 func (x *ListDefinitionsResponse) Reset() {
 	*x = ListDefinitionsResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[135]
+	mi := &file_zen_cluster_proto_msgTypes[136]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8859,7 +8942,7 @@ func (x *ListDefinitionsResponse) String() string {
 func (*ListDefinitionsResponse) ProtoMessage() {}
 
 func (x *ListDefinitionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[135]
+	mi := &file_zen_cluster_proto_msgTypes[136]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8872,7 +8955,7 @@ func (x *ListDefinitionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDefinitionsResponse.ProtoReflect.Descriptor instead.
 func (*ListDefinitionsResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{135}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{136}
 }
 
 func (x *ListDefinitionsResponse) GetError() *ErrorResult {
@@ -8900,7 +8983,7 @@ type GetDefinitionResourceRequest struct {
 
 func (x *GetDefinitionResourceRequest) Reset() {
 	*x = GetDefinitionResourceRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[136]
+	mi := &file_zen_cluster_proto_msgTypes[137]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8912,7 +8995,7 @@ func (x *GetDefinitionResourceRequest) String() string {
 func (*GetDefinitionResourceRequest) ProtoMessage() {}
 
 func (x *GetDefinitionResourceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[136]
+	mi := &file_zen_cluster_proto_msgTypes[137]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8925,7 +9008,7 @@ func (x *GetDefinitionResourceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDefinitionResourceRequest.ProtoReflect.Descriptor instead.
 func (*GetDefinitionResourceRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{136}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{137}
 }
 
 func (x *GetDefinitionResourceRequest) GetPartitionId() uint32 {
@@ -8966,7 +9049,7 @@ type GetDefinitionResourceResponse struct {
 
 func (x *GetDefinitionResourceResponse) Reset() {
 	*x = GetDefinitionResourceResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[137]
+	mi := &file_zen_cluster_proto_msgTypes[138]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8978,7 +9061,7 @@ func (x *GetDefinitionResourceResponse) String() string {
 func (*GetDefinitionResourceResponse) ProtoMessage() {}
 
 func (x *GetDefinitionResourceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[137]
+	mi := &file_zen_cluster_proto_msgTypes[138]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8991,7 +9074,7 @@ func (x *GetDefinitionResourceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDefinitionResourceResponse.ProtoReflect.Descriptor instead.
 func (*GetDefinitionResourceResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{137}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{138}
 }
 
 func (x *GetDefinitionResourceResponse) GetError() *ErrorResult {
@@ -9039,7 +9122,7 @@ type DecisionDefinitionRef struct {
 
 func (x *DecisionDefinitionRef) Reset() {
 	*x = DecisionDefinitionRef{}
-	mi := &file_zen_cluster_proto_msgTypes[138]
+	mi := &file_zen_cluster_proto_msgTypes[139]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9051,7 +9134,7 @@ func (x *DecisionDefinitionRef) String() string {
 func (*DecisionDefinitionRef) ProtoMessage() {}
 
 func (x *DecisionDefinitionRef) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[138]
+	mi := &file_zen_cluster_proto_msgTypes[139]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9064,7 +9147,7 @@ func (x *DecisionDefinitionRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DecisionDefinitionRef.ProtoReflect.Descriptor instead.
 func (*DecisionDefinitionRef) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{138}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{139}
 }
 
 func (x *DecisionDefinitionRef) GetDecisionId() string {
@@ -9092,7 +9175,7 @@ type PartitionRestoreStatusRequest struct {
 
 func (x *PartitionRestoreStatusRequest) Reset() {
 	*x = PartitionRestoreStatusRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[139]
+	mi := &file_zen_cluster_proto_msgTypes[140]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9104,7 +9187,7 @@ func (x *PartitionRestoreStatusRequest) String() string {
 func (*PartitionRestoreStatusRequest) ProtoMessage() {}
 
 func (x *PartitionRestoreStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[139]
+	mi := &file_zen_cluster_proto_msgTypes[140]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9117,7 +9200,7 @@ func (x *PartitionRestoreStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PartitionRestoreStatusRequest.ProtoReflect.Descriptor instead.
 func (*PartitionRestoreStatusRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{139}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{140}
 }
 
 func (x *PartitionRestoreStatusRequest) GetPartitionId() uint32 {
@@ -9157,7 +9240,7 @@ type PartitionRestoreStatusResponse struct {
 
 func (x *PartitionRestoreStatusResponse) Reset() {
 	*x = PartitionRestoreStatusResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[140]
+	mi := &file_zen_cluster_proto_msgTypes[141]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9169,7 +9252,7 @@ func (x *PartitionRestoreStatusResponse) String() string {
 func (*PartitionRestoreStatusResponse) ProtoMessage() {}
 
 func (x *PartitionRestoreStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[140]
+	mi := &file_zen_cluster_proto_msgTypes[141]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9182,7 +9265,7 @@ func (x *PartitionRestoreStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PartitionRestoreStatusResponse.ProtoReflect.Descriptor instead.
 func (*PartitionRestoreStatusResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{140}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{141}
 }
 
 func (x *PartitionRestoreStatusResponse) GetError() *ErrorResult {
@@ -9267,7 +9350,7 @@ type ImportDefinitionRequest struct {
 
 func (x *ImportDefinitionRequest) Reset() {
 	*x = ImportDefinitionRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[141]
+	mi := &file_zen_cluster_proto_msgTypes[142]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9279,7 +9362,7 @@ func (x *ImportDefinitionRequest) String() string {
 func (*ImportDefinitionRequest) ProtoMessage() {}
 
 func (x *ImportDefinitionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[141]
+	mi := &file_zen_cluster_proto_msgTypes[142]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9292,7 +9375,7 @@ func (x *ImportDefinitionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportDefinitionRequest.ProtoReflect.Descriptor instead.
 func (*ImportDefinitionRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{141}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{142}
 }
 
 func (x *ImportDefinitionRequest) GetPartitionId() uint32 {
@@ -9374,7 +9457,7 @@ type ImportDefinitionResponse struct {
 
 func (x *ImportDefinitionResponse) Reset() {
 	*x = ImportDefinitionResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[142]
+	mi := &file_zen_cluster_proto_msgTypes[143]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9386,7 +9469,7 @@ func (x *ImportDefinitionResponse) String() string {
 func (*ImportDefinitionResponse) ProtoMessage() {}
 
 func (x *ImportDefinitionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[142]
+	mi := &file_zen_cluster_proto_msgTypes[143]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9399,7 +9482,7 @@ func (x *ImportDefinitionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportDefinitionResponse.ProtoReflect.Descriptor instead.
 func (*ImportDefinitionResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{142}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{143}
 }
 
 func (x *ImportDefinitionResponse) GetError() *ErrorResult {
@@ -9417,7 +9500,7 @@ type UnassignPartitionRequest struct {
 
 func (x *UnassignPartitionRequest) Reset() {
 	*x = UnassignPartitionRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[143]
+	mi := &file_zen_cluster_proto_msgTypes[144]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9429,7 +9512,7 @@ func (x *UnassignPartitionRequest) String() string {
 func (*UnassignPartitionRequest) ProtoMessage() {}
 
 func (x *UnassignPartitionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[143]
+	mi := &file_zen_cluster_proto_msgTypes[144]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9442,7 +9525,7 @@ func (x *UnassignPartitionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnassignPartitionRequest.ProtoReflect.Descriptor instead.
 func (*UnassignPartitionRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{143}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{144}
 }
 
 type UnassignPartitionResponse struct {
@@ -9453,7 +9536,7 @@ type UnassignPartitionResponse struct {
 
 func (x *UnassignPartitionResponse) Reset() {
 	*x = UnassignPartitionResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[144]
+	mi := &file_zen_cluster_proto_msgTypes[145]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9465,7 +9548,7 @@ func (x *UnassignPartitionResponse) String() string {
 func (*UnassignPartitionResponse) ProtoMessage() {}
 
 func (x *UnassignPartitionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[144]
+	mi := &file_zen_cluster_proto_msgTypes[145]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9478,7 +9561,7 @@ func (x *UnassignPartitionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnassignPartitionResponse.ProtoReflect.Descriptor instead.
 func (*UnassignPartitionResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{144}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{145}
 }
 
 type AssignPartitionRequest struct {
@@ -9489,7 +9572,7 @@ type AssignPartitionRequest struct {
 
 func (x *AssignPartitionRequest) Reset() {
 	*x = AssignPartitionRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[145]
+	mi := &file_zen_cluster_proto_msgTypes[146]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9501,7 +9584,7 @@ func (x *AssignPartitionRequest) String() string {
 func (*AssignPartitionRequest) ProtoMessage() {}
 
 func (x *AssignPartitionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[145]
+	mi := &file_zen_cluster_proto_msgTypes[146]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9514,7 +9597,7 @@ func (x *AssignPartitionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AssignPartitionRequest.ProtoReflect.Descriptor instead.
 func (*AssignPartitionRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{145}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{146}
 }
 
 type AssignPartitionResponse struct {
@@ -9525,7 +9608,7 @@ type AssignPartitionResponse struct {
 
 func (x *AssignPartitionResponse) Reset() {
 	*x = AssignPartitionResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[146]
+	mi := &file_zen_cluster_proto_msgTypes[147]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9537,7 +9620,7 @@ func (x *AssignPartitionResponse) String() string {
 func (*AssignPartitionResponse) ProtoMessage() {}
 
 func (x *AssignPartitionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[146]
+	mi := &file_zen_cluster_proto_msgTypes[147]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9550,7 +9633,7 @@ func (x *AssignPartitionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AssignPartitionResponse.ProtoReflect.Descriptor instead.
 func (*AssignPartitionResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{146}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{147}
 }
 
 type ConfigurationUpdateRequest struct {
@@ -9561,7 +9644,7 @@ type ConfigurationUpdateRequest struct {
 
 func (x *ConfigurationUpdateRequest) Reset() {
 	*x = ConfigurationUpdateRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[147]
+	mi := &file_zen_cluster_proto_msgTypes[148]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9573,7 +9656,7 @@ func (x *ConfigurationUpdateRequest) String() string {
 func (*ConfigurationUpdateRequest) ProtoMessage() {}
 
 func (x *ConfigurationUpdateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[147]
+	mi := &file_zen_cluster_proto_msgTypes[148]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9586,7 +9669,7 @@ func (x *ConfigurationUpdateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfigurationUpdateRequest.ProtoReflect.Descriptor instead.
 func (*ConfigurationUpdateRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{147}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{148}
 }
 
 type ConfigurationUpdateResponse struct {
@@ -9597,7 +9680,7 @@ type ConfigurationUpdateResponse struct {
 
 func (x *ConfigurationUpdateResponse) Reset() {
 	*x = ConfigurationUpdateResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[148]
+	mi := &file_zen_cluster_proto_msgTypes[149]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9609,7 +9692,7 @@ func (x *ConfigurationUpdateResponse) String() string {
 func (*ConfigurationUpdateResponse) ProtoMessage() {}
 
 func (x *ConfigurationUpdateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[148]
+	mi := &file_zen_cluster_proto_msgTypes[149]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9622,7 +9705,7 @@ func (x *ConfigurationUpdateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfigurationUpdateResponse.ProtoReflect.Descriptor instead.
 func (*ConfigurationUpdateResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{148}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{149}
 }
 
 type NodeCommandResponse struct {
@@ -9640,7 +9723,7 @@ type NodeCommandResponse struct {
 
 func (x *NodeCommandResponse) Reset() {
 	*x = NodeCommandResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[149]
+	mi := &file_zen_cluster_proto_msgTypes[150]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9652,7 +9735,7 @@ func (x *NodeCommandResponse) String() string {
 func (*NodeCommandResponse) ProtoMessage() {}
 
 func (x *NodeCommandResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[149]
+	mi := &file_zen_cluster_proto_msgTypes[150]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9665,7 +9748,7 @@ func (x *NodeCommandResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NodeCommandResponse.ProtoReflect.Descriptor instead.
 func (*NodeCommandResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{149}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{150}
 }
 
 func (x *NodeCommandResponse) GetError() *ErrorResult {
@@ -9731,7 +9814,7 @@ type ClusterNodeChangeResponse struct {
 
 func (x *ClusterNodeChangeResponse) Reset() {
 	*x = ClusterNodeChangeResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[150]
+	mi := &file_zen_cluster_proto_msgTypes[151]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9743,7 +9826,7 @@ func (x *ClusterNodeChangeResponse) String() string {
 func (*ClusterNodeChangeResponse) ProtoMessage() {}
 
 func (x *ClusterNodeChangeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[150]
+	mi := &file_zen_cluster_proto_msgTypes[151]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9756,7 +9839,7 @@ func (x *ClusterNodeChangeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterNodeChangeResponse.ProtoReflect.Descriptor instead.
 func (*ClusterNodeChangeResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{150}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{151}
 }
 
 type ClusterNodePartitionChangeResponse struct {
@@ -9767,7 +9850,7 @@ type ClusterNodePartitionChangeResponse struct {
 
 func (x *ClusterNodePartitionChangeResponse) Reset() {
 	*x = ClusterNodePartitionChangeResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[151]
+	mi := &file_zen_cluster_proto_msgTypes[152]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9779,7 +9862,7 @@ func (x *ClusterNodePartitionChangeResponse) String() string {
 func (*ClusterNodePartitionChangeResponse) ProtoMessage() {}
 
 func (x *ClusterNodePartitionChangeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[151]
+	mi := &file_zen_cluster_proto_msgTypes[152]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9792,7 +9875,7 @@ func (x *ClusterNodePartitionChangeResponse) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use ClusterNodePartitionChangeResponse.ProtoReflect.Descriptor instead.
 func (*ClusterNodePartitionChangeResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{151}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{152}
 }
 
 type ProtoMessageSubscription struct {
@@ -9812,7 +9895,7 @@ type ProtoMessageSubscription struct {
 
 func (x *ProtoMessageSubscription) Reset() {
 	*x = ProtoMessageSubscription{}
-	mi := &file_zen_cluster_proto_msgTypes[152]
+	mi := &file_zen_cluster_proto_msgTypes[153]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9824,7 +9907,7 @@ func (x *ProtoMessageSubscription) String() string {
 func (*ProtoMessageSubscription) ProtoMessage() {}
 
 func (x *ProtoMessageSubscription) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[152]
+	mi := &file_zen_cluster_proto_msgTypes[153]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9837,7 +9920,7 @@ func (x *ProtoMessageSubscription) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProtoMessageSubscription.ProtoReflect.Descriptor instead.
 func (*ProtoMessageSubscription) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{152}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{153}
 }
 
 func (x *ProtoMessageSubscription) GetKey() int64 {
@@ -9914,7 +9997,7 @@ type PartitionedMessageSubscriptions struct {
 
 func (x *PartitionedMessageSubscriptions) Reset() {
 	*x = PartitionedMessageSubscriptions{}
-	mi := &file_zen_cluster_proto_msgTypes[153]
+	mi := &file_zen_cluster_proto_msgTypes[154]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9926,7 +10009,7 @@ func (x *PartitionedMessageSubscriptions) String() string {
 func (*PartitionedMessageSubscriptions) ProtoMessage() {}
 
 func (x *PartitionedMessageSubscriptions) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[153]
+	mi := &file_zen_cluster_proto_msgTypes[154]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9939,7 +10022,7 @@ func (x *PartitionedMessageSubscriptions) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PartitionedMessageSubscriptions.ProtoReflect.Descriptor instead.
 func (*PartitionedMessageSubscriptions) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{153}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{154}
 }
 
 func (x *PartitionedMessageSubscriptions) GetPartitionId() uint32 {
@@ -9979,7 +10062,7 @@ type ProtoTimerSubscription struct {
 
 func (x *ProtoTimerSubscription) Reset() {
 	*x = ProtoTimerSubscription{}
-	mi := &file_zen_cluster_proto_msgTypes[154]
+	mi := &file_zen_cluster_proto_msgTypes[155]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9991,7 +10074,7 @@ func (x *ProtoTimerSubscription) String() string {
 func (*ProtoTimerSubscription) ProtoMessage() {}
 
 func (x *ProtoTimerSubscription) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[154]
+	mi := &file_zen_cluster_proto_msgTypes[155]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10004,7 +10087,7 @@ func (x *ProtoTimerSubscription) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProtoTimerSubscription.ProtoReflect.Descriptor instead.
 func (*ProtoTimerSubscription) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{154}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{155}
 }
 
 func (x *ProtoTimerSubscription) GetKey() int64 {
@@ -10079,7 +10162,7 @@ type ProtoErrorSubscription struct {
 
 func (x *ProtoErrorSubscription) Reset() {
 	*x = ProtoErrorSubscription{}
-	mi := &file_zen_cluster_proto_msgTypes[155]
+	mi := &file_zen_cluster_proto_msgTypes[156]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10091,7 +10174,7 @@ func (x *ProtoErrorSubscription) String() string {
 func (*ProtoErrorSubscription) ProtoMessage() {}
 
 func (x *ProtoErrorSubscription) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[155]
+	mi := &file_zen_cluster_proto_msgTypes[156]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10104,7 +10187,7 @@ func (x *ProtoErrorSubscription) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProtoErrorSubscription.ProtoReflect.Descriptor instead.
 func (*ProtoErrorSubscription) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{155}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{156}
 }
 
 func (x *ProtoErrorSubscription) GetKey() int64 {
@@ -10176,7 +10259,7 @@ type GetProcessInstanceMessageSubscriptionsRequest struct {
 
 func (x *GetProcessInstanceMessageSubscriptionsRequest) Reset() {
 	*x = GetProcessInstanceMessageSubscriptionsRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[156]
+	mi := &file_zen_cluster_proto_msgTypes[157]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10188,7 +10271,7 @@ func (x *GetProcessInstanceMessageSubscriptionsRequest) String() string {
 func (*GetProcessInstanceMessageSubscriptionsRequest) ProtoMessage() {}
 
 func (x *GetProcessInstanceMessageSubscriptionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[156]
+	mi := &file_zen_cluster_proto_msgTypes[157]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10201,7 +10284,7 @@ func (x *GetProcessInstanceMessageSubscriptionsRequest) ProtoReflect() protorefl
 
 // Deprecated: Use GetProcessInstanceMessageSubscriptionsRequest.ProtoReflect.Descriptor instead.
 func (*GetProcessInstanceMessageSubscriptionsRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{156}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{157}
 }
 
 func (x *GetProcessInstanceMessageSubscriptionsRequest) GetPartitions() []uint32 {
@@ -10249,7 +10332,7 @@ type GetProcessInstanceMessageSubscriptionsResponse struct {
 
 func (x *GetProcessInstanceMessageSubscriptionsResponse) Reset() {
 	*x = GetProcessInstanceMessageSubscriptionsResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[157]
+	mi := &file_zen_cluster_proto_msgTypes[158]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10261,7 +10344,7 @@ func (x *GetProcessInstanceMessageSubscriptionsResponse) String() string {
 func (*GetProcessInstanceMessageSubscriptionsResponse) ProtoMessage() {}
 
 func (x *GetProcessInstanceMessageSubscriptionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[157]
+	mi := &file_zen_cluster_proto_msgTypes[158]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10274,7 +10357,7 @@ func (x *GetProcessInstanceMessageSubscriptionsResponse) ProtoReflect() protoref
 
 // Deprecated: Use GetProcessInstanceMessageSubscriptionsResponse.ProtoReflect.Descriptor instead.
 func (*GetProcessInstanceMessageSubscriptionsResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{157}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{158}
 }
 
 func (x *GetProcessInstanceMessageSubscriptionsResponse) GetError() *ErrorResult {
@@ -10303,7 +10386,7 @@ type GetProcessInstanceTimerSubscriptionsRequest struct {
 
 func (x *GetProcessInstanceTimerSubscriptionsRequest) Reset() {
 	*x = GetProcessInstanceTimerSubscriptionsRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[158]
+	mi := &file_zen_cluster_proto_msgTypes[159]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10315,7 +10398,7 @@ func (x *GetProcessInstanceTimerSubscriptionsRequest) String() string {
 func (*GetProcessInstanceTimerSubscriptionsRequest) ProtoMessage() {}
 
 func (x *GetProcessInstanceTimerSubscriptionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[158]
+	mi := &file_zen_cluster_proto_msgTypes[159]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10328,7 +10411,7 @@ func (x *GetProcessInstanceTimerSubscriptionsRequest) ProtoReflect() protoreflec
 
 // Deprecated: Use GetProcessInstanceTimerSubscriptionsRequest.ProtoReflect.Descriptor instead.
 func (*GetProcessInstanceTimerSubscriptionsRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{158}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{159}
 }
 
 func (x *GetProcessInstanceTimerSubscriptionsRequest) GetProcessInstanceKey() int64 {
@@ -10370,7 +10453,7 @@ type GetProcessInstanceTimerSubscriptionsResponse struct {
 
 func (x *GetProcessInstanceTimerSubscriptionsResponse) Reset() {
 	*x = GetProcessInstanceTimerSubscriptionsResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[159]
+	mi := &file_zen_cluster_proto_msgTypes[160]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10382,7 +10465,7 @@ func (x *GetProcessInstanceTimerSubscriptionsResponse) String() string {
 func (*GetProcessInstanceTimerSubscriptionsResponse) ProtoMessage() {}
 
 func (x *GetProcessInstanceTimerSubscriptionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[159]
+	mi := &file_zen_cluster_proto_msgTypes[160]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10395,7 +10478,7 @@ func (x *GetProcessInstanceTimerSubscriptionsResponse) ProtoReflect() protorefle
 
 // Deprecated: Use GetProcessInstanceTimerSubscriptionsResponse.ProtoReflect.Descriptor instead.
 func (*GetProcessInstanceTimerSubscriptionsResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{159}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{160}
 }
 
 func (x *GetProcessInstanceTimerSubscriptionsResponse) GetError() *ErrorResult {
@@ -10431,7 +10514,7 @@ type GetProcessInstanceErrorSubscriptionsRequest struct {
 
 func (x *GetProcessInstanceErrorSubscriptionsRequest) Reset() {
 	*x = GetProcessInstanceErrorSubscriptionsRequest{}
-	mi := &file_zen_cluster_proto_msgTypes[160]
+	mi := &file_zen_cluster_proto_msgTypes[161]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10443,7 +10526,7 @@ func (x *GetProcessInstanceErrorSubscriptionsRequest) String() string {
 func (*GetProcessInstanceErrorSubscriptionsRequest) ProtoMessage() {}
 
 func (x *GetProcessInstanceErrorSubscriptionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[160]
+	mi := &file_zen_cluster_proto_msgTypes[161]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10456,7 +10539,7 @@ func (x *GetProcessInstanceErrorSubscriptionsRequest) ProtoReflect() protoreflec
 
 // Deprecated: Use GetProcessInstanceErrorSubscriptionsRequest.ProtoReflect.Descriptor instead.
 func (*GetProcessInstanceErrorSubscriptionsRequest) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{160}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{161}
 }
 
 func (x *GetProcessInstanceErrorSubscriptionsRequest) GetProcessInstanceKey() int64 {
@@ -10498,7 +10581,7 @@ type GetProcessInstanceErrorSubscriptionsResponse struct {
 
 func (x *GetProcessInstanceErrorSubscriptionsResponse) Reset() {
 	*x = GetProcessInstanceErrorSubscriptionsResponse{}
-	mi := &file_zen_cluster_proto_msgTypes[161]
+	mi := &file_zen_cluster_proto_msgTypes[162]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10510,7 +10593,7 @@ func (x *GetProcessInstanceErrorSubscriptionsResponse) String() string {
 func (*GetProcessInstanceErrorSubscriptionsResponse) ProtoMessage() {}
 
 func (x *GetProcessInstanceErrorSubscriptionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zen_cluster_proto_msgTypes[161]
+	mi := &file_zen_cluster_proto_msgTypes[162]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10523,7 +10606,7 @@ func (x *GetProcessInstanceErrorSubscriptionsResponse) ProtoReflect() protorefle
 
 // Deprecated: Use GetProcessInstanceErrorSubscriptionsResponse.ProtoReflect.Descriptor instead.
 func (*GetProcessInstanceErrorSubscriptionsResponse) Descriptor() ([]byte, []int) {
-	return file_zen_cluster_proto_rawDescGZIP(), []int{161}
+	return file_zen_cluster_proto_rawDescGZIP(), []int{162}
 }
 
 func (x *GetProcessInstanceErrorSubscriptionsResponse) GetError() *ErrorResult {
@@ -10929,7 +11012,7 @@ var file_zen_cluster_proto_rawDesc = string([]byte{
 	0x69, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x2a, 0x0a,
 	0x05, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x14, 0x2e, 0x63,
 	0x6c, 0x75, 0x73, 0x74, 0x65, 0x72, 0x2e, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x52, 0x65, 0x73, 0x75,
-	0x6c, 0x74, 0x52, 0x05, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x22, 0xd7, 0x02, 0x0a, 0x1e, 0x44, 0x65,
+	0x6c, 0x74, 0x52, 0x05, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x22, 0xa8, 0x03, 0x0a, 0x1e, 0x44, 0x65,
 	0x70, 0x6c, 0x6f, 0x79, 0x50, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x44, 0x65, 0x66, 0x69, 0x6e,
 	0x69, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x10, 0x0a, 0x03,
 	0x6b, 0x65, 0x79, 0x18, 0x01, 0x20, 0x01, 0x28, 0x03, 0x52, 0x03, 0x6b, 0x65, 0x79, 0x12, 0x12,
@@ -10951,7 +11034,19 @@ var file_zen_cluster_proto_rawDesc = string([]byte{
 	0x28, 0x04, 0x52, 0x0c, 0x72, 0x65, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x45, 0x70, 0x6f, 0x63, 0x68,
 	0x12, 0x21, 0x0a, 0x0c, 0x70, 0x61, 0x72, 0x74, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x5f, 0x69, 0x64,
 	0x18, 0x08, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x0b, 0x70, 0x61, 0x72, 0x74, 0x69, 0x74, 0x69, 0x6f,
-	0x6e, 0x49, 0x64, 0x22, 0x4d, 0x0a, 0x1f, 0x44, 0x65, 0x70, 0x6c, 0x6f, 0x79, 0x50, 0x72, 0x6f,
+	0x6e, 0x49, 0x64, 0x12, 0x4f, 0x0a, 0x15, 0x72, 0x65, 0x73, 0x6f, 0x6c, 0x76, 0x65, 0x64, 0x5f,
+	0x73, 0x74, 0x61, 0x72, 0x74, 0x5f, 0x74, 0x69, 0x6d, 0x65, 0x72, 0x73, 0x18, 0x09, 0x20, 0x03,
+	0x28, 0x0b, 0x32, 0x1b, 0x2e, 0x63, 0x6c, 0x75, 0x73, 0x74, 0x65, 0x72, 0x2e, 0x52, 0x65, 0x73,
+	0x6f, 0x6c, 0x76, 0x65, 0x64, 0x53, 0x74, 0x61, 0x72, 0x74, 0x54, 0x69, 0x6d, 0x65, 0x72, 0x52,
+	0x13, 0x72, 0x65, 0x73, 0x6f, 0x6c, 0x76, 0x65, 0x64, 0x53, 0x74, 0x61, 0x72, 0x74, 0x54, 0x69,
+	0x6d, 0x65, 0x72, 0x73, 0x22, 0x6d, 0x0a, 0x12, 0x52, 0x65, 0x73, 0x6f, 0x6c, 0x76, 0x65, 0x64,
+	0x53, 0x74, 0x61, 0x72, 0x74, 0x54, 0x69, 0x6d, 0x65, 0x72, 0x12, 0x1d, 0x0a, 0x0a, 0x65, 0x6c,
+	0x65, 0x6d, 0x65, 0x6e, 0x74, 0x5f, 0x69, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x09,
+	0x65, 0x6c, 0x65, 0x6d, 0x65, 0x6e, 0x74, 0x49, 0x64, 0x12, 0x22, 0x0a, 0x0d, 0x64, 0x75, 0x65,
+	0x5f, 0x61, 0x74, 0x5f, 0x6d, 0x69, 0x6c, 0x6c, 0x69, 0x73, 0x18, 0x02, 0x20, 0x01, 0x28, 0x03,
+	0x52, 0x0b, 0x64, 0x75, 0x65, 0x41, 0x74, 0x4d, 0x69, 0x6c, 0x6c, 0x69, 0x73, 0x12, 0x14, 0x0a,
+	0x05, 0x63, 0x79, 0x63, 0x6c, 0x65, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x63, 0x79,
+	0x63, 0x6c, 0x65, 0x22, 0x4d, 0x0a, 0x1f, 0x44, 0x65, 0x70, 0x6c, 0x6f, 0x79, 0x50, 0x72, 0x6f,
 	0x63, 0x65, 0x73, 0x73, 0x44, 0x65, 0x66, 0x69, 0x6e, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x65,
 	0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x2a, 0x0a, 0x05, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x18,
 	0x01, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x14, 0x2e, 0x63, 0x6c, 0x75, 0x73, 0x74, 0x65, 0x72, 0x2e,
@@ -12563,7 +12658,7 @@ func file_zen_cluster_proto_rawDescGZIP() []byte {
 }
 
 var file_zen_cluster_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_zen_cluster_proto_msgTypes = make([]protoimpl.MessageInfo, 164)
+var file_zen_cluster_proto_msgTypes = make([]protoimpl.MessageInfo, 165)
 var file_zen_cluster_proto_goTypes = []any{
 	(LockRefusal)(0),                                       // 0: cluster.LockRefusal
 	(DefinitionType)(0),                                    // 1: cluster.DefinitionType
@@ -12603,138 +12698,139 @@ var file_zen_cluster_proto_goTypes = []any{
 	(*DeployDmnResourceDefinitionRequest)(nil),             // 35: cluster.DeployDmnResourceDefinitionRequest
 	(*DeployDmnResourceDefinitionResponse)(nil),            // 36: cluster.DeployDmnResourceDefinitionResponse
 	(*DeployProcessDefinitionRequest)(nil),                 // 37: cluster.DeployProcessDefinitionRequest
-	(*DeployProcessDefinitionResponse)(nil),                // 38: cluster.DeployProcessDefinitionResponse
-	(*AllocateProcessDefinitionRequest)(nil),               // 39: cluster.AllocateProcessDefinitionRequest
-	(*AllocateProcessDefinitionResponse)(nil),              // 40: cluster.AllocateProcessDefinitionResponse
-	(*GetProcessDefinitionVersionsRequest)(nil),            // 41: cluster.GetProcessDefinitionVersionsRequest
-	(*ProcessDefinitionVersion)(nil),                       // 42: cluster.ProcessDefinitionVersion
-	(*GetProcessDefinitionVersionsResponse)(nil),           // 43: cluster.GetProcessDefinitionVersionsResponse
-	(*CompleteJobRequest)(nil),                             // 44: cluster.CompleteJobRequest
-	(*CompleteJobResponse)(nil),                            // 45: cluster.CompleteJobResponse
-	(*FailJobRequest)(nil),                                 // 46: cluster.FailJobRequest
-	(*FailJobResponse)(nil),                                // 47: cluster.FailJobResponse
-	(*ExtendJobLockRequest)(nil),                           // 48: cluster.ExtendJobLockRequest
-	(*ExtendJobLockResponse)(nil),                          // 49: cluster.ExtendJobLockResponse
-	(*ActivateJobRequest)(nil),                             // 50: cluster.ActivateJobRequest
-	(*ActivateJobResponse)(nil),                            // 51: cluster.ActivateJobResponse
-	(*InternalJob)(nil),                                    // 52: cluster.InternalJob
-	(*SetMessageSubscriptionPointerRequest)(nil),           // 53: cluster.SetMessageSubscriptionPointerRequest
-	(*SetMessageSubscriptionPointerResponse)(nil),          // 54: cluster.SetMessageSubscriptionPointerResponse
-	(*FindActiveMessageRequest)(nil),                       // 55: cluster.FindActiveMessageRequest
-	(*FindActiveMessageResponse)(nil),                      // 56: cluster.FindActiveMessageResponse
-	(*PublishMessageStartProcessInstanceResponse)(nil),     // 57: cluster.PublishMessageStartProcessInstanceResponse
-	(*PublishMessageStartProcessInstanceRequest)(nil),      // 58: cluster.PublishMessageStartProcessInstanceRequest
-	(*PublishMessageRequest)(nil),                          // 59: cluster.PublishMessageRequest
-	(*PublishMessageResponse)(nil),                         // 60: cluster.PublishMessageResponse
-	(*CreateInstanceRequest)(nil),                          // 61: cluster.CreateInstanceRequest
-	(*CreateInstanceResponse)(nil),                         // 62: cluster.CreateInstanceResponse
-	(*StartInstanceOnElementIdsRequest)(nil),               // 63: cluster.StartInstanceOnElementIdsRequest
-	(*StartInstanceOnElementIdsResponse)(nil),              // 64: cluster.StartInstanceOnElementIdsResponse
-	(*ModifyProcessInstanceRequest)(nil),                   // 65: cluster.ModifyProcessInstanceRequest
-	(*DeleteProcessInstanceVariableRequest)(nil),           // 66: cluster.DeleteProcessInstanceVariableRequest
-	(*CancelProcessInstanceRequest)(nil),                   // 67: cluster.CancelProcessInstanceRequest
-	(*ModifyProcessInstanceResponse)(nil),                  // 68: cluster.ModifyProcessInstanceResponse
-	(*DeleteProcessInstanceVariableResponse)(nil),          // 69: cluster.DeleteProcessInstanceVariableResponse
-	(*CancelProcessInstanceResponse)(nil),                  // 70: cluster.CancelProcessInstanceResponse
-	(*GetChildProcessInstancesRequest)(nil),                // 71: cluster.GetChildProcessInstancesRequest
-	(*GetProcessInstancesRequest)(nil),                     // 72: cluster.GetProcessInstancesRequest
-	(*GetDecisionInstanceRequest)(nil),                     // 73: cluster.GetDecisionInstanceRequest
-	(*GetDecisionInstancesRequest)(nil),                    // 74: cluster.GetDecisionInstancesRequest
-	(*GetDmnResourceDefinitionsRequest)(nil),               // 75: cluster.GetDmnResourceDefinitionsRequest
-	(*DmnResourceDefinitionsPage)(nil),                     // 76: cluster.DmnResourceDefinitionsPage
-	(*PartitionedProcessInstances)(nil),                    // 77: cluster.PartitionedProcessInstances
-	(*PartitionedDecisionInstances)(nil),                   // 78: cluster.PartitionedDecisionInstances
-	(*GetProcessInstancesResponse)(nil),                    // 79: cluster.GetProcessInstancesResponse
-	(*GetChildProcessInstancesResponse)(nil),               // 80: cluster.GetChildProcessInstancesResponse
-	(*GetDecisionInstancesResponse)(nil),                   // 81: cluster.GetDecisionInstancesResponse
-	(*GetProcessInstanceRequest)(nil),                      // 82: cluster.GetProcessInstanceRequest
-	(*GetProcessInstanceResponse)(nil),                     // 83: cluster.GetProcessInstanceResponse
-	(*GetDecisionInstanceResponse)(nil),                    // 84: cluster.GetDecisionInstanceResponse
-	(*GetProcessInstanceJobsRequest)(nil),                  // 85: cluster.GetProcessInstanceJobsRequest
-	(*GetProcessInstanceJobsResponse)(nil),                 // 86: cluster.GetProcessInstanceJobsResponse
-	(*GetFlowElementHistoryRequest)(nil),                   // 87: cluster.GetFlowElementHistoryRequest
-	(*GetFlowElementHistoryResponse)(nil),                  // 88: cluster.GetFlowElementHistoryResponse
-	(*GetIncidentsRequest)(nil),                            // 89: cluster.GetIncidentsRequest
-	(*GetIncidentsResponse)(nil),                           // 90: cluster.GetIncidentsResponse
-	(*GetJobsRequest)(nil),                                 // 91: cluster.GetJobsRequest
-	(*GetJobRequest)(nil),                                  // 92: cluster.GetJobRequest
-	(*GetJobResponse)(nil),                                 // 93: cluster.GetJobResponse
-	(*PartitionedJobs)(nil),                                // 94: cluster.PartitionedJobs
-	(*GetJobsResponse)(nil),                                // 95: cluster.GetJobsResponse
-	(*ResolveIncidentRequest)(nil),                         // 96: cluster.ResolveIncidentRequest
-	(*ResolveIncidentResponse)(nil),                        // 97: cluster.ResolveIncidentResponse
-	(*SubscribeJobRequest)(nil),                            // 98: cluster.SubscribeJobRequest
-	(*SubscribeJobResponse)(nil),                           // 99: cluster.SubscribeJobResponse
-	(*ReassignJobRequest)(nil),                             // 100: cluster.ReassignJobRequest
-	(*ReassignJobResponse)(nil),                            // 101: cluster.ReassignJobResponse
-	(*AssignJobToAssigneeRequest)(nil),                     // 102: cluster.AssignJobToAssigneeRequest
-	(*AssignJobToAssigneeResponse)(nil),                    // 103: cluster.AssignJobToAssigneeResponse
-	(*UpdateJobRetriesRequest)(nil),                        // 104: cluster.UpdateJobRetriesRequest
-	(*UpdateJobRetriesResponse)(nil),                       // 105: cluster.UpdateJobRetriesResponse
-	(*GetJobFailuresRequest)(nil),                          // 106: cluster.GetJobFailuresRequest
-	(*GetJobFailuresResponse)(nil),                         // 107: cluster.GetJobFailuresResponse
-	(*GetProcessDefinitionElementStatisticsRequest)(nil),   // 108: cluster.GetProcessDefinitionElementStatisticsRequest
-	(*PprofServerRequest)(nil),                             // 109: cluster.PprofServerRequest
-	(*ElementStatisticEntry)(nil),                          // 110: cluster.ElementStatisticEntry
-	(*PartitionedElementStatistics)(nil),                   // 111: cluster.PartitionedElementStatistics
-	(*GetProcessDefinitionElementStatisticsResponse)(nil),  // 112: cluster.GetProcessDefinitionElementStatisticsResponse
-	(*GetProcessInstanceElementStatisticsRequest)(nil),     // 113: cluster.GetProcessInstanceElementStatisticsRequest
-	(*GetProcessInstanceElementStatisticsResponse)(nil),    // 114: cluster.GetProcessInstanceElementStatisticsResponse
-	(*GetProcessDefinitionStatisticsRequest)(nil),          // 115: cluster.GetProcessDefinitionStatisticsRequest
-	(*ProcessDefinitionStatistics)(nil),                    // 116: cluster.ProcessDefinitionStatistics
-	(*InstanceCounts)(nil),                                 // 117: cluster.InstanceCounts
-	(*PartitionedProcessDefinitionStatistics)(nil),         // 118: cluster.PartitionedProcessDefinitionStatistics
-	(*GetProcessDefinitionStatisticsResponse)(nil),         // 119: cluster.GetProcessDefinitionStatisticsResponse
-	(*PprofServerStartResult)(nil),                         // 120: cluster.PprofServerStartResult
-	(*PprofServerStopResult)(nil),                          // 121: cluster.PprofServerStopResult
-	(*PartitionBackupRequest)(nil),                         // 122: cluster.PartitionBackupRequest
-	(*BackupChunk)(nil),                                    // 123: cluster.BackupChunk
-	(*RestoreMeta)(nil),                                    // 124: cluster.RestoreMeta
-	(*RestoreChunk)(nil),                                   // 125: cluster.RestoreChunk
-	(*PartitionRestoreResponse)(nil),                       // 126: cluster.PartitionRestoreResponse
-	(*ClusterBackupRequest)(nil),                           // 127: cluster.ClusterBackupRequest
-	(*ClusterRestoreResponse)(nil),                         // 128: cluster.ClusterRestoreResponse
-	(*PartitionDataStatsRequest)(nil),                      // 129: cluster.PartitionDataStatsRequest
-	(*PartitionDataStatsResponse)(nil),                     // 130: cluster.PartitionDataStatsResponse
-	(*MessageSubscriptionRow)(nil),                         // 131: cluster.MessageSubscriptionRow
-	(*ListActiveMessageSubscriptionsRequest)(nil),          // 132: cluster.ListActiveMessageSubscriptionsRequest
-	(*ListActiveMessageSubscriptionsResponse)(nil),         // 133: cluster.ListActiveMessageSubscriptionsResponse
-	(*RebuildMessageSubscriptionPointersRequest)(nil),      // 134: cluster.RebuildMessageSubscriptionPointersRequest
-	(*RebuildMessageSubscriptionPointersResponse)(nil),     // 135: cluster.RebuildMessageSubscriptionPointersResponse
-	(*DefinitionRef)(nil),                                  // 136: cluster.DefinitionRef
-	(*ListDefinitionsRequest)(nil),                         // 137: cluster.ListDefinitionsRequest
-	(*ListDefinitionsResponse)(nil),                        // 138: cluster.ListDefinitionsResponse
-	(*GetDefinitionResourceRequest)(nil),                   // 139: cluster.GetDefinitionResourceRequest
-	(*GetDefinitionResourceResponse)(nil),                  // 140: cluster.GetDefinitionResourceResponse
-	(*DecisionDefinitionRef)(nil),                          // 141: cluster.DecisionDefinitionRef
-	(*PartitionRestoreStatusRequest)(nil),                  // 142: cluster.PartitionRestoreStatusRequest
-	(*PartitionRestoreStatusResponse)(nil),                 // 143: cluster.PartitionRestoreStatusResponse
-	(*ImportDefinitionRequest)(nil),                        // 144: cluster.ImportDefinitionRequest
-	(*ImportDefinitionResponse)(nil),                       // 145: cluster.ImportDefinitionResponse
-	(*UnassignPartitionRequest)(nil),                       // 146: cluster.UnassignPartitionRequest
-	(*UnassignPartitionResponse)(nil),                      // 147: cluster.UnassignPartitionResponse
-	(*AssignPartitionRequest)(nil),                         // 148: cluster.AssignPartitionRequest
-	(*AssignPartitionResponse)(nil),                        // 149: cluster.AssignPartitionResponse
-	(*ConfigurationUpdateRequest)(nil),                     // 150: cluster.ConfigurationUpdateRequest
-	(*ConfigurationUpdateResponse)(nil),                    // 151: cluster.ConfigurationUpdateResponse
-	(*NodeCommandResponse)(nil),                            // 152: cluster.NodeCommandResponse
-	(*ClusterNodeChangeResponse)(nil),                      // 153: cluster.ClusterNodeChangeResponse
-	(*ClusterNodePartitionChangeResponse)(nil),             // 154: cluster.ClusterNodePartitionChangeResponse
-	(*ProtoMessageSubscription)(nil),                       // 155: cluster.ProtoMessageSubscription
-	(*PartitionedMessageSubscriptions)(nil),                // 156: cluster.PartitionedMessageSubscriptions
-	(*ProtoTimerSubscription)(nil),                         // 157: cluster.ProtoTimerSubscription
-	(*ProtoErrorSubscription)(nil),                         // 158: cluster.ProtoErrorSubscription
-	(*GetProcessInstanceMessageSubscriptionsRequest)(nil),  // 159: cluster.GetProcessInstanceMessageSubscriptionsRequest
-	(*GetProcessInstanceMessageSubscriptionsResponse)(nil), // 160: cluster.GetProcessInstanceMessageSubscriptionsResponse
-	(*GetProcessInstanceTimerSubscriptionsRequest)(nil),    // 161: cluster.GetProcessInstanceTimerSubscriptionsRequest
-	(*GetProcessInstanceTimerSubscriptionsResponse)(nil),   // 162: cluster.GetProcessInstanceTimerSubscriptionsResponse
-	(*GetProcessInstanceErrorSubscriptionsRequest)(nil),    // 163: cluster.GetProcessInstanceErrorSubscriptionsRequest
-	(*GetProcessInstanceErrorSubscriptionsResponse)(nil),   // 164: cluster.GetProcessInstanceErrorSubscriptionsResponse
-	nil, // 165: cluster.Job.HeadersEntry
-	nil, // 166: cluster.InternalJob.HeadersEntry
-	(*proto.ProcessDefinitionAllocation)(nil), // 167: zencommand.ProcessDefinitionAllocation
-	(proto.Command_Type)(0),                   // 168: zencommand.Command.Type
-	(*proto.Command)(nil),                     // 169: zencommand.Command
+	(*ResolvedStartTimer)(nil),                             // 38: cluster.ResolvedStartTimer
+	(*DeployProcessDefinitionResponse)(nil),                // 39: cluster.DeployProcessDefinitionResponse
+	(*AllocateProcessDefinitionRequest)(nil),               // 40: cluster.AllocateProcessDefinitionRequest
+	(*AllocateProcessDefinitionResponse)(nil),              // 41: cluster.AllocateProcessDefinitionResponse
+	(*GetProcessDefinitionVersionsRequest)(nil),            // 42: cluster.GetProcessDefinitionVersionsRequest
+	(*ProcessDefinitionVersion)(nil),                       // 43: cluster.ProcessDefinitionVersion
+	(*GetProcessDefinitionVersionsResponse)(nil),           // 44: cluster.GetProcessDefinitionVersionsResponse
+	(*CompleteJobRequest)(nil),                             // 45: cluster.CompleteJobRequest
+	(*CompleteJobResponse)(nil),                            // 46: cluster.CompleteJobResponse
+	(*FailJobRequest)(nil),                                 // 47: cluster.FailJobRequest
+	(*FailJobResponse)(nil),                                // 48: cluster.FailJobResponse
+	(*ExtendJobLockRequest)(nil),                           // 49: cluster.ExtendJobLockRequest
+	(*ExtendJobLockResponse)(nil),                          // 50: cluster.ExtendJobLockResponse
+	(*ActivateJobRequest)(nil),                             // 51: cluster.ActivateJobRequest
+	(*ActivateJobResponse)(nil),                            // 52: cluster.ActivateJobResponse
+	(*InternalJob)(nil),                                    // 53: cluster.InternalJob
+	(*SetMessageSubscriptionPointerRequest)(nil),           // 54: cluster.SetMessageSubscriptionPointerRequest
+	(*SetMessageSubscriptionPointerResponse)(nil),          // 55: cluster.SetMessageSubscriptionPointerResponse
+	(*FindActiveMessageRequest)(nil),                       // 56: cluster.FindActiveMessageRequest
+	(*FindActiveMessageResponse)(nil),                      // 57: cluster.FindActiveMessageResponse
+	(*PublishMessageStartProcessInstanceResponse)(nil),     // 58: cluster.PublishMessageStartProcessInstanceResponse
+	(*PublishMessageStartProcessInstanceRequest)(nil),      // 59: cluster.PublishMessageStartProcessInstanceRequest
+	(*PublishMessageRequest)(nil),                          // 60: cluster.PublishMessageRequest
+	(*PublishMessageResponse)(nil),                         // 61: cluster.PublishMessageResponse
+	(*CreateInstanceRequest)(nil),                          // 62: cluster.CreateInstanceRequest
+	(*CreateInstanceResponse)(nil),                         // 63: cluster.CreateInstanceResponse
+	(*StartInstanceOnElementIdsRequest)(nil),               // 64: cluster.StartInstanceOnElementIdsRequest
+	(*StartInstanceOnElementIdsResponse)(nil),              // 65: cluster.StartInstanceOnElementIdsResponse
+	(*ModifyProcessInstanceRequest)(nil),                   // 66: cluster.ModifyProcessInstanceRequest
+	(*DeleteProcessInstanceVariableRequest)(nil),           // 67: cluster.DeleteProcessInstanceVariableRequest
+	(*CancelProcessInstanceRequest)(nil),                   // 68: cluster.CancelProcessInstanceRequest
+	(*ModifyProcessInstanceResponse)(nil),                  // 69: cluster.ModifyProcessInstanceResponse
+	(*DeleteProcessInstanceVariableResponse)(nil),          // 70: cluster.DeleteProcessInstanceVariableResponse
+	(*CancelProcessInstanceResponse)(nil),                  // 71: cluster.CancelProcessInstanceResponse
+	(*GetChildProcessInstancesRequest)(nil),                // 72: cluster.GetChildProcessInstancesRequest
+	(*GetProcessInstancesRequest)(nil),                     // 73: cluster.GetProcessInstancesRequest
+	(*GetDecisionInstanceRequest)(nil),                     // 74: cluster.GetDecisionInstanceRequest
+	(*GetDecisionInstancesRequest)(nil),                    // 75: cluster.GetDecisionInstancesRequest
+	(*GetDmnResourceDefinitionsRequest)(nil),               // 76: cluster.GetDmnResourceDefinitionsRequest
+	(*DmnResourceDefinitionsPage)(nil),                     // 77: cluster.DmnResourceDefinitionsPage
+	(*PartitionedProcessInstances)(nil),                    // 78: cluster.PartitionedProcessInstances
+	(*PartitionedDecisionInstances)(nil),                   // 79: cluster.PartitionedDecisionInstances
+	(*GetProcessInstancesResponse)(nil),                    // 80: cluster.GetProcessInstancesResponse
+	(*GetChildProcessInstancesResponse)(nil),               // 81: cluster.GetChildProcessInstancesResponse
+	(*GetDecisionInstancesResponse)(nil),                   // 82: cluster.GetDecisionInstancesResponse
+	(*GetProcessInstanceRequest)(nil),                      // 83: cluster.GetProcessInstanceRequest
+	(*GetProcessInstanceResponse)(nil),                     // 84: cluster.GetProcessInstanceResponse
+	(*GetDecisionInstanceResponse)(nil),                    // 85: cluster.GetDecisionInstanceResponse
+	(*GetProcessInstanceJobsRequest)(nil),                  // 86: cluster.GetProcessInstanceJobsRequest
+	(*GetProcessInstanceJobsResponse)(nil),                 // 87: cluster.GetProcessInstanceJobsResponse
+	(*GetFlowElementHistoryRequest)(nil),                   // 88: cluster.GetFlowElementHistoryRequest
+	(*GetFlowElementHistoryResponse)(nil),                  // 89: cluster.GetFlowElementHistoryResponse
+	(*GetIncidentsRequest)(nil),                            // 90: cluster.GetIncidentsRequest
+	(*GetIncidentsResponse)(nil),                           // 91: cluster.GetIncidentsResponse
+	(*GetJobsRequest)(nil),                                 // 92: cluster.GetJobsRequest
+	(*GetJobRequest)(nil),                                  // 93: cluster.GetJobRequest
+	(*GetJobResponse)(nil),                                 // 94: cluster.GetJobResponse
+	(*PartitionedJobs)(nil),                                // 95: cluster.PartitionedJobs
+	(*GetJobsResponse)(nil),                                // 96: cluster.GetJobsResponse
+	(*ResolveIncidentRequest)(nil),                         // 97: cluster.ResolveIncidentRequest
+	(*ResolveIncidentResponse)(nil),                        // 98: cluster.ResolveIncidentResponse
+	(*SubscribeJobRequest)(nil),                            // 99: cluster.SubscribeJobRequest
+	(*SubscribeJobResponse)(nil),                           // 100: cluster.SubscribeJobResponse
+	(*ReassignJobRequest)(nil),                             // 101: cluster.ReassignJobRequest
+	(*ReassignJobResponse)(nil),                            // 102: cluster.ReassignJobResponse
+	(*AssignJobToAssigneeRequest)(nil),                     // 103: cluster.AssignJobToAssigneeRequest
+	(*AssignJobToAssigneeResponse)(nil),                    // 104: cluster.AssignJobToAssigneeResponse
+	(*UpdateJobRetriesRequest)(nil),                        // 105: cluster.UpdateJobRetriesRequest
+	(*UpdateJobRetriesResponse)(nil),                       // 106: cluster.UpdateJobRetriesResponse
+	(*GetJobFailuresRequest)(nil),                          // 107: cluster.GetJobFailuresRequest
+	(*GetJobFailuresResponse)(nil),                         // 108: cluster.GetJobFailuresResponse
+	(*GetProcessDefinitionElementStatisticsRequest)(nil),   // 109: cluster.GetProcessDefinitionElementStatisticsRequest
+	(*PprofServerRequest)(nil),                             // 110: cluster.PprofServerRequest
+	(*ElementStatisticEntry)(nil),                          // 111: cluster.ElementStatisticEntry
+	(*PartitionedElementStatistics)(nil),                   // 112: cluster.PartitionedElementStatistics
+	(*GetProcessDefinitionElementStatisticsResponse)(nil),  // 113: cluster.GetProcessDefinitionElementStatisticsResponse
+	(*GetProcessInstanceElementStatisticsRequest)(nil),     // 114: cluster.GetProcessInstanceElementStatisticsRequest
+	(*GetProcessInstanceElementStatisticsResponse)(nil),    // 115: cluster.GetProcessInstanceElementStatisticsResponse
+	(*GetProcessDefinitionStatisticsRequest)(nil),          // 116: cluster.GetProcessDefinitionStatisticsRequest
+	(*ProcessDefinitionStatistics)(nil),                    // 117: cluster.ProcessDefinitionStatistics
+	(*InstanceCounts)(nil),                                 // 118: cluster.InstanceCounts
+	(*PartitionedProcessDefinitionStatistics)(nil),         // 119: cluster.PartitionedProcessDefinitionStatistics
+	(*GetProcessDefinitionStatisticsResponse)(nil),         // 120: cluster.GetProcessDefinitionStatisticsResponse
+	(*PprofServerStartResult)(nil),                         // 121: cluster.PprofServerStartResult
+	(*PprofServerStopResult)(nil),                          // 122: cluster.PprofServerStopResult
+	(*PartitionBackupRequest)(nil),                         // 123: cluster.PartitionBackupRequest
+	(*BackupChunk)(nil),                                    // 124: cluster.BackupChunk
+	(*RestoreMeta)(nil),                                    // 125: cluster.RestoreMeta
+	(*RestoreChunk)(nil),                                   // 126: cluster.RestoreChunk
+	(*PartitionRestoreResponse)(nil),                       // 127: cluster.PartitionRestoreResponse
+	(*ClusterBackupRequest)(nil),                           // 128: cluster.ClusterBackupRequest
+	(*ClusterRestoreResponse)(nil),                         // 129: cluster.ClusterRestoreResponse
+	(*PartitionDataStatsRequest)(nil),                      // 130: cluster.PartitionDataStatsRequest
+	(*PartitionDataStatsResponse)(nil),                     // 131: cluster.PartitionDataStatsResponse
+	(*MessageSubscriptionRow)(nil),                         // 132: cluster.MessageSubscriptionRow
+	(*ListActiveMessageSubscriptionsRequest)(nil),          // 133: cluster.ListActiveMessageSubscriptionsRequest
+	(*ListActiveMessageSubscriptionsResponse)(nil),         // 134: cluster.ListActiveMessageSubscriptionsResponse
+	(*RebuildMessageSubscriptionPointersRequest)(nil),      // 135: cluster.RebuildMessageSubscriptionPointersRequest
+	(*RebuildMessageSubscriptionPointersResponse)(nil),     // 136: cluster.RebuildMessageSubscriptionPointersResponse
+	(*DefinitionRef)(nil),                                  // 137: cluster.DefinitionRef
+	(*ListDefinitionsRequest)(nil),                         // 138: cluster.ListDefinitionsRequest
+	(*ListDefinitionsResponse)(nil),                        // 139: cluster.ListDefinitionsResponse
+	(*GetDefinitionResourceRequest)(nil),                   // 140: cluster.GetDefinitionResourceRequest
+	(*GetDefinitionResourceResponse)(nil),                  // 141: cluster.GetDefinitionResourceResponse
+	(*DecisionDefinitionRef)(nil),                          // 142: cluster.DecisionDefinitionRef
+	(*PartitionRestoreStatusRequest)(nil),                  // 143: cluster.PartitionRestoreStatusRequest
+	(*PartitionRestoreStatusResponse)(nil),                 // 144: cluster.PartitionRestoreStatusResponse
+	(*ImportDefinitionRequest)(nil),                        // 145: cluster.ImportDefinitionRequest
+	(*ImportDefinitionResponse)(nil),                       // 146: cluster.ImportDefinitionResponse
+	(*UnassignPartitionRequest)(nil),                       // 147: cluster.UnassignPartitionRequest
+	(*UnassignPartitionResponse)(nil),                      // 148: cluster.UnassignPartitionResponse
+	(*AssignPartitionRequest)(nil),                         // 149: cluster.AssignPartitionRequest
+	(*AssignPartitionResponse)(nil),                        // 150: cluster.AssignPartitionResponse
+	(*ConfigurationUpdateRequest)(nil),                     // 151: cluster.ConfigurationUpdateRequest
+	(*ConfigurationUpdateResponse)(nil),                    // 152: cluster.ConfigurationUpdateResponse
+	(*NodeCommandResponse)(nil),                            // 153: cluster.NodeCommandResponse
+	(*ClusterNodeChangeResponse)(nil),                      // 154: cluster.ClusterNodeChangeResponse
+	(*ClusterNodePartitionChangeResponse)(nil),             // 155: cluster.ClusterNodePartitionChangeResponse
+	(*ProtoMessageSubscription)(nil),                       // 156: cluster.ProtoMessageSubscription
+	(*PartitionedMessageSubscriptions)(nil),                // 157: cluster.PartitionedMessageSubscriptions
+	(*ProtoTimerSubscription)(nil),                         // 158: cluster.ProtoTimerSubscription
+	(*ProtoErrorSubscription)(nil),                         // 159: cluster.ProtoErrorSubscription
+	(*GetProcessInstanceMessageSubscriptionsRequest)(nil),  // 160: cluster.GetProcessInstanceMessageSubscriptionsRequest
+	(*GetProcessInstanceMessageSubscriptionsResponse)(nil), // 161: cluster.GetProcessInstanceMessageSubscriptionsResponse
+	(*GetProcessInstanceTimerSubscriptionsRequest)(nil),    // 162: cluster.GetProcessInstanceTimerSubscriptionsRequest
+	(*GetProcessInstanceTimerSubscriptionsResponse)(nil),   // 163: cluster.GetProcessInstanceTimerSubscriptionsResponse
+	(*GetProcessInstanceErrorSubscriptionsRequest)(nil),    // 164: cluster.GetProcessInstanceErrorSubscriptionsRequest
+	(*GetProcessInstanceErrorSubscriptionsResponse)(nil),   // 165: cluster.GetProcessInstanceErrorSubscriptionsResponse
+	nil, // 166: cluster.Job.HeadersEntry
+	nil, // 167: cluster.InternalJob.HeadersEntry
+	(*proto.ProcessDefinitionAllocation)(nil), // 168: zencommand.ProcessDefinitionAllocation
+	(proto.Command_Type)(0),                   // 169: zencommand.Command.Type
+	(*proto.Command)(nil),                     // 170: zencommand.Command
 }
 var file_zen_cluster_proto_depIdxs = []int32{
 	3,   // 0: cluster.NotifyResponse.error:type_name -> cluster.ErrorResult
@@ -12750,241 +12846,242 @@ var file_zen_cluster_proto_depIdxs = []int32{
 	23,  // 10: cluster.EvaluatedDecisionResult.evaluatedInputs:type_name -> cluster.EvaluatedInput
 	22,  // 11: cluster.EvaluatedRule.evaluatedOutputs:type_name -> cluster.EvaluatedOutput
 	26,  // 12: cluster.ProcessDefinitionsPage.items:type_name -> cluster.ProcessDefinition
-	165, // 13: cluster.Job.headers:type_name -> cluster.Job.HeadersEntry
+	166, // 13: cluster.Job.headers:type_name -> cluster.Job.HeadersEntry
 	3,   // 14: cluster.DeployDmnResourceDefinitionResponse.error:type_name -> cluster.ErrorResult
-	3,   // 15: cluster.DeployProcessDefinitionResponse.error:type_name -> cluster.ErrorResult
-	167, // 16: cluster.AllocateProcessDefinitionRequest.allocation:type_name -> zencommand.ProcessDefinitionAllocation
-	3,   // 17: cluster.AllocateProcessDefinitionResponse.error:type_name -> cluster.ErrorResult
-	3,   // 18: cluster.GetProcessDefinitionVersionsResponse.error:type_name -> cluster.ErrorResult
-	42,  // 19: cluster.GetProcessDefinitionVersionsResponse.versions:type_name -> cluster.ProcessDefinitionVersion
-	3,   // 20: cluster.CompleteJobResponse.error:type_name -> cluster.ErrorResult
-	3,   // 21: cluster.FailJobResponse.error:type_name -> cluster.ErrorResult
-	3,   // 22: cluster.ExtendJobLockResponse.error:type_name -> cluster.ErrorResult
-	0,   // 23: cluster.ExtendJobLockResponse.refusal:type_name -> cluster.LockRefusal
-	3,   // 24: cluster.ActivateJobResponse.error:type_name -> cluster.ErrorResult
-	52,  // 25: cluster.ActivateJobResponse.job:type_name -> cluster.InternalJob
-	166, // 26: cluster.InternalJob.headers:type_name -> cluster.InternalJob.HeadersEntry
-	3,   // 27: cluster.SetMessageSubscriptionPointerResponse.error:type_name -> cluster.ErrorResult
-	3,   // 28: cluster.FindActiveMessageResponse.error:type_name -> cluster.ErrorResult
-	3,   // 29: cluster.PublishMessageStartProcessInstanceResponse.error:type_name -> cluster.ErrorResult
-	3,   // 30: cluster.PublishMessageResponse.error:type_name -> cluster.ErrorResult
-	3,   // 31: cluster.CreateInstanceResponse.error:type_name -> cluster.ErrorResult
-	28,  // 32: cluster.CreateInstanceResponse.process:type_name -> cluster.ProcessInstance
-	30,  // 33: cluster.CreateInstanceResponse.execution_tokens:type_name -> cluster.ExecutionToken
-	3,   // 34: cluster.StartInstanceOnElementIdsResponse.error:type_name -> cluster.ErrorResult
-	28,  // 35: cluster.StartInstanceOnElementIdsResponse.process:type_name -> cluster.ProcessInstance
-	3,   // 36: cluster.ModifyProcessInstanceResponse.error:type_name -> cluster.ErrorResult
-	28,  // 37: cluster.ModifyProcessInstanceResponse.process:type_name -> cluster.ProcessInstance
-	30,  // 38: cluster.ModifyProcessInstanceResponse.execution_tokens:type_name -> cluster.ExecutionToken
-	3,   // 39: cluster.DeleteProcessInstanceVariableResponse.error:type_name -> cluster.ErrorResult
-	28,  // 40: cluster.DeleteProcessInstanceVariableResponse.process:type_name -> cluster.ProcessInstance
-	3,   // 41: cluster.CancelProcessInstanceResponse.error:type_name -> cluster.ErrorResult
-	24,  // 42: cluster.DmnResourceDefinitionsPage.items:type_name -> cluster.DmnResourceDefinition
-	28,  // 43: cluster.PartitionedProcessInstances.instances:type_name -> cluster.ProcessInstance
-	29,  // 44: cluster.PartitionedDecisionInstances.decisionInstances:type_name -> cluster.DecisionInstance
-	3,   // 45: cluster.GetProcessInstancesResponse.error:type_name -> cluster.ErrorResult
-	77,  // 46: cluster.GetProcessInstancesResponse.partitions:type_name -> cluster.PartitionedProcessInstances
-	3,   // 47: cluster.GetChildProcessInstancesResponse.error:type_name -> cluster.ErrorResult
-	28,  // 48: cluster.GetChildProcessInstancesResponse.instances:type_name -> cluster.ProcessInstance
-	3,   // 49: cluster.GetDecisionInstancesResponse.error:type_name -> cluster.ErrorResult
-	78,  // 50: cluster.GetDecisionInstancesResponse.partitions:type_name -> cluster.PartitionedDecisionInstances
-	3,   // 51: cluster.GetProcessInstanceResponse.error:type_name -> cluster.ErrorResult
-	28,  // 52: cluster.GetProcessInstanceResponse.processes:type_name -> cluster.ProcessInstance
-	30,  // 53: cluster.GetProcessInstanceResponse.execution_tokens:type_name -> cluster.ExecutionToken
-	3,   // 54: cluster.GetDecisionInstanceResponse.error:type_name -> cluster.ErrorResult
-	29,  // 55: cluster.GetDecisionInstanceResponse.decision_instance:type_name -> cluster.DecisionInstance
-	3,   // 56: cluster.GetProcessInstanceJobsResponse.error:type_name -> cluster.ErrorResult
-	31,  // 57: cluster.GetProcessInstanceJobsResponse.jobs:type_name -> cluster.Job
-	3,   // 58: cluster.GetFlowElementHistoryResponse.error:type_name -> cluster.ErrorResult
-	33,  // 59: cluster.GetFlowElementHistoryResponse.flow:type_name -> cluster.FlowElement
-	3,   // 60: cluster.GetIncidentsResponse.error:type_name -> cluster.ErrorResult
-	34,  // 61: cluster.GetIncidentsResponse.incidents:type_name -> cluster.Incident
-	3,   // 62: cluster.GetJobResponse.error:type_name -> cluster.ErrorResult
-	31,  // 63: cluster.GetJobResponse.job:type_name -> cluster.Job
-	31,  // 64: cluster.PartitionedJobs.jobs:type_name -> cluster.Job
-	3,   // 65: cluster.GetJobsResponse.error:type_name -> cluster.ErrorResult
-	94,  // 66: cluster.GetJobsResponse.partitions:type_name -> cluster.PartitionedJobs
-	3,   // 67: cluster.ResolveIncidentResponse.error:type_name -> cluster.ErrorResult
-	2,   // 68: cluster.SubscribeJobRequest.type:type_name -> cluster.SubscribeJobRequest.Type
-	52,  // 69: cluster.SubscribeJobResponse.job:type_name -> cluster.InternalJob
-	3,   // 70: cluster.ReassignJobResponse.error:type_name -> cluster.ErrorResult
-	3,   // 71: cluster.AssignJobToAssigneeResponse.error:type_name -> cluster.ErrorResult
-	3,   // 72: cluster.UpdateJobRetriesResponse.error:type_name -> cluster.ErrorResult
-	3,   // 73: cluster.GetJobFailuresResponse.error:type_name -> cluster.ErrorResult
-	32,  // 74: cluster.GetJobFailuresResponse.failures:type_name -> cluster.JobFailure
-	110, // 75: cluster.PartitionedElementStatistics.statistics:type_name -> cluster.ElementStatisticEntry
-	3,   // 76: cluster.GetProcessDefinitionElementStatisticsResponse.error:type_name -> cluster.ErrorResult
-	111, // 77: cluster.GetProcessDefinitionElementStatisticsResponse.partitions:type_name -> cluster.PartitionedElementStatistics
-	3,   // 78: cluster.GetProcessInstanceElementStatisticsResponse.error:type_name -> cluster.ErrorResult
-	111, // 79: cluster.GetProcessInstanceElementStatisticsResponse.partitions:type_name -> cluster.PartitionedElementStatistics
-	117, // 80: cluster.ProcessDefinitionStatistics.instance_counts:type_name -> cluster.InstanceCounts
-	116, // 81: cluster.PartitionedProcessDefinitionStatistics.statistics:type_name -> cluster.ProcessDefinitionStatistics
-	3,   // 82: cluster.GetProcessDefinitionStatisticsResponse.error:type_name -> cluster.ErrorResult
-	118, // 83: cluster.GetProcessDefinitionStatisticsResponse.partitions:type_name -> cluster.PartitionedProcessDefinitionStatistics
-	3,   // 84: cluster.PprofServerStartResult.error:type_name -> cluster.ErrorResult
-	3,   // 85: cluster.PprofServerStopResult.error:type_name -> cluster.ErrorResult
-	124, // 86: cluster.RestoreChunk.meta:type_name -> cluster.RestoreMeta
-	3,   // 87: cluster.PartitionRestoreResponse.error:type_name -> cluster.ErrorResult
-	3,   // 88: cluster.ClusterRestoreResponse.error:type_name -> cluster.ErrorResult
-	3,   // 89: cluster.PartitionDataStatsResponse.error:type_name -> cluster.ErrorResult
-	3,   // 90: cluster.ListActiveMessageSubscriptionsResponse.error:type_name -> cluster.ErrorResult
-	131, // 91: cluster.ListActiveMessageSubscriptionsResponse.rows:type_name -> cluster.MessageSubscriptionRow
-	131, // 92: cluster.RebuildMessageSubscriptionPointersRequest.pointers:type_name -> cluster.MessageSubscriptionRow
-	3,   // 93: cluster.RebuildMessageSubscriptionPointersResponse.error:type_name -> cluster.ErrorResult
-	1,   // 94: cluster.DefinitionRef.type:type_name -> cluster.DefinitionType
-	3,   // 95: cluster.ListDefinitionsResponse.error:type_name -> cluster.ErrorResult
-	136, // 96: cluster.ListDefinitionsResponse.definitions:type_name -> cluster.DefinitionRef
-	1,   // 97: cluster.GetDefinitionResourceRequest.type:type_name -> cluster.DefinitionType
-	3,   // 98: cluster.GetDefinitionResourceResponse.error:type_name -> cluster.ErrorResult
-	141, // 99: cluster.GetDefinitionResourceResponse.decisions:type_name -> cluster.DecisionDefinitionRef
-	3,   // 100: cluster.PartitionRestoreStatusResponse.error:type_name -> cluster.ErrorResult
-	1,   // 101: cluster.ImportDefinitionRequest.type:type_name -> cluster.DefinitionType
-	141, // 102: cluster.ImportDefinitionRequest.decisions:type_name -> cluster.DecisionDefinitionRef
-	3,   // 103: cluster.ImportDefinitionResponse.error:type_name -> cluster.ErrorResult
-	3,   // 104: cluster.NodeCommandResponse.error:type_name -> cluster.ErrorResult
-	168, // 105: cluster.NodeCommandResponse.type:type_name -> zencommand.Command.Type
-	153, // 106: cluster.NodeCommandResponse.node_change:type_name -> cluster.ClusterNodeChangeResponse
-	154, // 107: cluster.NodeCommandResponse.node_partition_change:type_name -> cluster.ClusterNodePartitionChangeResponse
-	155, // 108: cluster.PartitionedMessageSubscriptions.items:type_name -> cluster.ProtoMessageSubscription
-	3,   // 109: cluster.GetProcessInstanceMessageSubscriptionsResponse.error:type_name -> cluster.ErrorResult
-	156, // 110: cluster.GetProcessInstanceMessageSubscriptionsResponse.partitions:type_name -> cluster.PartitionedMessageSubscriptions
-	3,   // 111: cluster.GetProcessInstanceTimerSubscriptionsResponse.error:type_name -> cluster.ErrorResult
-	157, // 112: cluster.GetProcessInstanceTimerSubscriptionsResponse.items:type_name -> cluster.ProtoTimerSubscription
-	3,   // 113: cluster.GetProcessInstanceErrorSubscriptionsResponse.error:type_name -> cluster.ErrorResult
-	158, // 114: cluster.GetProcessInstanceErrorSubscriptionsResponse.items:type_name -> cluster.ProtoErrorSubscription
-	4,   // 115: cluster.ZenService.Notify:input_type -> cluster.NotifyRequest
-	6,   // 116: cluster.ZenService.Join:input_type -> cluster.JoinRequest
-	8,   // 117: cluster.ZenService.AddPartitionNode:input_type -> cluster.AddPartitionNodeRequest
-	10,  // 118: cluster.ZenService.ShutdownPartitionNode:input_type -> cluster.ShutdownPartitionNodeRequest
-	12,  // 119: cluster.ZenService.PartitionNodeLeaderChange:input_type -> cluster.PartitionNodeLeaderChangeRequest
-	14,  // 120: cluster.ZenService.RemovePartitionNode:input_type -> cluster.RemovePartitionNodeRequest
-	16,  // 121: cluster.ZenService.ResumePartitionNode:input_type -> cluster.ResumePartitionNodeRequest
-	127, // 122: cluster.ZenService.ClusterBackup:input_type -> cluster.ClusterBackupRequest
-	125, // 123: cluster.ZenService.ClusterRestore:input_type -> cluster.RestoreChunk
-	150, // 124: cluster.ZenService.ConfigurationUpdate:input_type -> cluster.ConfigurationUpdateRequest
-	148, // 125: cluster.ZenService.AssignPartition:input_type -> cluster.AssignPartitionRequest
-	146, // 126: cluster.ZenService.UnassignPartition:input_type -> cluster.UnassignPartitionRequest
-	122, // 127: cluster.ZenService.PartitionBackup:input_type -> cluster.PartitionBackupRequest
-	125, // 128: cluster.ZenService.PartitionRestore:input_type -> cluster.RestoreChunk
-	129, // 129: cluster.ZenService.PartitionDataStats:input_type -> cluster.PartitionDataStatsRequest
-	142, // 130: cluster.ZenService.PartitionRestoreStatus:input_type -> cluster.PartitionRestoreStatusRequest
-	144, // 131: cluster.ZenService.ImportDefinition:input_type -> cluster.ImportDefinitionRequest
-	132, // 132: cluster.ZenService.ListActiveMessageSubscriptions:input_type -> cluster.ListActiveMessageSubscriptionsRequest
-	134, // 133: cluster.ZenService.RebuildMessageSubscriptionPointers:input_type -> cluster.RebuildMessageSubscriptionPointersRequest
-	137, // 134: cluster.ZenService.ListDefinitions:input_type -> cluster.ListDefinitionsRequest
-	139, // 135: cluster.ZenService.GetDefinitionResource:input_type -> cluster.GetDefinitionResourceRequest
-	109, // 136: cluster.ZenService.StartPprofServer:input_type -> cluster.PprofServerRequest
-	109, // 137: cluster.ZenService.StopPprofServer:input_type -> cluster.PprofServerRequest
-	169, // 138: cluster.ZenService.NodeCommand:input_type -> zencommand.Command
-	18,  // 139: cluster.ZenService.EvaluateDecision:input_type -> cluster.EvaluateDecisionRequest
-	35,  // 140: cluster.ZenService.DeployDmnResourceDefinition:input_type -> cluster.DeployDmnResourceDefinitionRequest
-	37,  // 141: cluster.ZenService.DeployProcessDefinition:input_type -> cluster.DeployProcessDefinitionRequest
-	39,  // 142: cluster.ZenService.AllocateProcessDefinition:input_type -> cluster.AllocateProcessDefinitionRequest
-	41,  // 143: cluster.ZenService.GetProcessDefinitionVersions:input_type -> cluster.GetProcessDefinitionVersionsRequest
-	50,  // 144: cluster.ZenService.ActivateJob:input_type -> cluster.ActivateJobRequest
-	59,  // 145: cluster.ZenService.PublishMessage:input_type -> cluster.PublishMessageRequest
-	58,  // 146: cluster.ZenService.PublishMessageStartProcessInstance:input_type -> cluster.PublishMessageStartProcessInstanceRequest
-	53,  // 147: cluster.ZenService.SetMessageSubscriptionPointer:input_type -> cluster.SetMessageSubscriptionPointerRequest
-	55,  // 148: cluster.ZenService.FindActiveMessage:input_type -> cluster.FindActiveMessageRequest
-	61,  // 149: cluster.ZenService.CreateInstance:input_type -> cluster.CreateInstanceRequest
-	63,  // 150: cluster.ZenService.StartProcessInstanceOnElements:input_type -> cluster.StartInstanceOnElementIdsRequest
-	65,  // 151: cluster.ZenService.ModifyProcessInstance:input_type -> cluster.ModifyProcessInstanceRequest
-	66,  // 152: cluster.ZenService.DeleteProcessInstanceVariable:input_type -> cluster.DeleteProcessInstanceVariableRequest
-	67,  // 153: cluster.ZenService.CancelProcessInstance:input_type -> cluster.CancelProcessInstanceRequest
-	72,  // 154: cluster.ZenService.GetProcessInstances:input_type -> cluster.GetProcessInstancesRequest
-	71,  // 155: cluster.ZenService.GetChildProcessInstances:input_type -> cluster.GetChildProcessInstancesRequest
-	82,  // 156: cluster.ZenService.GetProcessInstance:input_type -> cluster.GetProcessInstanceRequest
-	85,  // 157: cluster.ZenService.GetProcessInstanceJobs:input_type -> cluster.GetProcessInstanceJobsRequest
-	73,  // 158: cluster.ZenService.GetDecisionInstance:input_type -> cluster.GetDecisionInstanceRequest
-	74,  // 159: cluster.ZenService.GetDecisionInstances:input_type -> cluster.GetDecisionInstancesRequest
-	91,  // 160: cluster.ZenService.GetJobs:input_type -> cluster.GetJobsRequest
-	92,  // 161: cluster.ZenService.GetJob:input_type -> cluster.GetJobRequest
-	87,  // 162: cluster.ZenService.GetFlowElementHistory:input_type -> cluster.GetFlowElementHistoryRequest
-	89,  // 163: cluster.ZenService.GetIncidents:input_type -> cluster.GetIncidentsRequest
-	159, // 164: cluster.ZenService.GetProcessInstanceMessageSubscriptions:input_type -> cluster.GetProcessInstanceMessageSubscriptionsRequest
-	161, // 165: cluster.ZenService.GetProcessInstanceTimerSubscriptions:input_type -> cluster.GetProcessInstanceTimerSubscriptionsRequest
-	163, // 166: cluster.ZenService.GetProcessInstanceErrorSubscriptions:input_type -> cluster.GetProcessInstanceErrorSubscriptionsRequest
-	96,  // 167: cluster.ZenService.ResolveIncident:input_type -> cluster.ResolveIncidentRequest
-	98,  // 168: cluster.ZenService.SubscribeJob:input_type -> cluster.SubscribeJobRequest
-	44,  // 169: cluster.ZenService.CompleteJob:input_type -> cluster.CompleteJobRequest
-	46,  // 170: cluster.ZenService.FailJob:input_type -> cluster.FailJobRequest
-	48,  // 171: cluster.ZenService.ExtendJobLock:input_type -> cluster.ExtendJobLockRequest
-	100, // 172: cluster.ZenService.ReassignJob:input_type -> cluster.ReassignJobRequest
-	102, // 173: cluster.ZenService.AssignJobToAssignee:input_type -> cluster.AssignJobToAssigneeRequest
-	104, // 174: cluster.ZenService.UpdateJobRetries:input_type -> cluster.UpdateJobRetriesRequest
-	106, // 175: cluster.ZenService.GetJobFailures:input_type -> cluster.GetJobFailuresRequest
-	115, // 176: cluster.ZenService.GetProcessDefinitionStatistics:input_type -> cluster.GetProcessDefinitionStatisticsRequest
-	108, // 177: cluster.ZenService.GetProcessDefinitionElementStatistics:input_type -> cluster.GetProcessDefinitionElementStatisticsRequest
-	113, // 178: cluster.ZenService.GetProcessInstanceElementStatistics:input_type -> cluster.GetProcessInstanceElementStatisticsRequest
-	5,   // 179: cluster.ZenService.Notify:output_type -> cluster.NotifyResponse
-	7,   // 180: cluster.ZenService.Join:output_type -> cluster.JoinResponse
-	9,   // 181: cluster.ZenService.AddPartitionNode:output_type -> cluster.AddPartitionNodeResponse
-	11,  // 182: cluster.ZenService.ShutdownPartitionNode:output_type -> cluster.ShutdownPartitionNodeResponse
-	13,  // 183: cluster.ZenService.PartitionNodeLeaderChange:output_type -> cluster.PartitionNodeLeaderChangeResponse
-	15,  // 184: cluster.ZenService.RemovePartitionNode:output_type -> cluster.RemovePartitionNodeResponse
-	17,  // 185: cluster.ZenService.ResumePartitionNode:output_type -> cluster.ResumePartitionNodeResponse
-	123, // 186: cluster.ZenService.ClusterBackup:output_type -> cluster.BackupChunk
-	128, // 187: cluster.ZenService.ClusterRestore:output_type -> cluster.ClusterRestoreResponse
-	151, // 188: cluster.ZenService.ConfigurationUpdate:output_type -> cluster.ConfigurationUpdateResponse
-	149, // 189: cluster.ZenService.AssignPartition:output_type -> cluster.AssignPartitionResponse
-	147, // 190: cluster.ZenService.UnassignPartition:output_type -> cluster.UnassignPartitionResponse
-	123, // 191: cluster.ZenService.PartitionBackup:output_type -> cluster.BackupChunk
-	126, // 192: cluster.ZenService.PartitionRestore:output_type -> cluster.PartitionRestoreResponse
-	130, // 193: cluster.ZenService.PartitionDataStats:output_type -> cluster.PartitionDataStatsResponse
-	143, // 194: cluster.ZenService.PartitionRestoreStatus:output_type -> cluster.PartitionRestoreStatusResponse
-	145, // 195: cluster.ZenService.ImportDefinition:output_type -> cluster.ImportDefinitionResponse
-	133, // 196: cluster.ZenService.ListActiveMessageSubscriptions:output_type -> cluster.ListActiveMessageSubscriptionsResponse
-	135, // 197: cluster.ZenService.RebuildMessageSubscriptionPointers:output_type -> cluster.RebuildMessageSubscriptionPointersResponse
-	138, // 198: cluster.ZenService.ListDefinitions:output_type -> cluster.ListDefinitionsResponse
-	140, // 199: cluster.ZenService.GetDefinitionResource:output_type -> cluster.GetDefinitionResourceResponse
-	120, // 200: cluster.ZenService.StartPprofServer:output_type -> cluster.PprofServerStartResult
-	121, // 201: cluster.ZenService.StopPprofServer:output_type -> cluster.PprofServerStopResult
-	152, // 202: cluster.ZenService.NodeCommand:output_type -> cluster.NodeCommandResponse
-	19,  // 203: cluster.ZenService.EvaluateDecision:output_type -> cluster.EvaluatedDRDResult
-	36,  // 204: cluster.ZenService.DeployDmnResourceDefinition:output_type -> cluster.DeployDmnResourceDefinitionResponse
-	38,  // 205: cluster.ZenService.DeployProcessDefinition:output_type -> cluster.DeployProcessDefinitionResponse
-	40,  // 206: cluster.ZenService.AllocateProcessDefinition:output_type -> cluster.AllocateProcessDefinitionResponse
-	43,  // 207: cluster.ZenService.GetProcessDefinitionVersions:output_type -> cluster.GetProcessDefinitionVersionsResponse
-	51,  // 208: cluster.ZenService.ActivateJob:output_type -> cluster.ActivateJobResponse
-	60,  // 209: cluster.ZenService.PublishMessage:output_type -> cluster.PublishMessageResponse
-	57,  // 210: cluster.ZenService.PublishMessageStartProcessInstance:output_type -> cluster.PublishMessageStartProcessInstanceResponse
-	54,  // 211: cluster.ZenService.SetMessageSubscriptionPointer:output_type -> cluster.SetMessageSubscriptionPointerResponse
-	56,  // 212: cluster.ZenService.FindActiveMessage:output_type -> cluster.FindActiveMessageResponse
-	62,  // 213: cluster.ZenService.CreateInstance:output_type -> cluster.CreateInstanceResponse
-	64,  // 214: cluster.ZenService.StartProcessInstanceOnElements:output_type -> cluster.StartInstanceOnElementIdsResponse
-	68,  // 215: cluster.ZenService.ModifyProcessInstance:output_type -> cluster.ModifyProcessInstanceResponse
-	69,  // 216: cluster.ZenService.DeleteProcessInstanceVariable:output_type -> cluster.DeleteProcessInstanceVariableResponse
-	70,  // 217: cluster.ZenService.CancelProcessInstance:output_type -> cluster.CancelProcessInstanceResponse
-	79,  // 218: cluster.ZenService.GetProcessInstances:output_type -> cluster.GetProcessInstancesResponse
-	80,  // 219: cluster.ZenService.GetChildProcessInstances:output_type -> cluster.GetChildProcessInstancesResponse
-	83,  // 220: cluster.ZenService.GetProcessInstance:output_type -> cluster.GetProcessInstanceResponse
-	86,  // 221: cluster.ZenService.GetProcessInstanceJobs:output_type -> cluster.GetProcessInstanceJobsResponse
-	84,  // 222: cluster.ZenService.GetDecisionInstance:output_type -> cluster.GetDecisionInstanceResponse
-	81,  // 223: cluster.ZenService.GetDecisionInstances:output_type -> cluster.GetDecisionInstancesResponse
-	95,  // 224: cluster.ZenService.GetJobs:output_type -> cluster.GetJobsResponse
-	93,  // 225: cluster.ZenService.GetJob:output_type -> cluster.GetJobResponse
-	88,  // 226: cluster.ZenService.GetFlowElementHistory:output_type -> cluster.GetFlowElementHistoryResponse
-	90,  // 227: cluster.ZenService.GetIncidents:output_type -> cluster.GetIncidentsResponse
-	160, // 228: cluster.ZenService.GetProcessInstanceMessageSubscriptions:output_type -> cluster.GetProcessInstanceMessageSubscriptionsResponse
-	162, // 229: cluster.ZenService.GetProcessInstanceTimerSubscriptions:output_type -> cluster.GetProcessInstanceTimerSubscriptionsResponse
-	164, // 230: cluster.ZenService.GetProcessInstanceErrorSubscriptions:output_type -> cluster.GetProcessInstanceErrorSubscriptionsResponse
-	97,  // 231: cluster.ZenService.ResolveIncident:output_type -> cluster.ResolveIncidentResponse
-	99,  // 232: cluster.ZenService.SubscribeJob:output_type -> cluster.SubscribeJobResponse
-	45,  // 233: cluster.ZenService.CompleteJob:output_type -> cluster.CompleteJobResponse
-	47,  // 234: cluster.ZenService.FailJob:output_type -> cluster.FailJobResponse
-	49,  // 235: cluster.ZenService.ExtendJobLock:output_type -> cluster.ExtendJobLockResponse
-	101, // 236: cluster.ZenService.ReassignJob:output_type -> cluster.ReassignJobResponse
-	103, // 237: cluster.ZenService.AssignJobToAssignee:output_type -> cluster.AssignJobToAssigneeResponse
-	105, // 238: cluster.ZenService.UpdateJobRetries:output_type -> cluster.UpdateJobRetriesResponse
-	107, // 239: cluster.ZenService.GetJobFailures:output_type -> cluster.GetJobFailuresResponse
-	119, // 240: cluster.ZenService.GetProcessDefinitionStatistics:output_type -> cluster.GetProcessDefinitionStatisticsResponse
-	112, // 241: cluster.ZenService.GetProcessDefinitionElementStatistics:output_type -> cluster.GetProcessDefinitionElementStatisticsResponse
-	114, // 242: cluster.ZenService.GetProcessInstanceElementStatistics:output_type -> cluster.GetProcessInstanceElementStatisticsResponse
-	179, // [179:243] is the sub-list for method output_type
-	115, // [115:179] is the sub-list for method input_type
-	115, // [115:115] is the sub-list for extension type_name
-	115, // [115:115] is the sub-list for extension extendee
-	0,   // [0:115] is the sub-list for field type_name
+	38,  // 15: cluster.DeployProcessDefinitionRequest.resolved_start_timers:type_name -> cluster.ResolvedStartTimer
+	3,   // 16: cluster.DeployProcessDefinitionResponse.error:type_name -> cluster.ErrorResult
+	168, // 17: cluster.AllocateProcessDefinitionRequest.allocation:type_name -> zencommand.ProcessDefinitionAllocation
+	3,   // 18: cluster.AllocateProcessDefinitionResponse.error:type_name -> cluster.ErrorResult
+	3,   // 19: cluster.GetProcessDefinitionVersionsResponse.error:type_name -> cluster.ErrorResult
+	43,  // 20: cluster.GetProcessDefinitionVersionsResponse.versions:type_name -> cluster.ProcessDefinitionVersion
+	3,   // 21: cluster.CompleteJobResponse.error:type_name -> cluster.ErrorResult
+	3,   // 22: cluster.FailJobResponse.error:type_name -> cluster.ErrorResult
+	3,   // 23: cluster.ExtendJobLockResponse.error:type_name -> cluster.ErrorResult
+	0,   // 24: cluster.ExtendJobLockResponse.refusal:type_name -> cluster.LockRefusal
+	3,   // 25: cluster.ActivateJobResponse.error:type_name -> cluster.ErrorResult
+	53,  // 26: cluster.ActivateJobResponse.job:type_name -> cluster.InternalJob
+	167, // 27: cluster.InternalJob.headers:type_name -> cluster.InternalJob.HeadersEntry
+	3,   // 28: cluster.SetMessageSubscriptionPointerResponse.error:type_name -> cluster.ErrorResult
+	3,   // 29: cluster.FindActiveMessageResponse.error:type_name -> cluster.ErrorResult
+	3,   // 30: cluster.PublishMessageStartProcessInstanceResponse.error:type_name -> cluster.ErrorResult
+	3,   // 31: cluster.PublishMessageResponse.error:type_name -> cluster.ErrorResult
+	3,   // 32: cluster.CreateInstanceResponse.error:type_name -> cluster.ErrorResult
+	28,  // 33: cluster.CreateInstanceResponse.process:type_name -> cluster.ProcessInstance
+	30,  // 34: cluster.CreateInstanceResponse.execution_tokens:type_name -> cluster.ExecutionToken
+	3,   // 35: cluster.StartInstanceOnElementIdsResponse.error:type_name -> cluster.ErrorResult
+	28,  // 36: cluster.StartInstanceOnElementIdsResponse.process:type_name -> cluster.ProcessInstance
+	3,   // 37: cluster.ModifyProcessInstanceResponse.error:type_name -> cluster.ErrorResult
+	28,  // 38: cluster.ModifyProcessInstanceResponse.process:type_name -> cluster.ProcessInstance
+	30,  // 39: cluster.ModifyProcessInstanceResponse.execution_tokens:type_name -> cluster.ExecutionToken
+	3,   // 40: cluster.DeleteProcessInstanceVariableResponse.error:type_name -> cluster.ErrorResult
+	28,  // 41: cluster.DeleteProcessInstanceVariableResponse.process:type_name -> cluster.ProcessInstance
+	3,   // 42: cluster.CancelProcessInstanceResponse.error:type_name -> cluster.ErrorResult
+	24,  // 43: cluster.DmnResourceDefinitionsPage.items:type_name -> cluster.DmnResourceDefinition
+	28,  // 44: cluster.PartitionedProcessInstances.instances:type_name -> cluster.ProcessInstance
+	29,  // 45: cluster.PartitionedDecisionInstances.decisionInstances:type_name -> cluster.DecisionInstance
+	3,   // 46: cluster.GetProcessInstancesResponse.error:type_name -> cluster.ErrorResult
+	78,  // 47: cluster.GetProcessInstancesResponse.partitions:type_name -> cluster.PartitionedProcessInstances
+	3,   // 48: cluster.GetChildProcessInstancesResponse.error:type_name -> cluster.ErrorResult
+	28,  // 49: cluster.GetChildProcessInstancesResponse.instances:type_name -> cluster.ProcessInstance
+	3,   // 50: cluster.GetDecisionInstancesResponse.error:type_name -> cluster.ErrorResult
+	79,  // 51: cluster.GetDecisionInstancesResponse.partitions:type_name -> cluster.PartitionedDecisionInstances
+	3,   // 52: cluster.GetProcessInstanceResponse.error:type_name -> cluster.ErrorResult
+	28,  // 53: cluster.GetProcessInstanceResponse.processes:type_name -> cluster.ProcessInstance
+	30,  // 54: cluster.GetProcessInstanceResponse.execution_tokens:type_name -> cluster.ExecutionToken
+	3,   // 55: cluster.GetDecisionInstanceResponse.error:type_name -> cluster.ErrorResult
+	29,  // 56: cluster.GetDecisionInstanceResponse.decision_instance:type_name -> cluster.DecisionInstance
+	3,   // 57: cluster.GetProcessInstanceJobsResponse.error:type_name -> cluster.ErrorResult
+	31,  // 58: cluster.GetProcessInstanceJobsResponse.jobs:type_name -> cluster.Job
+	3,   // 59: cluster.GetFlowElementHistoryResponse.error:type_name -> cluster.ErrorResult
+	33,  // 60: cluster.GetFlowElementHistoryResponse.flow:type_name -> cluster.FlowElement
+	3,   // 61: cluster.GetIncidentsResponse.error:type_name -> cluster.ErrorResult
+	34,  // 62: cluster.GetIncidentsResponse.incidents:type_name -> cluster.Incident
+	3,   // 63: cluster.GetJobResponse.error:type_name -> cluster.ErrorResult
+	31,  // 64: cluster.GetJobResponse.job:type_name -> cluster.Job
+	31,  // 65: cluster.PartitionedJobs.jobs:type_name -> cluster.Job
+	3,   // 66: cluster.GetJobsResponse.error:type_name -> cluster.ErrorResult
+	95,  // 67: cluster.GetJobsResponse.partitions:type_name -> cluster.PartitionedJobs
+	3,   // 68: cluster.ResolveIncidentResponse.error:type_name -> cluster.ErrorResult
+	2,   // 69: cluster.SubscribeJobRequest.type:type_name -> cluster.SubscribeJobRequest.Type
+	53,  // 70: cluster.SubscribeJobResponse.job:type_name -> cluster.InternalJob
+	3,   // 71: cluster.ReassignJobResponse.error:type_name -> cluster.ErrorResult
+	3,   // 72: cluster.AssignJobToAssigneeResponse.error:type_name -> cluster.ErrorResult
+	3,   // 73: cluster.UpdateJobRetriesResponse.error:type_name -> cluster.ErrorResult
+	3,   // 74: cluster.GetJobFailuresResponse.error:type_name -> cluster.ErrorResult
+	32,  // 75: cluster.GetJobFailuresResponse.failures:type_name -> cluster.JobFailure
+	111, // 76: cluster.PartitionedElementStatistics.statistics:type_name -> cluster.ElementStatisticEntry
+	3,   // 77: cluster.GetProcessDefinitionElementStatisticsResponse.error:type_name -> cluster.ErrorResult
+	112, // 78: cluster.GetProcessDefinitionElementStatisticsResponse.partitions:type_name -> cluster.PartitionedElementStatistics
+	3,   // 79: cluster.GetProcessInstanceElementStatisticsResponse.error:type_name -> cluster.ErrorResult
+	112, // 80: cluster.GetProcessInstanceElementStatisticsResponse.partitions:type_name -> cluster.PartitionedElementStatistics
+	118, // 81: cluster.ProcessDefinitionStatistics.instance_counts:type_name -> cluster.InstanceCounts
+	117, // 82: cluster.PartitionedProcessDefinitionStatistics.statistics:type_name -> cluster.ProcessDefinitionStatistics
+	3,   // 83: cluster.GetProcessDefinitionStatisticsResponse.error:type_name -> cluster.ErrorResult
+	119, // 84: cluster.GetProcessDefinitionStatisticsResponse.partitions:type_name -> cluster.PartitionedProcessDefinitionStatistics
+	3,   // 85: cluster.PprofServerStartResult.error:type_name -> cluster.ErrorResult
+	3,   // 86: cluster.PprofServerStopResult.error:type_name -> cluster.ErrorResult
+	125, // 87: cluster.RestoreChunk.meta:type_name -> cluster.RestoreMeta
+	3,   // 88: cluster.PartitionRestoreResponse.error:type_name -> cluster.ErrorResult
+	3,   // 89: cluster.ClusterRestoreResponse.error:type_name -> cluster.ErrorResult
+	3,   // 90: cluster.PartitionDataStatsResponse.error:type_name -> cluster.ErrorResult
+	3,   // 91: cluster.ListActiveMessageSubscriptionsResponse.error:type_name -> cluster.ErrorResult
+	132, // 92: cluster.ListActiveMessageSubscriptionsResponse.rows:type_name -> cluster.MessageSubscriptionRow
+	132, // 93: cluster.RebuildMessageSubscriptionPointersRequest.pointers:type_name -> cluster.MessageSubscriptionRow
+	3,   // 94: cluster.RebuildMessageSubscriptionPointersResponse.error:type_name -> cluster.ErrorResult
+	1,   // 95: cluster.DefinitionRef.type:type_name -> cluster.DefinitionType
+	3,   // 96: cluster.ListDefinitionsResponse.error:type_name -> cluster.ErrorResult
+	137, // 97: cluster.ListDefinitionsResponse.definitions:type_name -> cluster.DefinitionRef
+	1,   // 98: cluster.GetDefinitionResourceRequest.type:type_name -> cluster.DefinitionType
+	3,   // 99: cluster.GetDefinitionResourceResponse.error:type_name -> cluster.ErrorResult
+	142, // 100: cluster.GetDefinitionResourceResponse.decisions:type_name -> cluster.DecisionDefinitionRef
+	3,   // 101: cluster.PartitionRestoreStatusResponse.error:type_name -> cluster.ErrorResult
+	1,   // 102: cluster.ImportDefinitionRequest.type:type_name -> cluster.DefinitionType
+	142, // 103: cluster.ImportDefinitionRequest.decisions:type_name -> cluster.DecisionDefinitionRef
+	3,   // 104: cluster.ImportDefinitionResponse.error:type_name -> cluster.ErrorResult
+	3,   // 105: cluster.NodeCommandResponse.error:type_name -> cluster.ErrorResult
+	169, // 106: cluster.NodeCommandResponse.type:type_name -> zencommand.Command.Type
+	154, // 107: cluster.NodeCommandResponse.node_change:type_name -> cluster.ClusterNodeChangeResponse
+	155, // 108: cluster.NodeCommandResponse.node_partition_change:type_name -> cluster.ClusterNodePartitionChangeResponse
+	156, // 109: cluster.PartitionedMessageSubscriptions.items:type_name -> cluster.ProtoMessageSubscription
+	3,   // 110: cluster.GetProcessInstanceMessageSubscriptionsResponse.error:type_name -> cluster.ErrorResult
+	157, // 111: cluster.GetProcessInstanceMessageSubscriptionsResponse.partitions:type_name -> cluster.PartitionedMessageSubscriptions
+	3,   // 112: cluster.GetProcessInstanceTimerSubscriptionsResponse.error:type_name -> cluster.ErrorResult
+	158, // 113: cluster.GetProcessInstanceTimerSubscriptionsResponse.items:type_name -> cluster.ProtoTimerSubscription
+	3,   // 114: cluster.GetProcessInstanceErrorSubscriptionsResponse.error:type_name -> cluster.ErrorResult
+	159, // 115: cluster.GetProcessInstanceErrorSubscriptionsResponse.items:type_name -> cluster.ProtoErrorSubscription
+	4,   // 116: cluster.ZenService.Notify:input_type -> cluster.NotifyRequest
+	6,   // 117: cluster.ZenService.Join:input_type -> cluster.JoinRequest
+	8,   // 118: cluster.ZenService.AddPartitionNode:input_type -> cluster.AddPartitionNodeRequest
+	10,  // 119: cluster.ZenService.ShutdownPartitionNode:input_type -> cluster.ShutdownPartitionNodeRequest
+	12,  // 120: cluster.ZenService.PartitionNodeLeaderChange:input_type -> cluster.PartitionNodeLeaderChangeRequest
+	14,  // 121: cluster.ZenService.RemovePartitionNode:input_type -> cluster.RemovePartitionNodeRequest
+	16,  // 122: cluster.ZenService.ResumePartitionNode:input_type -> cluster.ResumePartitionNodeRequest
+	128, // 123: cluster.ZenService.ClusterBackup:input_type -> cluster.ClusterBackupRequest
+	126, // 124: cluster.ZenService.ClusterRestore:input_type -> cluster.RestoreChunk
+	151, // 125: cluster.ZenService.ConfigurationUpdate:input_type -> cluster.ConfigurationUpdateRequest
+	149, // 126: cluster.ZenService.AssignPartition:input_type -> cluster.AssignPartitionRequest
+	147, // 127: cluster.ZenService.UnassignPartition:input_type -> cluster.UnassignPartitionRequest
+	123, // 128: cluster.ZenService.PartitionBackup:input_type -> cluster.PartitionBackupRequest
+	126, // 129: cluster.ZenService.PartitionRestore:input_type -> cluster.RestoreChunk
+	130, // 130: cluster.ZenService.PartitionDataStats:input_type -> cluster.PartitionDataStatsRequest
+	143, // 131: cluster.ZenService.PartitionRestoreStatus:input_type -> cluster.PartitionRestoreStatusRequest
+	145, // 132: cluster.ZenService.ImportDefinition:input_type -> cluster.ImportDefinitionRequest
+	133, // 133: cluster.ZenService.ListActiveMessageSubscriptions:input_type -> cluster.ListActiveMessageSubscriptionsRequest
+	135, // 134: cluster.ZenService.RebuildMessageSubscriptionPointers:input_type -> cluster.RebuildMessageSubscriptionPointersRequest
+	138, // 135: cluster.ZenService.ListDefinitions:input_type -> cluster.ListDefinitionsRequest
+	140, // 136: cluster.ZenService.GetDefinitionResource:input_type -> cluster.GetDefinitionResourceRequest
+	110, // 137: cluster.ZenService.StartPprofServer:input_type -> cluster.PprofServerRequest
+	110, // 138: cluster.ZenService.StopPprofServer:input_type -> cluster.PprofServerRequest
+	170, // 139: cluster.ZenService.NodeCommand:input_type -> zencommand.Command
+	18,  // 140: cluster.ZenService.EvaluateDecision:input_type -> cluster.EvaluateDecisionRequest
+	35,  // 141: cluster.ZenService.DeployDmnResourceDefinition:input_type -> cluster.DeployDmnResourceDefinitionRequest
+	37,  // 142: cluster.ZenService.DeployProcessDefinition:input_type -> cluster.DeployProcessDefinitionRequest
+	40,  // 143: cluster.ZenService.AllocateProcessDefinition:input_type -> cluster.AllocateProcessDefinitionRequest
+	42,  // 144: cluster.ZenService.GetProcessDefinitionVersions:input_type -> cluster.GetProcessDefinitionVersionsRequest
+	51,  // 145: cluster.ZenService.ActivateJob:input_type -> cluster.ActivateJobRequest
+	60,  // 146: cluster.ZenService.PublishMessage:input_type -> cluster.PublishMessageRequest
+	59,  // 147: cluster.ZenService.PublishMessageStartProcessInstance:input_type -> cluster.PublishMessageStartProcessInstanceRequest
+	54,  // 148: cluster.ZenService.SetMessageSubscriptionPointer:input_type -> cluster.SetMessageSubscriptionPointerRequest
+	56,  // 149: cluster.ZenService.FindActiveMessage:input_type -> cluster.FindActiveMessageRequest
+	62,  // 150: cluster.ZenService.CreateInstance:input_type -> cluster.CreateInstanceRequest
+	64,  // 151: cluster.ZenService.StartProcessInstanceOnElements:input_type -> cluster.StartInstanceOnElementIdsRequest
+	66,  // 152: cluster.ZenService.ModifyProcessInstance:input_type -> cluster.ModifyProcessInstanceRequest
+	67,  // 153: cluster.ZenService.DeleteProcessInstanceVariable:input_type -> cluster.DeleteProcessInstanceVariableRequest
+	68,  // 154: cluster.ZenService.CancelProcessInstance:input_type -> cluster.CancelProcessInstanceRequest
+	73,  // 155: cluster.ZenService.GetProcessInstances:input_type -> cluster.GetProcessInstancesRequest
+	72,  // 156: cluster.ZenService.GetChildProcessInstances:input_type -> cluster.GetChildProcessInstancesRequest
+	83,  // 157: cluster.ZenService.GetProcessInstance:input_type -> cluster.GetProcessInstanceRequest
+	86,  // 158: cluster.ZenService.GetProcessInstanceJobs:input_type -> cluster.GetProcessInstanceJobsRequest
+	74,  // 159: cluster.ZenService.GetDecisionInstance:input_type -> cluster.GetDecisionInstanceRequest
+	75,  // 160: cluster.ZenService.GetDecisionInstances:input_type -> cluster.GetDecisionInstancesRequest
+	92,  // 161: cluster.ZenService.GetJobs:input_type -> cluster.GetJobsRequest
+	93,  // 162: cluster.ZenService.GetJob:input_type -> cluster.GetJobRequest
+	88,  // 163: cluster.ZenService.GetFlowElementHistory:input_type -> cluster.GetFlowElementHistoryRequest
+	90,  // 164: cluster.ZenService.GetIncidents:input_type -> cluster.GetIncidentsRequest
+	160, // 165: cluster.ZenService.GetProcessInstanceMessageSubscriptions:input_type -> cluster.GetProcessInstanceMessageSubscriptionsRequest
+	162, // 166: cluster.ZenService.GetProcessInstanceTimerSubscriptions:input_type -> cluster.GetProcessInstanceTimerSubscriptionsRequest
+	164, // 167: cluster.ZenService.GetProcessInstanceErrorSubscriptions:input_type -> cluster.GetProcessInstanceErrorSubscriptionsRequest
+	97,  // 168: cluster.ZenService.ResolveIncident:input_type -> cluster.ResolveIncidentRequest
+	99,  // 169: cluster.ZenService.SubscribeJob:input_type -> cluster.SubscribeJobRequest
+	45,  // 170: cluster.ZenService.CompleteJob:input_type -> cluster.CompleteJobRequest
+	47,  // 171: cluster.ZenService.FailJob:input_type -> cluster.FailJobRequest
+	49,  // 172: cluster.ZenService.ExtendJobLock:input_type -> cluster.ExtendJobLockRequest
+	101, // 173: cluster.ZenService.ReassignJob:input_type -> cluster.ReassignJobRequest
+	103, // 174: cluster.ZenService.AssignJobToAssignee:input_type -> cluster.AssignJobToAssigneeRequest
+	105, // 175: cluster.ZenService.UpdateJobRetries:input_type -> cluster.UpdateJobRetriesRequest
+	107, // 176: cluster.ZenService.GetJobFailures:input_type -> cluster.GetJobFailuresRequest
+	116, // 177: cluster.ZenService.GetProcessDefinitionStatistics:input_type -> cluster.GetProcessDefinitionStatisticsRequest
+	109, // 178: cluster.ZenService.GetProcessDefinitionElementStatistics:input_type -> cluster.GetProcessDefinitionElementStatisticsRequest
+	114, // 179: cluster.ZenService.GetProcessInstanceElementStatistics:input_type -> cluster.GetProcessInstanceElementStatisticsRequest
+	5,   // 180: cluster.ZenService.Notify:output_type -> cluster.NotifyResponse
+	7,   // 181: cluster.ZenService.Join:output_type -> cluster.JoinResponse
+	9,   // 182: cluster.ZenService.AddPartitionNode:output_type -> cluster.AddPartitionNodeResponse
+	11,  // 183: cluster.ZenService.ShutdownPartitionNode:output_type -> cluster.ShutdownPartitionNodeResponse
+	13,  // 184: cluster.ZenService.PartitionNodeLeaderChange:output_type -> cluster.PartitionNodeLeaderChangeResponse
+	15,  // 185: cluster.ZenService.RemovePartitionNode:output_type -> cluster.RemovePartitionNodeResponse
+	17,  // 186: cluster.ZenService.ResumePartitionNode:output_type -> cluster.ResumePartitionNodeResponse
+	124, // 187: cluster.ZenService.ClusterBackup:output_type -> cluster.BackupChunk
+	129, // 188: cluster.ZenService.ClusterRestore:output_type -> cluster.ClusterRestoreResponse
+	152, // 189: cluster.ZenService.ConfigurationUpdate:output_type -> cluster.ConfigurationUpdateResponse
+	150, // 190: cluster.ZenService.AssignPartition:output_type -> cluster.AssignPartitionResponse
+	148, // 191: cluster.ZenService.UnassignPartition:output_type -> cluster.UnassignPartitionResponse
+	124, // 192: cluster.ZenService.PartitionBackup:output_type -> cluster.BackupChunk
+	127, // 193: cluster.ZenService.PartitionRestore:output_type -> cluster.PartitionRestoreResponse
+	131, // 194: cluster.ZenService.PartitionDataStats:output_type -> cluster.PartitionDataStatsResponse
+	144, // 195: cluster.ZenService.PartitionRestoreStatus:output_type -> cluster.PartitionRestoreStatusResponse
+	146, // 196: cluster.ZenService.ImportDefinition:output_type -> cluster.ImportDefinitionResponse
+	134, // 197: cluster.ZenService.ListActiveMessageSubscriptions:output_type -> cluster.ListActiveMessageSubscriptionsResponse
+	136, // 198: cluster.ZenService.RebuildMessageSubscriptionPointers:output_type -> cluster.RebuildMessageSubscriptionPointersResponse
+	139, // 199: cluster.ZenService.ListDefinitions:output_type -> cluster.ListDefinitionsResponse
+	141, // 200: cluster.ZenService.GetDefinitionResource:output_type -> cluster.GetDefinitionResourceResponse
+	121, // 201: cluster.ZenService.StartPprofServer:output_type -> cluster.PprofServerStartResult
+	122, // 202: cluster.ZenService.StopPprofServer:output_type -> cluster.PprofServerStopResult
+	153, // 203: cluster.ZenService.NodeCommand:output_type -> cluster.NodeCommandResponse
+	19,  // 204: cluster.ZenService.EvaluateDecision:output_type -> cluster.EvaluatedDRDResult
+	36,  // 205: cluster.ZenService.DeployDmnResourceDefinition:output_type -> cluster.DeployDmnResourceDefinitionResponse
+	39,  // 206: cluster.ZenService.DeployProcessDefinition:output_type -> cluster.DeployProcessDefinitionResponse
+	41,  // 207: cluster.ZenService.AllocateProcessDefinition:output_type -> cluster.AllocateProcessDefinitionResponse
+	44,  // 208: cluster.ZenService.GetProcessDefinitionVersions:output_type -> cluster.GetProcessDefinitionVersionsResponse
+	52,  // 209: cluster.ZenService.ActivateJob:output_type -> cluster.ActivateJobResponse
+	61,  // 210: cluster.ZenService.PublishMessage:output_type -> cluster.PublishMessageResponse
+	58,  // 211: cluster.ZenService.PublishMessageStartProcessInstance:output_type -> cluster.PublishMessageStartProcessInstanceResponse
+	55,  // 212: cluster.ZenService.SetMessageSubscriptionPointer:output_type -> cluster.SetMessageSubscriptionPointerResponse
+	57,  // 213: cluster.ZenService.FindActiveMessage:output_type -> cluster.FindActiveMessageResponse
+	63,  // 214: cluster.ZenService.CreateInstance:output_type -> cluster.CreateInstanceResponse
+	65,  // 215: cluster.ZenService.StartProcessInstanceOnElements:output_type -> cluster.StartInstanceOnElementIdsResponse
+	69,  // 216: cluster.ZenService.ModifyProcessInstance:output_type -> cluster.ModifyProcessInstanceResponse
+	70,  // 217: cluster.ZenService.DeleteProcessInstanceVariable:output_type -> cluster.DeleteProcessInstanceVariableResponse
+	71,  // 218: cluster.ZenService.CancelProcessInstance:output_type -> cluster.CancelProcessInstanceResponse
+	80,  // 219: cluster.ZenService.GetProcessInstances:output_type -> cluster.GetProcessInstancesResponse
+	81,  // 220: cluster.ZenService.GetChildProcessInstances:output_type -> cluster.GetChildProcessInstancesResponse
+	84,  // 221: cluster.ZenService.GetProcessInstance:output_type -> cluster.GetProcessInstanceResponse
+	87,  // 222: cluster.ZenService.GetProcessInstanceJobs:output_type -> cluster.GetProcessInstanceJobsResponse
+	85,  // 223: cluster.ZenService.GetDecisionInstance:output_type -> cluster.GetDecisionInstanceResponse
+	82,  // 224: cluster.ZenService.GetDecisionInstances:output_type -> cluster.GetDecisionInstancesResponse
+	96,  // 225: cluster.ZenService.GetJobs:output_type -> cluster.GetJobsResponse
+	94,  // 226: cluster.ZenService.GetJob:output_type -> cluster.GetJobResponse
+	89,  // 227: cluster.ZenService.GetFlowElementHistory:output_type -> cluster.GetFlowElementHistoryResponse
+	91,  // 228: cluster.ZenService.GetIncidents:output_type -> cluster.GetIncidentsResponse
+	161, // 229: cluster.ZenService.GetProcessInstanceMessageSubscriptions:output_type -> cluster.GetProcessInstanceMessageSubscriptionsResponse
+	163, // 230: cluster.ZenService.GetProcessInstanceTimerSubscriptions:output_type -> cluster.GetProcessInstanceTimerSubscriptionsResponse
+	165, // 231: cluster.ZenService.GetProcessInstanceErrorSubscriptions:output_type -> cluster.GetProcessInstanceErrorSubscriptionsResponse
+	98,  // 232: cluster.ZenService.ResolveIncident:output_type -> cluster.ResolveIncidentResponse
+	100, // 233: cluster.ZenService.SubscribeJob:output_type -> cluster.SubscribeJobResponse
+	46,  // 234: cluster.ZenService.CompleteJob:output_type -> cluster.CompleteJobResponse
+	48,  // 235: cluster.ZenService.FailJob:output_type -> cluster.FailJobResponse
+	50,  // 236: cluster.ZenService.ExtendJobLock:output_type -> cluster.ExtendJobLockResponse
+	102, // 237: cluster.ZenService.ReassignJob:output_type -> cluster.ReassignJobResponse
+	104, // 238: cluster.ZenService.AssignJobToAssignee:output_type -> cluster.AssignJobToAssigneeResponse
+	106, // 239: cluster.ZenService.UpdateJobRetries:output_type -> cluster.UpdateJobRetriesResponse
+	108, // 240: cluster.ZenService.GetJobFailures:output_type -> cluster.GetJobFailuresResponse
+	120, // 241: cluster.ZenService.GetProcessDefinitionStatistics:output_type -> cluster.GetProcessDefinitionStatisticsResponse
+	113, // 242: cluster.ZenService.GetProcessDefinitionElementStatistics:output_type -> cluster.GetProcessDefinitionElementStatisticsResponse
+	115, // 243: cluster.ZenService.GetProcessInstanceElementStatistics:output_type -> cluster.GetProcessInstanceElementStatisticsResponse
+	180, // [180:244] is the sub-list for method output_type
+	116, // [116:180] is the sub-list for method input_type
+	116, // [116:116] is the sub-list for extension type_name
+	116, // [116:116] is the sub-list for extension extendee
+	0,   // [0:116] is the sub-list for field type_name
 }
 
 func init() { file_zen_cluster_proto_init() }
@@ -12992,15 +13089,15 @@ func file_zen_cluster_proto_init() {
 	if File_zen_cluster_proto != nil {
 		return
 	}
-	file_zen_cluster_proto_msgTypes[58].OneofWrappers = []any{
+	file_zen_cluster_proto_msgTypes[59].OneofWrappers = []any{
 		(*CreateInstanceRequest_DefinitionKey)(nil),
 		(*CreateInstanceRequest_LatestProcessId)(nil),
 	}
-	file_zen_cluster_proto_msgTypes[122].OneofWrappers = []any{
+	file_zen_cluster_proto_msgTypes[123].OneofWrappers = []any{
 		(*RestoreChunk_Meta)(nil),
 		(*RestoreChunk_Data)(nil),
 	}
-	file_zen_cluster_proto_msgTypes[149].OneofWrappers = []any{
+	file_zen_cluster_proto_msgTypes[150].OneofWrappers = []any{
 		(*NodeCommandResponse_NodeChange)(nil),
 		(*NodeCommandResponse_NodePartitionChange)(nil),
 	}
@@ -13010,7 +13107,7 @@ func file_zen_cluster_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_zen_cluster_proto_rawDesc), len(file_zen_cluster_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   164,
+			NumMessages:   165,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

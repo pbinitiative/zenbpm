@@ -40,7 +40,11 @@ key, before creating it again.
 
 > ⚠️ **Upgrade note:** releases up to and including 1.10.0 answered this condition with `500` or `502`,
 > depending on the endpoint, and listings of a cluster which had not formed a partition yet with an empty page.
-> A client which retries on these statuses has to retry on `503`.
+> A client which retries on these statuses has to retry on `503`. While the nodes of a cluster are upgraded
+> one after the other, a node still on the older release does not know the answer of an upgraded one: it
+> answers `500` where it answered `502` for a job whose partition just changed its leader, and a worker
+> connected to it gets such a failure without `JOB_STREAM_ERROR_CODE_LEADER_UNAVAILABLE`. Keep retrying on
+> `500` and `502` until every node is upgraded.
 
 ## gRPC API
 

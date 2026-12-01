@@ -336,12 +336,7 @@ func (engine *ZenDmnEngine) saveDmnResourceDefinition(
 		dmnResourceDefinition.Version = latest.Version + 1
 	}
 
-	err = engine.persistence.SaveDmnResourceDefinition(ctx, dmnResourceDefinition)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to save decisionDefinition definition by id %s: %w", dmnResourceDefinition.Id, err)
-	}
-
-	resultDecisions := make([]runtime.DecisionDefinition, 0)
+	resultDecisions := make([]runtime.DecisionDefinition, 0, len(decisionDefinitions))
 	for _, decisionDefinition := range decisionDefinitions {
 		existingDefinitions, err := engine.persistence.GetDecisionDefinitionsById(ctx, decisionDefinition.Id)
 		if err != nil {
@@ -357,12 +352,23 @@ func (engine *ZenDmnEngine) saveDmnResourceDefinition(
 			}
 			decisionDefinition.Version = latest.Version + 1
 		}
+		resultDecisions = append(resultDecisions, decisionDefinition)
+	}
 
-		err = engine.persistence.SaveDecisionDefinition(ctx, decisionDefinition)
-		if err != nil {
+	// The resource and its decisions are written as one: a resource which is
+	// stored says its decisions are, which is what lets a deployment that is
+	// sent again (see sameContent above) be answered without writing anything.
+	batch := engine.persistence.NewBatch()
+	if err := batch.SaveDmnResourceDefinition(ctx, dmnResourceDefinition); err != nil {
+		return nil, nil, fmt.Errorf("failed to save decisionDefinition definition by id %s: %w", dmnResourceDefinition.Id, err)
+	}
+	for _, decisionDefinition := range resultDecisions {
+		if err := batch.SaveDecisionDefinition(ctx, decisionDefinition); err != nil {
 			return nil, nil, fmt.Errorf("failed to save decisionDefinition in decisionDefinition definition %s by id %s: %w", dmnResourceDefinition.Id, decisionDefinition.Id, err)
 		}
-		resultDecisions = append(resultDecisions, decisionDefinition)
+	}
+	if err := batch.Flush(ctx); err != nil {
+		return nil, nil, fmt.Errorf("failed to save dmn resource definition %s with its decision definitions: %w", dmnResourceDefinition.Id, err)
 	}
 
 	return &dmnResourceDefinition, resultDecisions, nil

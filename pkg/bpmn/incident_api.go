@@ -265,7 +265,7 @@ func (engine *Engine) ResolveIncident(ctx context.Context, key int64, options ..
 
 	batch, err := engine.NewEngineBatch(ctx, instance)
 	if err != nil {
-		return newEngineErrorf("failed to create engine batch")
+		return fmt.Errorf("%w: %w", newEngineErrorf("failed to create engine batch"), err)
 	}
 	defer func() {
 		if retErr != nil {
@@ -314,7 +314,7 @@ func (engine *Engine) ResolveIncident(ctx context.Context, key int64, options ..
 	}
 	jobs, err := engine.persistence.FindPendingProcessInstanceJobs(ctx, incident.ProcessInstanceKey)
 	if err != nil {
-		return newEngineErrorf("failed to find jobs for token key: %d", incident.Token.Key)
+		return fmt.Errorf("%w: %w", newEngineErrorf("failed to find jobs for token key: %d", incident.Token.Key), err)
 	}
 	// Checking for linked jobs as these need to be resolved as well
 	job, err := jobOfIncident(jobs, incident)

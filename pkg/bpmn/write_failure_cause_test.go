@@ -35,10 +35,52 @@ func TestAFailedWriteKeepsItsCause(t *testing.T) {
 	assert.ErrorIs(t, engine.JobAssignByKey(t.Context(), jobs[0].Key, new("jane")), store.failure)
 }
 
-// failingWriteStorage fails its writes with failure once that is set.
+// TestAFailedReadKeepsItsCause shows the same of a read: a store which is not
+// open (any more) is a passing condition as well.
+func TestAFailedReadKeepsItsCause(t *testing.T) {
+	store := &failingWriteStorage{Storage: inmemory.NewStorage()}
+	engine := NewEngine(EngineWithStorage(store))
+	process, err := engine.LoadFromFile(t.Context(), "./test-cases/incident-job-input-refresh.bpmn")
+	require.NoError(t, err)
+	instance, err := engine.CreateInstanceByKey(t.Context(), process.Key, map[string]any{"sourceValue": "original"})
+	require.NoError(t, err)
+	jobs, err := store.FindPendingProcessInstanceJobs(t.Context(), instance.ProcessInstance().Key)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	require.NoError(t, engine.JobFailByKey(t.Context(), jobs[0].Key, "expected incident", nil, nil, nil, nil, nil))
+	incidents, err := store.FindIncidentsByProcessInstanceKey(t.Context(), instance.ProcessInstance().Key)
+	require.NoError(t, err)
+	require.Len(t, incidents, 1)
+	jobKey := jobs[0].Key
+
+	store.jobReadFailure = errors.New("store not open")
+	assert.ErrorIs(t, engine.JobAssignByKey(t.Context(), jobKey, new("jane")), store.jobReadFailure)
+	assert.ErrorIs(t, engine.JobCompleteByKey(t.Context(), jobKey, nil), store.jobReadFailure)
+	assert.ErrorIs(t, engine.JobFailByKey(t.Context(), jobKey, "failed", nil, nil, nil, nil, nil), store.jobReadFailure)
+	assert.ErrorIs(t, engine.UpdateJobRetries(t.Context(), jobKey, 1, nil), store.jobReadFailure)
+	assert.ErrorIs(t, engine.ResolveIncident(t.Context(), incidents[0].Key), store.jobReadFailure)
+}
+
+// failingWriteStorage fails its writes with failure, and its reads of jobs
+// with jobReadFailure, once they are set.
 type failingWriteStorage struct {
 	*inmemory.Storage
-	failure error
+	failure        error
+	jobReadFailure error
+}
+
+func (s *failingWriteStorage) FindJobByJobKey(ctx context.Context, jobKey int64) (runtime.Job, error) {
+	if s.jobReadFailure != nil {
+		return runtime.Job{}, s.jobReadFailure
+	}
+	return s.Storage.FindJobByJobKey(ctx, jobKey)
+}
+
+func (s *failingWriteStorage) FindPendingProcessInstanceJobs(ctx context.Context, processInstanceKey int64) ([]runtime.Job, error) {
+	if s.jobReadFailure != nil {
+		return nil, s.jobReadFailure
+	}
+	return s.Storage.FindPendingProcessInstanceJobs(ctx, processInstanceKey)
 }
 
 func (s *failingWriteStorage) NewBatch() storage.Batch {

@@ -4,6 +4,7 @@ package cluster
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -157,11 +158,22 @@ func (l *answerLog) record(probes []probe) bool {
 		}
 		l.counts[answer]++
 		allServed = allServed && err == nil && status == p.served
-		if err != nil || (status != p.served && status != http.StatusServiceUnavailable) {
+		switch {
+		case err != nil:
+			l.unexpected[answer] = string(body)
+		case status == p.served:
+		case status != http.StatusServiceUnavailable || !isUnavailableError(body):
 			l.unexpected[answer] = string(body)
 		}
 	}
 	return allServed
+}
+
+// isUnavailableError reports whether body is the error a 503 of the API
+// carries.
+func isUnavailableError(body []byte) bool {
+	var apiError zenclient.Error
+	return json.Unmarshal(body, &apiError) == nil && apiError.Code == "UNAVAILABLE"
 }
 
 func (l *answerLog) assertOnlyServedOr503(t *testing.T) {

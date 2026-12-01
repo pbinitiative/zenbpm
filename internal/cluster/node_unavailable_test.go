@@ -105,6 +105,7 @@ func TestABadRequestStaysOneWhileThePartitionIsUnavailable(t *testing.T) {
 	for name, op := range map[string]operation{
 		"a key which is none":   {method: http.MethodGet, path: "/v1/process-definitions/0"},
 		"a malformed model":     {method: http.MethodPost, path: "/v1/process-definitions", contentType: "application/octet-stream", body: []byte("no model")},
+		"a malformed decision":  {method: http.MethodPost, path: "/v1/dmn-resource-definitions", contentType: "application/octet-stream", body: []byte("no model")},
 		"a missing job retries": {method: http.MethodPost, path: "/v1/jobs/4096/retries", contentType: "application/json", body: []byte("{}")},
 	} {
 		t.Run(name, func(t *testing.T) {

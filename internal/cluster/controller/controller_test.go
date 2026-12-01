@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getsentry/sentry-go"
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/raft"
 	"github.com/pbinitiative/zenbpm/internal/cluster/client"
@@ -551,6 +552,7 @@ func TestControllerRejoinsPartitionStuckInInitializing(t *testing.T) {
 }
 
 func TestControllerMarksPersistentlyBrokenPartitionAsError(t *testing.T) {
+	tracked := trackedErrors(t)
 	tStore, clientMgr, mux := setupControllerTestCluster(t)
 	controller, err := NewController(mux, config.Cluster{
 		PartitionRetryDelay: time.Millisecond,
@@ -575,6 +577,33 @@ func TestControllerMarksPersistentlyBrokenPartitionAsError(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return controller.store.ClusterState().Nodes[tStore.id].Partitions[1].State == state.NodePartitionStateError
 	}, 5*time.Second, 10*time.Millisecond)
+
+	// requests which need the partition are answered as unavailable, which is
+	// not reported, so giving the partition up is, once
+	require.Len(t, tracked, 1)
+	event := <-tracked
+	require.NotEmpty(t, event.Exception)
+	assert.Contains(t, event.Exception[len(event.Exception)-1].Value, "stays in state ERROR until the node is restarted")
+}
+
+// trackedErrors makes error tracking record into the channel returned for the
+// time of the test.
+func trackedErrors(t *testing.T) <-chan *sentry.Event {
+	t.Helper()
+	events := make(chan *sentry.Event, 16)
+	client, err := sentry.NewClient(sentry.ClientOptions{
+		Dsn: "https://public@example.com/1",
+		BeforeSend: func(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
+			events <- event
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	hub := sentry.CurrentHub()
+	previous := hub.Client()
+	hub.BindClient(client)
+	t.Cleanup(func() { hub.BindClient(previous) })
+	return events
 }
 
 // TestRestoringFlagStopsEngines verifies that while a restore operation gates

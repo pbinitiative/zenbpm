@@ -98,10 +98,17 @@ a failure of the engine or the database with `partition.Failure`; both leave eve
 `CLUSTER_ERROR` (502) or `TECHNICAL_ERROR` (500). An error of the engine has to carry its cause (`%w` or
 `errors.Join`), otherwise a lost lead cannot be recognised and is answered with `500`.
 
-One `UNAVAILABLE` is not such a partition: a deployment whose timer expressions the node could not check
-(`bpmn.ErrTimerExpressionsNotChecked`). It is answered with 503 as well, as the same request is accepted later,
-but `createProcessDefinitionErrorResponse` reports it to error tracking, as it may take a restart of the node
-to end.
+A deployment has two `UNAVAILABLE` of its own, which are not such a partition and are answered with 503 as
+well, as the same request is accepted later. An allocation the cluster leader could not confirm, or refused
+because a member has not announced its version yet (`AllocateProcessDefinition`), passes like a partition does,
+when the leader is known again or the member is back or upgraded, and is not reported either. A deployment whose
+timer expressions the node could not check (`bpmn.ErrTimerExpressionsNotChecked`) is the one
+`createProcessDefinitionErrorResponse` reports to error tracking, as it may take a restart of the node to end.
+
+A partition whose initialization failed for good (`NodePartitionStateError`) is not told apart from one which is
+still initializing: requests which need it are answered with 503 until the node is restarted. So that this does
+not go unnoticed, the controller reports it to error tracking once, when it gives the partition up
+(`recordInitializationFailure`).
 
 A 503 to a mutation does not say that nothing was written: a leader which loses its lead while it writes, or the
 connection to it, may have committed the write. Do not repeat the mutation inside the engine unless it is

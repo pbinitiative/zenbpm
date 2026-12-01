@@ -846,6 +846,11 @@ func (s *Server) GetProcessDefinitionVersions(ctx context.Context, req *proto.Ge
 		if partition.IsUnavailable(err) {
 			return nil, status.Errorf(codes.Unavailable, "partition %d cannot answer a linearizable read on this node", req.GetPartitionId())
 		}
+		if s.controller.PartitionQueries(ctx, req.GetPartitionId()) == nil {
+			// a leader which has not completed its initialization may still
+			// lack the schema: the read fails until it has, which passes
+			return nil, status.Errorf(codes.Unavailable, "partition %d is not initialized on this node yet", req.GetPartitionId())
+		}
 		return nil, status.Errorf(codes.Internal, "failed to list process definition versions of partition %d", req.GetPartitionId())
 	}
 	resp := &proto.GetProcessDefinitionVersionsResponse{Versions: make([]*proto.ProcessDefinitionVersion, 0, len(versions))}

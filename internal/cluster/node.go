@@ -438,21 +438,23 @@ func (node *ZenNode) deployDmnResourceDefinitionToPartitionOnce(
 }
 
 func (node *ZenNode) getDmnResourceDefinitionKeyByBytes(ctx context.Context, data []byte) (int64, error) {
-	db, err := node.GetReadOnlyDB(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("failed to get database for dmn resource definition key lookup: %w", err)
-	}
-
 	// Parse and validate the payload before any reuse lookup so the latest-definition
 	// comparison (and any validation errors) apply to every deployment. Looking up by
 	// raw checksum first would let an older version be reused after a newer one was
 	// deployed with different content, silently skipping the required new version.
+	// It also comes before the database: a resource which is refused is a bad
+	// request whether or not a partition can serve at the moment.
 	var definition dmnmodel.TDefinitions
 	if err := xml.Unmarshal(data, &definition); err != nil {
 		return 0, zenerr.BadRequest(fmt.Errorf("failed to unmarshal DMN data: %w", err))
 	}
 	if definition.Id == "" {
 		return 0, zenerr.BadRequest(fmt.Errorf("DMN resource definition ID is empty"))
+	}
+
+	db, err := node.GetReadOnlyDB(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("failed to get database for dmn resource definition key lookup: %w", err)
 	}
 
 	latest, err := db.Queries.FindLatestDmnResourceDefinitionById(ctx, definition.Id)

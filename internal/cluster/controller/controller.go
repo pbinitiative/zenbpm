@@ -23,6 +23,7 @@ import (
 	"github.com/pbinitiative/zenbpm/internal/cluster/state"
 	"github.com/pbinitiative/zenbpm/internal/cluster/zenerr"
 	"github.com/pbinitiative/zenbpm/internal/config"
+	"github.com/pbinitiative/zenbpm/internal/errortracking"
 	"github.com/pbinitiative/zenbpm/internal/safego"
 	"github.com/pbinitiative/zenbpm/internal/sql"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn"
@@ -762,7 +763,7 @@ func (c *Controller) handlePartitionStateInitializing(partitionID uint32) {
 	if isLeader && partitionNode.Engine == nil {
 		if err := c.startPartitionEngine(c.lifecycleCtx, partitionID, partitionNode); err != nil {
 			c.logger.Error(fmt.Sprintf("Failed to initialize engine for partition %d, keeping partition in state %s", partitionID, state.NodePartitionStateInitializing), "err", err)
-			c.recordInitializationFailure(partitionID, proto.Role_ROLE_TYPE_LEADER)
+			c.recordInitializationFailure(partitionID, proto.Role_ROLE_TYPE_LEADER, err)
 			return
 		}
 	}
@@ -927,7 +928,13 @@ func (c *Controller) resetPartitionRetry(partitionID uint32) {
 	c.retryMu.Unlock()
 }
 
-func (c *Controller) recordInitializationFailure(partitionID uint32, role proto.Role) {
+// recordInitializationFailure counts a failed initialization of the partition,
+// cause being what failed, and retries it. After maxInitializationAttempts the
+// partition is given up as ERROR until the node is restarted. Requests which
+// need it are answered as unavailable all the while, a condition the API calls
+// a passing one and does not report, so that this one does not pass by itself
+// is reported here, once.
+func (c *Controller) recordInitializationFailure(partitionID uint32, role proto.Role, cause error) {
 	c.retryMu.Lock()
 	c.initializationFailures[partitionID]++
 	failures := c.initializationFailures[partitionID]
@@ -935,6 +942,10 @@ func (c *Controller) recordInitializationFailure(partitionID uint32, role proto.
 	if failures < maxInitializationAttempts {
 		c.schedulePartitionRetry(partitionID, "partition-initializing-retry")
 		return
+	}
+	if failures == maxInitializationAttempts {
+		errortracking.CaptureUnexpected(c.lifecycleCtx, "", fmt.Errorf(
+			"partition %d failed to initialize %d times and stays in state ERROR until the node is restarted: %w", partitionID, failures, cause))
 	}
 	if err := c.reportPartitionState(partitionID, proto.NodePartitionState_NODE_PARTITION_STATE_ERROR, role); err != nil {
 		c.logger.Warn("Failed to mark persistently broken partition as ERROR", "partitionId", partitionID, "err", err)

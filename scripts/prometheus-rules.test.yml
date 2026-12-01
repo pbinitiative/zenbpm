@@ -1,0 +1,65 @@
+# Unit tests for scripts/prometheus-rules.yml, run by `make test-alert-rules`
+# (promtool test rules).
+
+rule_files:
+  - prometheus-rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # Three replicas of partition 1, each scraped as its own target, observe the
+  # same five leader changes: the alert fires once for the partition, not once
+  # per replica.
+  - name: RaftLeaderFlapping fires on genuine leader changes
+    interval: 1m
+    input_series:
+      - series: 'partition_leader_changes_total{job="zenbpm",cluster="dev",instance="zenbpm-0",node_id="node-1",partition="1"}'
+        values: '0 0 1 2 3 4 5 5 5 5 5 5'
+      - series: 'partition_leader_changes_total{job="zenbpm",cluster="dev",instance="zenbpm-1",node_id="node-2",partition="1"}'
+        values: '7 7 8 9 10 11 12 12 12 12 12 12'
+      - series: 'partition_leader_changes_total{job="zenbpm",cluster="dev",instance="zenbpm-2",node_id="node-3",partition="1"}'
+        values: '2 2 3 4 5 6 7 7 7 7 7 7'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RaftLeaderFlapping
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cluster: dev
+              partition: "1"
+            exp_annotations:
+              summary: "More than 3 leader changes in 10m on partition 1"
+              description: "Frequent leader elections indicate network instability or resource starvation."
+
+  # The setup from issue #875: one shared endpoint routes each scrape to another
+  # node, so every node's series is present on every third scrape only and is
+  # marked stale in between. The nodes count different totals since their
+  # start, yet no leader changes: node_id keeps the counters apart, so the
+  # alternation is not taken for counter resets.
+  - name: RaftLeaderFlapping stays silent while scrapes alternate between nodes
+    interval: 1m
+    input_series:
+      - series: 'partition_leader_changes_total{job="zenbpm",instance="zenbpm.dev",node_id="node-1",partition="1"}'
+        values: '1 stale _ 1 stale _ 1 stale _ 1 stale _'
+      - series: 'partition_leader_changes_total{job="zenbpm",instance="zenbpm.dev",node_id="node-2",partition="1"}'
+        values: '_ 2 stale _ 2 stale _ 2 stale _ 2 stale'
+      - series: 'partition_leader_changes_total{job="zenbpm",instance="zenbpm.dev",node_id="node-3",partition="1"}'
+        values: 'stale _ 1 stale _ 1 stale _ 1 stale _ 1'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RaftLeaderFlapping
+        exp_alerts: []
+
+  # A restarted node starts its counter from zero again; one leader change
+  # after the restart is not flapping.
+  - name: RaftLeaderFlapping ignores a counter reset after a node restart
+    interval: 1m
+    input_series:
+      - series: 'partition_leader_changes_total{job="zenbpm",cluster="dev",instance="zenbpm-0",node_id="node-1",partition="1"}'
+        values: '4 4 4 0 0 1 1 1 1 1 1 1'
+      - series: 'partition_leader_changes_total{job="zenbpm",cluster="dev",instance="zenbpm-1",node_id="node-2",partition="1"}'
+        values: '4 4 4 4 4 5 5 5 5 5 5 5'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RaftLeaderFlapping
+        exp_alerts: []

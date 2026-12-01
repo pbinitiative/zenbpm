@@ -58,6 +58,28 @@ func TestShouldRecordLeaderChange(t *testing.T) {
 	}
 }
 
+func TestRecordLeaderChangeLabelsTheCountWithPartitionAndNode(t *testing.T) {
+	counter := &cdcRecordingCounter{}
+	zpn := &ZenPartitionNode{
+		PartitionId: 3,
+		config:      &config.RqLite{NodeID: "node-2"},
+		metrics:     partitionMetrics{leaderChanges: counter},
+	}
+
+	zpn.recordLeaderChange(context.Background())
+
+	measurements := counter.recorded()
+	require.Len(t, measurements, 1)
+	assert.Equal(t, int64(1), measurements[0].value)
+	requireCDCMetricsAttributes(t, measurements[0].attrs, 3, "node-2")
+}
+
+func TestRecordLeaderChangeWithoutCounterDoesNothing(t *testing.T) {
+	zpn := &ZenPartitionNode{config: &config.RqLite{NodeID: "node-2"}}
+
+	assert.NotPanics(t, func() { zpn.recordLeaderChange(context.Background()) })
+}
+
 func TestRaftLogSizeBytesReturnsZeroWhenLogIsMissing(t *testing.T) {
 	zpn := &ZenPartitionNode{config: &config.RqLite{DataPath: t.TempDir()}}
 

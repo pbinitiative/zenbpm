@@ -161,8 +161,13 @@ groups:
           description: "Instances started per second dropped more than 80% compared to one hour ago. Check upstream callers and cluster health."
 
       # A-T9: raft instability
+      # Every replica of a partition counts the same leader change under its
+      # own node_id, so max by(partition) reports each change once. The rule
+      # relies on per-node counters: scrape every node as its own target (see
+      # docs/reference/observability.md), never through a load balancer, which
+      # would merge the nodes into one series that seems to reset and grow.
       - alert: RaftLeaderFlapping
-        expr: increase(partition_leader_changes_total[10m]) > 3
+        expr: max by(cluster, partition) (increase(partition_leader_changes_total[10m])) > 3
         labels:
           severity: warning
         annotations:

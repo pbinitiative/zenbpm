@@ -290,6 +290,8 @@ var exampleKey = regexp.MustCompile(`\b45035996273\d{5}\b`)
 
 func exampleBody(t *testing.T, operationID string, body *openapi3.RequestBody) (string, []byte) {
 	t.Helper()
+	// the operation ids are those of the spec the generated server embeds,
+	// which start with a capital whatever openapi/api.yaml spells
 	models := map[string]string{
 		"CreateProcessDefinition":     "../../pkg/bpmn/test-cases/simple_task.bpmn",
 		"CreateDmnResourceDefinition": "../../pkg/dmn/test-data/bulk-evaluation-test/can-autoliquidate-rule.dmn",

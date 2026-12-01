@@ -1555,7 +1555,8 @@ func (s *Server) GetProcessInstances(ctx context.Context, req *proto.GetProcessI
 		}
 		parentTokens, err := queries.GetTokens(ctx, parentTokenKeys)
 		if err != nil {
-			return nil, err
+			err := partition.FailureOf(err, fmt.Errorf("failed to find parent tokens of process instances with definition key %d", req.DefinitionKey))
+			return &proto.GetProcessInstancesResponse{Error: err.ToProtoError()}, nil
 		}
 		parentTokensMap := make(map[int64]sql.ExecutionToken, len(parentTokens))
 		for i := range parentTokens {

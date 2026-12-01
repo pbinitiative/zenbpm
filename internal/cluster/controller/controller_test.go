@@ -583,9 +583,15 @@ func TestControllerMarksPersistentlyBrokenPartitionAsError(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond)
 
 	// requests which need the partition are answered as unavailable, which is
-	// not reported, so giving the partition up is, once
-	require.Len(t, tracked, 1)
-	event := <-tracked
+	// not reported, so giving the partition up is, once. The report follows
+	// the recording of the state, so it is waited for
+	var event *sentry.Event
+	select {
+	case event = <-tracked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the partition which was given up was not reported to error tracking")
+	}
+	assert.Empty(t, tracked, "the partition is reported once")
 	require.NotEmpty(t, event.Exception)
 	message := event.Exception[len(event.Exception)-1].Value
 	assert.Contains(t, message, "stays in state ERROR until the node is restarted")

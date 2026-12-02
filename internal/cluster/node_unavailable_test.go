@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -312,8 +314,10 @@ func exampleBody(t *testing.T, operationID string, body *openapi3.RequestBody) (
 		if example == nil {
 			example = media.Example
 		}
-		for _, named := range media.Examples {
-			example = named.Value.Value
+		// of several named examples the first by name, so that every run
+		// sends the same body
+		if names := slices.Sorted(maps.Keys(media.Examples)); len(names) > 0 {
+			example = media.Examples[names[0]].Value.Value
 		}
 		if example == nil {
 			example = map[string]any{}

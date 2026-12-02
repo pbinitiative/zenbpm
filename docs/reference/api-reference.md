@@ -38,6 +38,13 @@ a request whose outcome is unknown: completing a job, for example, is idempotent
 `deliveryToken`. Creating a process instance is not, so check for the instance, for example by its business
 key, before creating it again.
 
+Finding the instance shows that it was created, provided it can be told apart from earlier instances with the
+same business key. Not finding it shows nothing: the listing may be answered by a node which has not applied
+the change yet, and a change which was under way when the partition lost its leader may be applied by the next
+leader only after the check. Creating the instance again can therefore leave two instances with the same
+business key. Checking again later lowers that risk but does not remove it, and nothing in the API makes the
+creation idempotent: repeat it only where a second instance can be tolerated, or cancelled once it is found.
+
 > ⚠️ **Upgrade note:** releases up to and including 1.10.0 answered this condition with `500` or `502`,
 > depending on the endpoint, and listings of a cluster which had not formed a partition yet with an empty page.
 > A client which retries on these statuses has to retry on `503`. While the nodes of a cluster are upgraded

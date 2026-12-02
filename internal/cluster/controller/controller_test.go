@@ -553,50 +553,102 @@ func TestControllerRejoinsPartitionStuckInInitializing(t *testing.T) {
 }
 
 func TestControllerMarksPersistentlyBrokenPartitionAsError(t *testing.T) {
-	tracked := trackedErrors(t)
-	tStore, clientMgr, mux := setupControllerTestCluster(t)
-	// the first attempts to record the state fail: the partition is then
-	// initialized again, and is not reported as given up before it is
-	tStore.refusedErrorStates = 2
-	controller, err := NewController(mux, config.Cluster{
-		PartitionRetryDelay: time.Millisecond,
-		NodeId:              tStore.id, Addr: tStore.addr, Adv: tStore.addr,
-		Raft: config.ClusterRaft{
-			Dir: t.TempDir(), JoinAttempts: 2, JoinInterval: 100 * time.Millisecond,
-			JoinAddresses: []string{tStore.addr}, BootstrapExpect: 1, BootstrapExpectTimeout: time.Second,
+	for name, test := range map[string]struct {
+		failWrites       func(*ControllerTestStore)
+		reportedFailures int
+	}{
+		// the partition is then initialized again, and is not reported as
+		// given up before the state is recorded
+		"the first writes of the state fail": {
+			failWrites:       func(s *ControllerTestStore) { s.refusedErrorStates = 2 },
+			reportedFailures: maxInitializationAttempts + 2,
 		},
-		Persistence: config.Persistence{Migration: config.Migration{Dir: writeBrokenMigrationFixture(t)}},
-	})
-	require.NoError(t, err)
-	require.NoError(t, controller.Start(tStore, clientMgr))
-	t.Cleanup(func() { assert.NoError(t, controller.Stop()) })
-	tStore.setNode(state.Node{
-		Id: tStore.id, Addr: tStore.addr, Suffrage: raft.Voter,
-		State: state.NodeStateStarted, Role: state.RoleLeader,
-		Partitions: map[uint32]state.NodePartition{},
-	})
+		// as when the answer of the cluster leader is lost: the partition is
+		// reported by the pass which finds the state recorded
+		"the state is recorded but its write answered as failed": {
+			failWrites:       func(s *ControllerTestStore) { s.unacknowledgedErrorStates = 1 },
+			reportedFailures: maxInitializationAttempts,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tracked := trackedErrors(t)
+			tStore, clientMgr, mux := setupControllerTestCluster(t)
+			test.failWrites(tStore)
+			controller, err := NewController(mux, config.Cluster{
+				PartitionRetryDelay: time.Millisecond,
+				NodeId:              tStore.id, Addr: tStore.addr, Adv: tStore.addr,
+				Raft: config.ClusterRaft{
+					Dir: t.TempDir(), JoinAttempts: 2, JoinInterval: 100 * time.Millisecond,
+					JoinAddresses: []string{tStore.addr}, BootstrapExpect: 1, BootstrapExpectTimeout: time.Second,
+				},
+				Persistence: config.Persistence{Migration: config.Migration{Dir: writeBrokenMigrationFixture(t)}},
+			})
+			require.NoError(t, err)
+			require.NoError(t, controller.Start(tStore, clientMgr))
+			t.Cleanup(func() { assert.NoError(t, controller.Stop()) })
+			tStore.setNode(state.Node{
+				Id: tStore.id, Addr: tStore.addr, Suffrage: raft.Voter,
+				State: state.NodeStateStarted, Role: state.RoleLeader,
+				Partitions: map[uint32]state.NodePartition{},
+			})
 
-	controller.ClusterStateChangeNotification(t.Context())
+			controller.ClusterStateChangeNotification(t.Context())
 
-	require.Eventually(t, func() bool {
-		return controller.store.ClusterState().Nodes[tStore.id].Partitions[1].State == state.NodePartitionStateError
-	}, 5*time.Second, 10*time.Millisecond)
+			require.Eventually(t, func() bool {
+				return controller.store.ClusterState().Nodes[tStore.id].Partitions[1].State == state.NodePartitionStateError
+			}, 5*time.Second, 10*time.Millisecond)
 
-	// requests which need the partition are answered as unavailable, which is
-	// not reported, so giving the partition up is, once. The report follows
-	// the recording of the state, so it is waited for
-	var event *sentry.Event
-	select {
-	case event = <-tracked:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the partition which was given up was not reported to error tracking")
+			// requests which need the partition are answered as unavailable, which is
+			// not reported, so giving the partition up is, once. The report follows
+			// the recording of the state, so it is waited for
+			var event *sentry.Event
+			select {
+			case event = <-tracked:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the partition which was given up was not reported to error tracking")
+			}
+			require.NotEmpty(t, event.Exception)
+			message := event.Exception[len(event.Exception)-1].Value
+			assert.Contains(t, message, "stays in state ERROR until the node is restarted")
+			assert.Contains(t, message, fmt.Sprintf("failed to initialize %d times", test.reportedFailures),
+				"the partition is reported when its state is recorded, not when it is first given up")
+			assert.Contains(t, message, "9999_broken.up.sql", "the report says what the initialization failed with")
+
+			// a later pass finds the state recorded as well
+			controller.ClusterStateChangeNotification(t.Context())
+			assert.Empty(t, tracked, "the partition is reported once")
+		})
 	}
-	assert.Empty(t, tracked, "the partition is reported once")
+}
+
+// TestControllerReportsNoPartitionItStillInitializesAsGivenUp covers a pass
+// which read the cluster state before other passes moved the partition on: it
+// still finds the ERROR of the previous process, while this one initializes
+// the partition again.
+func TestControllerReportsNoPartitionItStillInitializesAsGivenUp(t *testing.T) {
+	tracked := trackedErrors(t)
+	tStore, clientMgr, _ := setupControllerTestCluster(t)
+	controller, err := NewController(nil, config.Cluster{PartitionRetryDelay: time.Hour, NodeId: tStore.id})
+	require.NoError(t, err)
+	controller.store = tStore
+	controller.client = clientMgr
+	t.Cleanup(func() { assert.NoError(t, controller.Stop()) })
+	cause := errors.New("the migration failed")
+
+	controller.recordInitializationFailure(1, proto.Role_ROLE_TYPE_LEADER, cause)
+	controller.handlePartitionStateError(1)
+
+	assert.Empty(t, tracked, "a partition which is still initialized is not given up")
+
+	// the report of the partition is not lost by that pass
+	for range maxInitializationAttempts - 1 {
+		controller.recordInitializationFailure(1, proto.Role_ROLE_TYPE_LEADER, cause)
+	}
+	require.Equal(t, state.NodePartitionStateError, tStore.ClusterState().Nodes[tStore.id].Partitions[1].State)
+	require.Len(t, tracked, 1, "the partition is reported when it is given up")
+	event := <-tracked
 	require.NotEmpty(t, event.Exception)
-	message := event.Exception[len(event.Exception)-1].Value
-	assert.Contains(t, message, "stays in state ERROR until the node is restarted")
-	assert.Contains(t, message, fmt.Sprintf("failed to initialize %d times", maxInitializationAttempts+2),
-		"the partition is reported when its state is recorded, not when it is first given up")
+	assert.Contains(t, event.Exception[len(event.Exception)-1].Value, fmt.Sprintf("failed to initialize %d times", maxInitializationAttempts))
 }
 
 // trackedErrors makes error tracking record into the channel returned for the
@@ -921,6 +973,9 @@ type ControllerTestStore struct {
 	// refusedErrorStates is how many writes of the partition state ERROR
 	// fail before they are recorded
 	refusedErrorStates int
+	// unacknowledgedErrorStates is how many writes of the partition state
+	// ERROR are recorded, yet answered as failed
+	unacknowledgedErrorStates int
 }
 
 // Addr implements ControlledStore.
@@ -1013,6 +1068,10 @@ func (c *ControllerTestStore) WritePartitionChange(change *proto.NodePartitionCh
 	}
 	tStore := controllerTestFsmStore{clusterState: *c.clusterState.DeepCopy(), leaderID: c.id}
 	c.clusterState = store.FsmApplyPartitionChange(tStore, change)
+	if change.GetState() == proto.NodePartitionState_NODE_PARTITION_STATE_ERROR && c.unacknowledgedErrorStates > 0 {
+		c.unacknowledgedErrorStates--
+		return errors.New("the answer to the recorded partition state was lost")
+	}
 	return nil
 }
 

@@ -36,9 +36,11 @@ func TestRequestsWhileTheClusterStartsAnswer503(t *testing.T) {
 	answers.assertOnlyServedOr503(t)
 }
 
-// TestRequestsDuringPartitionLeaderFailoverAnswer503 kills the leader of the
-// partition and sends reads and mutations to a surviving node until all of
-// them are served again, and expects 503 until then.
+// TestRequestsDuringPartitionLeaderFailoverAnswer503 cuts the leader of the
+// partition off, then kills it, and sends reads and mutations to a surviving
+// node until all of them are served again. It expects 503 until then. While
+// the leader is cut off, every request which needs it has to be answered so;
+// once it is killed, a successor may serve before the next request.
 func TestRequestsDuringPartitionLeaderFailoverAnswer503(t *testing.T) {
 	tc := NewTestCluster(t, 3)
 	defer tc.Teardown(t)
@@ -64,17 +66,34 @@ func TestRequestsDuringPartitionLeaderFailoverAnswer503(t *testing.T) {
 	probes := failoverProbes(survivor, definitionKey, instanceKey, jobKey)
 	answers := newAnswerLog()
 
+	// KillNode cuts the leader off and stops it at once, and a node which
+	// stops hands the lead of its partition over first: the successor may
+	// serve before any request met the partition without a leader. So the
+	// requests are sent once between the two. Cut off, the leader keeps the
+	// lead, as its proxy refuses the connections to it but not its own to the
+	// others, and the survivor goes on sending it what needs the leader
+	tc.NodeByID(partitionLeader).Proxy.Blackhole()
+	answers.record(probes)
+	status, err := getStatus(survivor)
+	require.NoError(t, err)
+	require.Equal(t, partitionLeader, status.Partitions["1"].LeaderID,
+		"the survivor must still take the node which was cut off for the leader, to have sent it the requests")
+	for _, name := range probesOfTheLeader {
+		assert.Positive(t, answers.unavailable[name], "%q needs the leader, which cannot be reached", name)
+	}
+	t.Logf("while the leader was cut off, node %s answered %v", survivor.ID, answers.counts)
+
 	tc.KillNode(t, partitionLeader)
 
 	require.Eventually(t, func() bool {
 		// the survivor may serve requests until it learns of the failure, so
-		// being served counts once another node leads the partition
+		// being served counts once another node is known to lead the partition
 		status, err := getStatus(survivor)
-		newLeader := err == nil && status.Partitions["1"].LeaderID != partitionLeader
+		newLeader := err == nil && status.Partitions["1"].LeaderID != "" && status.Partitions["1"].LeaderID != partitionLeader
 		return answers.record(probes) && newLeader
 	}, 120*time.Second, 50*time.Millisecond, "every request must be served once the partition has a new leader")
 
-	t.Logf("node %s answered %v", survivor.ID, answers.counts)
+	t.Logf("in all, node %s answered %v", survivor.ID, answers.counts)
 	answers.assertOnlyServedOr503(t)
 }
 
@@ -131,18 +150,24 @@ func failoverProbes(n *TestNode, definitionKey, instanceKey, jobKey int64) []pro
 	}
 }
 
+// probesOfTheLeader name the failoverProbes only the leader of the partition
+// can answer. A follower or the node asked answers the others.
+var probesOfTheLeader = []string{"create process instance", "assign job", "resolve unknown incident"}
+
 // unknownKeyInPartitionOne is a key of partition 1 which names nothing.
 const unknownKeyInPartitionOne int64 = 1<<12 | 7
 
-// answerLog counts the answers to probes and keeps the latest body of each
-// answer which was neither the expected one nor 503.
+// answerLog counts the answers to probes, by answer and the 503 of the API by
+// probe, and keeps the latest body of each answer which was neither the
+// expected one nor that 503.
 type answerLog struct {
-	counts     map[string]int
-	unexpected map[string]string
+	counts      map[string]int
+	unavailable map[string]int
+	unexpected  map[string]string
 }
 
 func newAnswerLog() *answerLog {
-	return &answerLog{counts: map[string]int{}, unexpected: map[string]string{}}
+	return &answerLog{counts: map[string]int{}, unavailable: map[string]int{}, unexpected: map[string]string{}}
 }
 
 // record sends every probe once and reports whether all of them were served.
@@ -162,7 +187,9 @@ func (l *answerLog) record(probes []probe) bool {
 		case err != nil:
 			l.unexpected[answer] = string(body)
 		case status == p.served:
-		case status != http.StatusServiceUnavailable || !isUnavailableError(body):
+		case status == http.StatusServiceUnavailable && isUnavailableError(body):
+			l.unavailable[p.name]++
+		default:
 			l.unexpected[answer] = string(body)
 		}
 	}

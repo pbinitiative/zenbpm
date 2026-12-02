@@ -3378,7 +3378,9 @@ components:
         may have been applied before the partition became unavailable. Whether the request can be
         repeated safely is what the description of the operation says about a request whose outcome is
         unknown, as after a timeout; where it does not say the request is idempotent, check its effect
-        before repeating it.
+        before repeating it. Not finding the effect does not prove that the request had none: a read
+        may be answered by a node which has not applied the change yet, and the change may still be
+        applied after the read.
       content:
         application/json:
           schema:

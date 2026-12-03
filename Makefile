@@ -314,6 +314,10 @@ stop-monitoring:
 	@docker stop jaeger
 	@docker stop node-exporter
 
+.PHONY: test-alert-rules
+test-alert-rules: ## Unit-test the Prometheus alert rules with promtool
+	@docker run --rm -v ./scripts:/scripts:ro --entrypoint promtool prom/prometheus test rules /scripts/prometheus-rules.test.yml
+
 .PHONY: test
 test: ## Run tests
 	export PROFILE=TEST; \

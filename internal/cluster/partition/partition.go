@@ -116,7 +116,7 @@ func (zpn *ZenPartitionNode) createMetrics() {
 	if err != nil {
 		zpn.logger.Error("Failed to register meter for dbSize", "err", err)
 	}
-	zpn.metrics.leaderChanges, err = otel.Meter(partitionMeter).Int64Counter("partition_leader_changes", metric.WithDescription("Number of partition raft leader changes observed by this node"))
+	zpn.metrics.leaderChanges, err = otel.Meter(partitionMeter).Int64Counter("partition_leader_changes", metric.WithDescription("Number of partition raft leader changes observed by the node named by the node_id label"))
 	if err != nil {
 		zpn.logger.Error("Failed to register meter for leaderChanges", "err", err)
 	}
@@ -676,10 +676,8 @@ func (zpn *ZenPartitionNode) observe() (closeCh, doneCh chan struct{}) {
 					}
 				case raft.LeaderObservation:
 					newLeaderID := string(signal.LeaderID)
-					if zpn.metrics.leaderChanges != nil && shouldRecordLeaderChange(lastObservedLeaderID, newLeaderID) {
-						zpn.metrics.leaderChanges.Add(context.Background(), 1, metric.WithAttributes(
-							attribute.Int64("partition", int64(zpn.PartitionId)),
-						))
+					if shouldRecordLeaderChange(lastObservedLeaderID, newLeaderID) {
+						zpn.recordLeaderChange(context.Background())
 					}
 					if newLeaderID != "" {
 						lastObservedLeaderID = newLeaderID
@@ -715,6 +713,28 @@ func (zpn *ZenPartitionNode) observe() (closeCh, doneCh chan struct{}) {
 
 func shouldRecordLeaderChange(previousLeaderID, newLeaderID string) bool {
 	return previousLeaderID != "" && newLeaderID != "" && previousLeaderID != newLeaderID
+}
+
+// recordLeaderChange counts a partition leader change observed by this node.
+// Every replica observes the same change, and the node_id label keeps each
+// replica's counter a series of its own: scraped through a shared endpoint
+// (a load balancer, an Ingress) the counters of different nodes would
+// otherwise merge into one series that seems to reset and grow again.
+func (zpn *ZenPartitionNode) recordLeaderChange(ctx context.Context) {
+	if zpn.metrics.leaderChanges == nil {
+		return
+	}
+	zpn.metrics.leaderChanges.Add(ctx, 1, metric.WithAttributes(
+		attribute.Int64("partition", int64(zpn.PartitionId)),
+		attribute.String("node_id", zpn.nodeID()),
+	))
+}
+
+func (zpn *ZenPartitionNode) nodeID() string {
+	if zpn.config == nil {
+		return ""
+	}
+	return zpn.config.NodeID
 }
 
 func (zpn *ZenPartitionNode) updatePartitionMetrics() {
@@ -790,10 +810,7 @@ func (zpn *ZenPartitionNode) recordCDCMetrics(ctx context.Context, source cdcMet
 		return
 	}
 
-	nodeID := ""
-	if zpn.config != nil {
-		nodeID = zpn.config.NodeID
-	}
+	nodeID := zpn.nodeID()
 	attrs := metric.WithAttributes(
 		attribute.Int64("partition", int64(zpn.PartitionId)),
 		attribute.String("node_id", nodeID),

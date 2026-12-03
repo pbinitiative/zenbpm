@@ -32,6 +32,7 @@ import (
 	"github.com/pbinitiative/zenbpm/internal/rest/public"
 	"github.com/pbinitiative/zenbpm/internal/safego"
 	"github.com/pbinitiative/zenbpm/internal/sql"
+	"github.com/pbinitiative/zenbpm/pkg/bpmn"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/model/extensions"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
 	"github.com/pbinitiative/zenbpm/pkg/dmn"
@@ -286,6 +287,8 @@ func (s *Server) GetDmnResourceDefinitions(ctx context.Context, request public.G
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.GetDmnResourceDefinitions502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetDmnResourceDefinitions503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetDmnResourceDefinitions500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -324,6 +327,8 @@ func (s *Server) GetDmnResourceDefinition(ctx context.Context, request public.Ge
 			switch zerr.Code {
 			case zenerr.NotFoundCode:
 				return public.GetDmnResourceDefinition404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetDmnResourceDefinition503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetDmnResourceDefinition500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -357,6 +362,8 @@ func (s *Server) CreateDmnResourceDefinition(ctx context.Context, request public
 				return public.CreateDmnResourceDefinition400JSONResponse(zerr.ToApiError()), nil
 			case zenerr.ClusterErrorCode:
 				return public.CreateDmnResourceDefinition502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.CreateDmnResourceDefinition503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.CreateDmnResourceDefinition500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -402,6 +409,8 @@ func (s *Server) EvaluateDecision(ctx context.Context, request public.EvaluateDe
 				return public.EvaluateDecision404JSONResponse(zerr.ToApiError()), nil
 			case zenerr.BadRequestCode:
 				return public.EvaluateDecision400JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.EvaluateDecision503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.EvaluateDecision500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -522,6 +531,8 @@ func (s *Server) GetDecisionInstances(ctx context.Context, request public.GetDec
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.GetDecisionInstances502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetDecisionInstances503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetDecisionInstances500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -572,6 +583,8 @@ func (s *Server) GetDecisionInstance(ctx context.Context, request public.GetDeci
 				return public.GetDecisionInstance502JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.GetDecisionInstance404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetDecisionInstance503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetDecisionInstance500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -629,13 +642,15 @@ func (s *Server) CreateProcessDefinition(ctx context.Context, request public.Cre
 }
 
 // createProcessDefinitionErrorResponse answers a deployment which failed. A
-// resource the node refuses is a bad request. A node which cannot take the
-// deployment at the moment (zenerr.UnavailableCode) answers 503: the same
-// request is accepted later. It is reported like an internal error all the
-// same, as it may take a restart of the node to end. A deployment the cluster
-// could not route (zenerr.ClusterErrorCode), as one which found no leader of a
-// partition within the time it retries for, answers 502 like every other
-// request which could not be routed: a status to retry as well.
+// resource the node refuses is a bad request. A deployment which cannot be
+// taken at the moment (zenerr.UnavailableCode) answers 503: the same request
+// is accepted later. A partition which cannot serve it, as one which had no
+// leader for as long as the deployment is retried, is an expected condition
+// and not tracked. A node which could not check the timer expressions
+// (bpmn.ErrTimerExpressionsNotChecked) is reported like an internal error all
+// the same, as it may take a restart of the node to end. A deployment the
+// cluster could not route (zenerr.ClusterErrorCode) answers 502 like every
+// other request which could not be routed: a status to retry as well.
 func createProcessDefinitionErrorResponse(ctx context.Context, err error) public.CreateProcessDefinitionResponseObject {
 	var zerr *zenerr.ZenError
 	if !errors.As(err, &zerr) {
@@ -647,7 +662,11 @@ func createProcessDefinitionErrorResponse(ctx context.Context, err error) public
 	case zenerr.ClusterErrorCode:
 		return public.CreateProcessDefinition502JSONResponse(zerr.ToApiError())
 	case zenerr.UnavailableCode:
-		return public.CreateProcessDefinition503JSONResponse(trackInternalServerError(ctx, zerr))
+		unavailable := serviceUnavailable(zerr)
+		if errors.Is(zerr, bpmn.ErrTimerExpressionsNotChecked) {
+			unavailable = public.ServiceUnavailableJSONResponse(trackInternalServerError(ctx, zerr))
+		}
+		return public.CreateProcessDefinition503JSONResponse{ServiceUnavailableJSONResponse: unavailable}
 	default:
 		return public.CreateProcessDefinition500JSONResponse(trackInternalServerError(ctx, zerr))
 	}
@@ -667,6 +686,8 @@ func (s *Server) CompleteJob(ctx context.Context, request public.CompleteJobRequ
 				return public.CompleteJob404JSONResponse(zerr.ToApiError()), nil
 			case zenerr.ConflictCode:
 				return public.CompleteJob409JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.CompleteJob503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.CompleteJob500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -688,6 +709,8 @@ func (s *Server) AssignJob(ctx context.Context, request public.AssignJobRequestO
 				return public.AssignJob404JSONResponse(zerr.ToApiError()), nil
 			case zenerr.BadRequestCode:
 				return public.AssignJob400JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.AssignJob503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.AssignJob500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
 			}
@@ -711,6 +734,8 @@ func (s *Server) PublishMessage(ctx context.Context, request public.PublishMessa
 				return public.PublishMessage404JSONResponse(zerr.ToApiError()), nil
 			case zenerr.ClusterErrorCode:
 				return public.PublishMessage502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.PublishMessage503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.PublishMessage500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -738,6 +763,8 @@ func (s *Server) GetProcessDefinitions(ctx context.Context, request public.GetPr
 			switch zerr.Code {
 			case zenerr.BadRequestCode:
 				return public.GetProcessDefinitions400JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessDefinitions503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessDefinitions500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -785,6 +812,8 @@ func (s *Server) GetProcessDefinition(ctx context.Context, request public.GetPro
 				return public.GetProcessDefinition404JSONResponse(zerr.ToApiError()), nil
 			case zenerr.BadRequestCode:
 				return public.GetProcessDefinition400JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessDefinition503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessDefinition500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -820,6 +849,8 @@ func (s *Server) GetProcessDefinitionElementStatistics(ctx context.Context, requ
 			switch zerr.Code {
 			case zenerr.NotFoundCode:
 				return public.GetProcessDefinitionElementStatistics404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessDefinitionElementStatistics503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessDefinitionElementStatistics500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -836,6 +867,8 @@ func (s *Server) GetProcessDefinitionElementStatistics(ctx context.Context, requ
 				return public.GetProcessDefinitionElementStatistics502JSONResponse(zerr.ToApiError()), nil
 			case zenerr.BadRequestCode:
 				return public.GetProcessDefinitionElementStatistics400JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessDefinitionElementStatistics503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessDefinitionElementStatistics500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -877,6 +910,8 @@ func (s *Server) GetProcessInstanceElementStatistics(ctx context.Context, reques
 				return public.GetProcessInstanceElementStatistics404JSONResponse(zerr.ToApiError()), nil
 			case zenerr.ClusterErrorCode:
 				return public.GetProcessInstanceElementStatistics502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessInstanceElementStatistics503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessInstanceElementStatistics500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -893,6 +928,8 @@ func (s *Server) GetProcessInstanceElementStatistics(ctx context.Context, reques
 				return public.GetProcessInstanceElementStatistics502JSONResponse(zerr.ToApiError()), nil
 			case zenerr.BadRequestCode:
 				return public.GetProcessInstanceElementStatistics400JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessInstanceElementStatistics503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessInstanceElementStatistics500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -964,6 +1001,8 @@ func (s *Server) GetProcessDefinitionStatistics(ctx context.Context, request pub
 				return public.GetProcessDefinitionStatistics502JSONResponse(zerr.ToApiError()), nil
 			case zenerr.BadRequestCode:
 				return public.GetProcessDefinitionStatistics400JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessDefinitionStatistics503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessDefinitionStatistics500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1041,6 +1080,8 @@ func (s *Server) CreateProcessInstance(ctx context.Context, request public.Creat
 				return public.CreateProcessInstance502JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.CreateProcessInstance404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.CreateProcessInstance503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.CreateProcessInstance500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1108,6 +1149,8 @@ func (s *Server) StartProcessInstanceOnElements(ctx context.Context, request pub
 				return public.StartProcessInstanceOnElements400JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.StartProcessInstanceOnElements404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.StartProcessInstanceOnElements503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.StartProcessInstanceOnElements500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1209,6 +1252,8 @@ func (s *Server) GetProcessInstances(ctx context.Context, request public.GetProc
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.GetProcessInstances502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessInstances503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessInstances500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1286,6 +1331,8 @@ func (s *Server) GetProcessInstance(ctx context.Context, request public.GetProce
 				return public.GetProcessInstance502JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.GetProcessInstance404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessInstance503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessInstance500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1388,10 +1435,18 @@ func (s *Server) GetChildProcessInstances(ctx context.Context, request public.Ge
 		},
 	)
 	if err != nil {
-		return public.GetChildProcessInstances502JSONResponse{
-			Code:    "TODO",
-			Message: err.Error(),
-		}, nil
+		var zerr *zenerr.ZenError
+		if errors.As(err, &zerr) {
+			switch zerr.Code {
+			case zenerr.ClusterErrorCode:
+				return public.GetChildProcessInstances502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetChildProcessInstances503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
+			default:
+				return public.GetChildProcessInstances500JSONResponse(trackInternalServerError(ctx, zerr)), nil
+			}
+		}
+		return public.GetChildProcessInstances500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
 	}
 
 	processInstancesPage := public.GetChildProcessInstances200JSONResponse{
@@ -1467,6 +1522,8 @@ func (s *Server) UpdateProcessInstanceVariables(ctx context.Context, request pub
 				return public.UpdateProcessInstanceVariables502JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.UpdateProcessInstanceVariables404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.UpdateProcessInstanceVariables503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.UpdateProcessInstanceVariables500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1489,6 +1546,8 @@ func (s *Server) UpdateProcessInstanceVariables(ctx context.Context, request pub
 				return public.UpdateProcessInstanceVariables400JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.UpdateProcessInstanceVariables404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.UpdateProcessInstanceVariables503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.UpdateProcessInstanceVariables500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1541,6 +1600,8 @@ func deleteProcessInstanceVariableError(ctx context.Context, err error) public.D
 		return public.DeleteProcessInstanceVariable502JSONResponse(zerr.ToApiError())
 	case zenerr.NotFoundCode:
 		return public.DeleteProcessInstanceVariable404JSONResponse(zerr.ToApiError())
+	case zenerr.UnavailableCode:
+		return public.DeleteProcessInstanceVariable503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}
 	default:
 		return public.DeleteProcessInstanceVariable500JSONResponse(trackInternalServerError(ctx, zerr))
 	}
@@ -1558,6 +1619,8 @@ func (s *Server) CancelProcessInstance(ctx context.Context, request public.Cance
 				return public.CancelProcessInstance404JSONResponse(zerr.ToApiError()), nil
 			case zenerr.ConflictCode:
 				return public.CancelProcessInstance409JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.CancelProcessInstance503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.CancelProcessInstance500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1578,6 +1641,8 @@ func (s *Server) GetHistory(ctx context.Context, request public.GetHistoryReques
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.GetHistory502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetHistory503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetHistory500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1649,6 +1714,8 @@ func (s *Server) GetProcessInstanceJobs(ctx context.Context, request public.GetP
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.GetProcessInstanceJobs502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessInstanceJobs503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessInstanceJobs500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1704,6 +1771,8 @@ func (s *Server) GetProcessInstanceMessageSubscriptions(ctx context.Context, req
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.GetProcessInstanceMessageSubscriptions502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessInstanceMessageSubscriptions503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessInstanceMessageSubscriptions500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1766,6 +1835,8 @@ func (s *Server) GetProcessInstanceTimerSubscriptions(ctx context.Context, reque
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.GetProcessInstanceTimerSubscriptions502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessInstanceTimerSubscriptions503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessInstanceTimerSubscriptions500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1820,6 +1891,8 @@ func (s *Server) GetProcessInstanceErrorSubscriptions(ctx context.Context, reque
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.GetProcessInstanceErrorSubscriptions502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessInstanceErrorSubscriptions503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessInstanceErrorSubscriptions500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1880,6 +1953,8 @@ func (s *Server) GetJobs(ctx context.Context, request public.GetJobsRequestObjec
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.GetJobs502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetJobs503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetJobs500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1928,6 +2003,8 @@ func (s *Server) GetJob(ctx context.Context, request public.GetJobRequestObject)
 				return public.GetJob502JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.GetJob404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetJob503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetJob500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1971,6 +2048,8 @@ func (s *Server) ExtendJobLock(ctx context.Context, request public.ExtendJobLock
 		return public.ExtendJobLock404JSONResponse(zerr.ToApiError()), nil
 	case zenerr.BadRequestCode:
 		return public.ExtendJobLock400JSONResponse(zerr.ToApiError()), nil
+	case zenerr.UnavailableCode:
+		return public.ExtendJobLock503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 	default:
 		return public.ExtendJobLock500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 	}
@@ -2056,6 +2135,8 @@ func (s *Server) FailJob(ctx context.Context, request public.FailJobRequestObjec
 				return public.FailJob404JSONResponse(zerr.ToApiError()), nil
 			case zenerr.ConflictCode:
 				return public.FailJob409JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.FailJob503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.FailJob500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -2087,6 +2168,8 @@ func (s *Server) UpdateJobRetries(ctx context.Context, request public.UpdateJobR
 		return public.UpdateJobRetries404JSONResponse(zerr.ToApiError()), nil
 	case zenerr.ConflictCode:
 		return public.UpdateJobRetries409JSONResponse(zerr.ToApiError()), nil
+	case zenerr.UnavailableCode:
+		return public.UpdateJobRetries503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 	default:
 		return public.UpdateJobRetries500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 	}
@@ -2112,6 +2195,8 @@ func (s *Server) GetJobFailures(ctx context.Context, request public.GetJobFailur
 				return public.GetJobFailures404JSONResponse(zerr.ToApiError()), nil
 			case zenerr.ClusterErrorCode:
 				return public.GetJobFailures502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetJobFailures503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			}
 		}
 		return public.GetJobFailures500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
@@ -2387,6 +2472,8 @@ func (s *Server) GetIncidents(ctx context.Context, request public.GetIncidentsRe
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.GetIncidents502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetIncidents503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetIncidents500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -2449,6 +2536,8 @@ func (s *Server) ResolveIncident(ctx context.Context, request public.ResolveInci
 				return public.ResolveIncident404JSONResponse(zerr.ToApiError()), nil
 			case zenerr.ConflictCode:
 				return public.ResolveIncident409JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.ResolveIncident503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.ResolveIncident500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -2492,6 +2581,8 @@ func (s *Server) ModifyProcessInstance(ctx context.Context, request public.Modif
 				return public.ModifyProcessInstance400JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.ModifyProcessInstance404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.ModifyProcessInstance503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.ModifyProcessInstance500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -2550,6 +2641,12 @@ func writeError(w http.ResponseWriter, _ *http.Request, status int, resp interfa
 	} else if _, err := w.Write(body); err != nil {
 		log.Error("Failed to write error response body: %s", err)
 	}
+}
+
+// serviceUnavailable answers a partition which cannot serve at the moment. It
+// is an expected condition, so it is not tracked like an internal error.
+func serviceUnavailable(err *zenerr.ZenError) public.ServiceUnavailableJSONResponse {
+	return public.ServiceUnavailableJSONResponse(err.ToApiError())
 }
 
 func trackInternalServerError(ctx context.Context, err *zenerr.ZenError) public.Error {

@@ -517,7 +517,7 @@ func (engine *Engine) UpdateJobRetries(ctx context.Context, jobKey int64, retrie
 		if errors.Is(err, storage.ErrNotFound) {
 			return err
 		}
-		return newEngineErrorf("failed to find job with key: %d, err: %s", jobKey, err)
+		return failedRead(err, "failed to find job with key: %d, err: %s", jobKey, err)
 	}
 	job, _, batch, err := engine.lockInstanceOfJob(ctx, job, "update the retries of", ensureJobRetriesAreUpdatable)
 	if err != nil {

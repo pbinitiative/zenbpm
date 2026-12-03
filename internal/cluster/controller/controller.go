@@ -21,7 +21,9 @@ import (
 	"github.com/pbinitiative/zenbpm/internal/cluster/command/proto"
 	"github.com/pbinitiative/zenbpm/internal/cluster/partition"
 	"github.com/pbinitiative/zenbpm/internal/cluster/state"
+	"github.com/pbinitiative/zenbpm/internal/cluster/zenerr"
 	"github.com/pbinitiative/zenbpm/internal/config"
+	"github.com/pbinitiative/zenbpm/internal/errortracking"
 	"github.com/pbinitiative/zenbpm/internal/safego"
 	"github.com/pbinitiative/zenbpm/internal/sql"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn"
@@ -67,6 +69,8 @@ type Controller struct {
 	announceRetryScheduled bool
 	announceAttempts       uint
 	initializationFailures map[uint32]uint
+	initializationCauses   map[uint32]error // what the latest failed initialization of a partition failed with, guarded by retryMu
+	givenUpReported        map[uint32]bool  // partitions whose ERROR was reported to error tracking, guarded by retryMu
 	lifecycleCtx           context.Context
 	lifecycleCancel        context.CancelFunc
 	// registrationMu guards the tracking of this node's own entry in the
@@ -139,6 +143,8 @@ func NewController(mux *tcp.Mux, conf config.Cluster, opts ...Option) (*Controll
 		retryScheduled:          make(map[uint32]bool),
 		retryAttempts:           make(map[uint32]uint),
 		initializationFailures:  make(map[uint32]uint),
+		initializationCauses:    make(map[uint32]error),
+		givenUpReported:         make(map[uint32]bool),
 		lifecycleCtx:            lifecycleCtx,
 		lifecycleCancel:         lifecycleCancel,
 		jobRetryLimits:          bpmn.DefaultJobRetryLimits(),
@@ -761,7 +767,7 @@ func (c *Controller) handlePartitionStateInitializing(partitionID uint32) {
 	if isLeader && partitionNode.Engine == nil {
 		if err := c.startPartitionEngine(c.lifecycleCtx, partitionID, partitionNode); err != nil {
 			c.logger.Error(fmt.Sprintf("Failed to initialize engine for partition %d, keeping partition in state %s", partitionID, state.NodePartitionStateInitializing), "err", err)
-			c.recordInitializationFailure(partitionID, proto.Role_ROLE_TYPE_LEADER)
+			c.recordInitializationFailure(partitionID, proto.Role_ROLE_TYPE_LEADER, err)
 			return
 		}
 	}
@@ -804,9 +810,18 @@ func (c *Controller) handlePartitionStateInitializing(partitionID uint32) {
 
 func (c *Controller) handlePartitionStateError(partitionID uint32) {
 	c.retryMu.Lock()
-	failedInThisProcess := c.initializationFailures[partitionID] > 0
+	failures := c.initializationFailures[partitionID]
 	c.retryMu.Unlock()
-	if failedInThisProcess {
+	if failures >= maxInitializationAttempts {
+		// this process gave the partition up, which is reported where the
+		// state is found recorded as well: the write of the state may have
+		// been committed and only its acknowledgement lost
+		c.reportGivenUp(partitionID)
+		return
+	}
+	if failures > 0 {
+		// the state was read before this process began to initialize the
+		// partition again, which it is still doing
 		return
 	}
 	if err := c.reportPartitionState(partitionID, proto.NodePartitionState_NODE_PARTITION_STATE_INITIALIZING, proto.Role_ROLE_TYPE_UNKNOWN); err != nil {
@@ -923,22 +938,55 @@ func (c *Controller) resetPartitionRetry(partitionID uint32) {
 	c.retryMu.Lock()
 	delete(c.retryAttempts, partitionID)
 	delete(c.initializationFailures, partitionID)
+	delete(c.initializationCauses, partitionID)
+	delete(c.givenUpReported, partitionID)
 	c.retryMu.Unlock()
 }
 
-func (c *Controller) recordInitializationFailure(partitionID uint32, role proto.Role) {
+// recordInitializationFailure counts a failed initialization of the partition,
+// cause being what failed, and retries it. After maxInitializationAttempts the
+// partition is given up as ERROR until the node is restarted. Requests which
+// need it are answered as unavailable all the while, a condition the API calls
+// a passing one and does not report, so that this one does not pass by itself
+// is reported (see reportGivenUp): only when the state is recorded, as a
+// partition whose ERROR could not be recorded is initialized again and may yet
+// succeed.
+func (c *Controller) recordInitializationFailure(partitionID uint32, role proto.Role, cause error) {
 	c.retryMu.Lock()
 	c.initializationFailures[partitionID]++
 	failures := c.initializationFailures[partitionID]
+	c.initializationCauses[partitionID] = cause
 	c.retryMu.Unlock()
 	if failures < maxInitializationAttempts {
 		c.schedulePartitionRetry(partitionID, "partition-initializing-retry")
 		return
 	}
 	if err := c.reportPartitionState(partitionID, proto.NodePartitionState_NODE_PARTITION_STATE_ERROR, role); err != nil {
+		// the state may be recorded all the same: the pass which then finds
+		// it reports the partition (see handlePartitionStateError)
 		c.logger.Warn("Failed to mark persistently broken partition as ERROR", "partitionId", partitionID, "err", err)
 		c.schedulePartitionRetry(partitionID, "partition-error-state-retry")
+		return
 	}
+	c.reportGivenUp(partitionID)
+}
+
+// reportGivenUp reports to error tracking, once, that this process gave the
+// partition up as ERROR. It is called when the state is known to be recorded:
+// when its write is acknowledged, and when a pass finds it after this process
+// wrote it, as a write can be committed without its acknowledgement arriving.
+func (c *Controller) reportGivenUp(partitionID uint32) {
+	c.retryMu.Lock()
+	reported := c.givenUpReported[partitionID]
+	c.givenUpReported[partitionID] = true
+	failures := c.initializationFailures[partitionID]
+	cause := c.initializationCauses[partitionID]
+	c.retryMu.Unlock()
+	if reported {
+		return
+	}
+	errortracking.CaptureUnexpected(c.lifecycleCtx, "", fmt.Errorf(
+		"partition %d failed to initialize %d times and stays in state ERROR until the node is restarted: %w", partitionID, failures, cause))
 }
 
 func (c *Controller) partitionOperationMutex(partitionID uint32) *sync.Mutex {
@@ -1278,14 +1326,27 @@ func (c *Controller) AllPartitionLeaderDBs(ctx context.Context) []*partition.DB 
 	return leaderQueries
 }
 
+// PartitionQueries returns the queries of the partition, nil unless this node
+// hosts it and completed its initialization.
 func (c *Controller) PartitionQueries(ctx context.Context, partitionId uint32) *sql.Queries {
+	partitionNode := c.InitializedPartition(ctx, partitionId)
+	if partitionNode == nil {
+		return nil
+	}
+	return partitionNode.DB.Queries
+}
+
+// InitializedPartition returns the partition, nil unless this node hosts it
+// and completed its initialization. Before that its database may lack the
+// schema or data, so that what it answers means nothing.
+func (c *Controller) InitializedPartition(_ context.Context, partitionId uint32) *partition.ZenPartitionNode {
 	c.partitionsMu.RLock()
 	defer c.partitionsMu.RUnlock()
 	partitionNode, ok := c.partitions[partitionId]
 	if !ok || !localPartitionInitialized(c.store.ClusterState(), c.store.ID(), partitionId) {
 		return nil
 	}
-	return partitionNode.DB.Queries
+	return partitionNode
 }
 
 func (c *Controller) GetPartition(ctx context.Context, partitionId uint32) *partition.ZenPartitionNode {
@@ -1296,7 +1357,8 @@ func (c *Controller) GetPartition(ctx context.Context, partitionId uint32) *part
 }
 
 // GetReadOnlyDB returns a database object preferably on partition where node is a follower
-// mostly used for resources spread across all partitions
+// mostly used for resources spread across all partitions. A node which
+// initialized none of its partitions yet is zenerr.Unavailable.
 func (c *Controller) GetReadOnlyDB(ctx context.Context) (*partition.DB, error) {
 	c.partitionsMu.RLock()
 	defer c.partitionsMu.RUnlock()
@@ -1311,7 +1373,7 @@ func (c *Controller) GetReadOnlyDB(ctx context.Context) (*partition.DB, error) {
 			return node.DB, nil
 		}
 	}
-	return nil, fmt.Errorf("no partition available to get read only database")
+	return nil, zenerr.Unavailable(fmt.Errorf("no partition available to get read only database"))
 }
 
 func localPartitionInitialized(clusterState state.Cluster, nodeID string, partitionID uint32) bool {

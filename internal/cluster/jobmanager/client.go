@@ -20,9 +20,7 @@ import (
 	"github.com/pbinitiative/zenbpm/internal/safego"
 	"github.com/pbinitiative/zenbpm/pkg/zenflake"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/status"
 )
 
 type clientSub struct {
@@ -502,7 +500,7 @@ func (c *jobClient) extendLock(ctx context.Context, clientID ClientID, jobKey in
 		DeliveryToken:  deliveryToken,
 	})
 	if err != nil {
-		if ctx.Err() == nil && leaderOutOfReach(err) {
+		if ctx.Err() == nil && zenerr.IsOutOfReach(err) {
 			return time.Time{}, fmt.Errorf("%w: the leader of partition %d did not answer the extension of job %d: %w", ErrLeaderUnavailable, partitionID, jobKey, err)
 		}
 		return time.Time{}, fmt.Errorf("failed to extend lock of job %d from client: %w", jobKey, err)
@@ -514,23 +512,13 @@ func (c *jobClient) extendLock(ctx context.Context, clientID ClientID, jobKey in
 		return time.Time{}, ErrLockHeldByOtherClient
 	}
 	if resp.Error != nil {
-		if resp.Error.GetCode() == uint32(zenerr.ClusterErrorCode) {
+		switch zenerr.ZenErrorCode(resp.Error.GetCode()) {
+		case zenerr.ClusterErrorCode, zenerr.UnavailableCode:
 			return time.Time{}, fmt.Errorf("%w: %s", ErrLeaderUnavailable, resp.Error.GetMessage())
 		}
 		return time.Time{}, fmt.Errorf("failed to extend lock of job %d: %s", jobKey, resp.Error.GetMessage())
 	}
 	return time.UnixMilli(resp.GetLockUntil()), nil
-}
-
-// leaderOutOfReach reports whether a failed call to a leader says the leader
-// could not be reached or did not answer in time, the transient conditions
-// worth a retry, rather than that it refused or does not know the call.
-func leaderOutOfReach(err error) bool {
-	switch status.Code(err) {
-	case codes.Unavailable, codes.DeadlineExceeded:
-		return true
-	}
-	return false
 }
 
 // jobPartitionLeader returns the partition of the job key and a client for its
@@ -570,7 +558,7 @@ func (c *jobClient) completeJob(ctx context.Context, clientID ClientID, jobKey i
 		ClientId:  new(string(clientID)),
 	})
 	if err != nil {
-		if ctx.Err() == nil && leaderOutOfReach(err) {
+		if ctx.Err() == nil && zenerr.IsOutOfReach(err) {
 			return fmt.Errorf("%w: the leader of partition %d did not answer the completion of job %d: %w", ErrLeaderUnavailable, partitionID, jobKey, err)
 		}
 		return fmt.Errorf("failed to complete job %d from client: %w", jobKey, err)
@@ -594,7 +582,7 @@ func refusalError(action string, jobKey int64, refusal *proto.ErrorResult) error
 		return fmt.Errorf("%w: %s", ErrJobNotFound, refusal.GetMessage())
 	case zenerr.ConflictCode:
 		return fmt.Errorf("%w: %s", ErrJobInTerminalState, refusal.GetMessage())
-	case zenerr.ClusterErrorCode:
+	case zenerr.ClusterErrorCode, zenerr.UnavailableCode:
 		return fmt.Errorf("%w: %s", ErrLeaderUnavailable, refusal.GetMessage())
 	}
 	return fmt.Errorf("failed to %s job %d from client: %s", action, jobKey, refusal.GetMessage())
@@ -627,7 +615,7 @@ func (c *jobClient) failJob(ctx context.Context, clientID ClientID, jobKey int64
 	request.RetryBackoffMs = RetryBackoffToMillis(retryBackoff)
 	resp, err := lClient.FailJob(ctx, request)
 	if err != nil {
-		if ctx.Err() == nil && leaderOutOfReach(err) {
+		if ctx.Err() == nil && zenerr.IsOutOfReach(err) {
 			return fmt.Errorf("%w: the leader of partition %d did not answer the failure of job %d: %w", ErrLeaderUnavailable, partitionID, jobKey, err)
 		}
 		return fmt.Errorf("failed to fail job %d from client: %w", jobKey, err)

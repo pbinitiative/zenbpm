@@ -93,6 +93,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -194,6 +196,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -254,6 +258,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -368,6 +374,8 @@ paths:
               example:
                 code: "BAD_GATEWAY"
                 message: "Failed to redirect request to responsible node"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -497,6 +505,8 @@ paths:
               example:
                 code: "BAD_GATEWAY"
                 message: "Failed to collect data from responsible nodes"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -581,6 +591,8 @@ paths:
               example:
                 code: "BAD_GATEWAY"
                 message: "Failed to collect data from responsible node"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -588,6 +600,15 @@ paths:
     post:
       operationId: createProcessDefinition
       summary: Deploy a new process definition
+      description: >
+        A definition sent again while it is still the latest version of its process, and one which
+        carries a version tag at any time, creates no new version (see `200`), so a request answered
+        with `502` or `503`, or not answered at all, can be sent again. A definition without a version
+        tag is different once another version of the process was deployed meanwhile: sent again then,
+        it becomes the latest version once more. Besides a partition which cannot serve at the moment,
+        a `503` is also the answer of a node which cannot check the timer expressions of the
+        definition while those of an earlier deployment are still being evaluated; nothing was
+        deployed then.
       tags:
         - process-definition
       requestBody:
@@ -658,17 +679,7 @@ paths:
                 code: "BAD_GATEWAY"
                 message: "Failed to redirect request to responsible node"
         503:
-          description: >
-            The node cannot take the deployment at the moment, which says nothing about the request: a partition is
-            not ready for it, or the timer expressions of the definition cannot be checked while an earlier one is
-            still being evaluated. Send the same request again later.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-              example:
-                code: "UNAVAILABLE"
-                message: "the process definition was not deployed, deploy it again later: the timer expressions of a deployment cannot be checked at the moment"
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -768,6 +779,8 @@ paths:
               example:
                 code: "INTERNAL_SERVER_ERROR"
                 message: "An unexpected error occurred while retrieving process definitions"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -830,6 +843,8 @@ paths:
               example:
                 code: "INTERNAL_SERVER_ERROR"
                 message: "An unexpected error occurred while retrieving the process definition"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -908,6 +923,8 @@ paths:
               example:
                 code: "BAD_GATEWAY"
                 message: "Failed to redirect request to responsible node"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -1043,6 +1060,8 @@ paths:
               example:
                 code: "BAD_GATEWAY"
                 message: "Failed to redirect request to responsible node"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -1124,6 +1143,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -1288,6 +1309,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -1344,6 +1367,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -1411,6 +1436,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -1471,6 +1498,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -1592,6 +1621,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -1642,6 +1673,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -1732,6 +1765,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -1826,6 +1861,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -1918,6 +1955,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -1979,6 +2018,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -2040,6 +2081,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -2101,6 +2144,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -2162,6 +2207,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -2285,6 +2332,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -2340,6 +2389,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -2397,6 +2448,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -2473,6 +2526,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -2574,6 +2629,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -2713,6 +2770,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -2794,6 +2853,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -2890,6 +2951,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -2962,6 +3025,8 @@ paths:
               example:
                 code: "CLUSTER_ERROR"
                 message: "Failed to redirect request to responsible node"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -3062,6 +3127,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -3135,6 +3202,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -3213,6 +3282,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -3297,6 +3368,26 @@ components:
           example:
             code: "PAYLOAD_TOO_LARGE"
             message: "http: request body too large"
+    ServiceUnavailable:
+      description: |
+        A partition the request needs cannot serve it at the moment: the node or the cluster is still
+        starting, the partition has no leader or is changing it, or the node serving it cannot be
+        reached. The condition passes; repeat the request later.
+
+        A `503` to a request which changes something does not say that nothing was changed: the change
+        may have been applied before the partition became unavailable. Whether the request can be
+        repeated safely is what the description of the operation says about a request whose outcome is
+        unknown, as after a timeout; where it does not say the request is idempotent, check its effect
+        before repeating it. Not finding the effect does not prove that the request had none: a read
+        may be answered by a node which has not applied the change yet, and the change may still be
+        applied after the read.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            code: "UNAVAILABLE"
+            message: "no partition available to get read only database"
     UnsupportedMediaType:
       description: The request body content type is not supported by the operation.
       content:

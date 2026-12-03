@@ -58,6 +58,9 @@ func (c Cluster) GetNode(nodeId string) (Node, error) {
 	return Node{}, zenerr.ErrNodeNotFound
 }
 
+// GetLeastStressedPartitionLeader returns the node with the fewest partitions
+// among those leading one. A cluster which knows no partition leader at the
+// moment is zenerr.Unavailable.
 func (c Cluster) GetLeastStressedPartitionLeader() (Node, error) {
 	minNode := Node{}
 node:
@@ -73,7 +76,7 @@ node:
 		}
 	}
 	if minNode.Id == "" {
-		return minNode, fmt.Errorf("failed to find node")
+		return minNode, zenerr.Unavailable(fmt.Errorf("no partition leader available"))
 	}
 	return minNode, nil
 }
@@ -93,13 +96,14 @@ func (c Cluster) GetLeastStressedNode() (Node, error) {
 
 // GetPartitionFollower preferably returns partition follower node and if it
 // does not exist it returns the leader. A partition the cluster does not have
-// and is not going to form is zenerr.ErrPartitionAbsent.
+// and is not going to form is zenerr.ErrPartitionAbsent, one which is still
+// forming or which no healthy node serves at the moment zenerr.Unavailable.
 func (c Cluster) GetPartitionFollower(partition uint32) (Node, error) {
 	if _, ok := c.Partitions[partition]; !ok {
 		if c.PartitionAbsent(partition) {
 			return Node{}, fmt.Errorf("%w: partition %d", zenerr.ErrPartitionAbsent, partition)
 		}
-		return Node{}, fmt.Errorf("partition not found")
+		return Node{}, zenerr.Unavailable(fmt.Errorf("partition %d has not formed yet", partition))
 	}
 
 	var aliveLeader Node
@@ -122,7 +126,7 @@ func (c Cluster) GetPartitionFollower(partition uint32) (Node, error) {
 	if aliveLeader.Addr != "" {
 		return aliveLeader, nil
 	}
-	return Node{}, fmt.Errorf("no healthy node hosts partition %d", partition)
+	return Node{}, zenerr.Unavailable(fmt.Errorf("no healthy node hosts partition %d", partition))
 }
 
 // ActivePartitionLeader returns the address and id of the node that currently

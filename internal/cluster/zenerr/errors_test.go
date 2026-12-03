@@ -82,3 +82,25 @@ func TestIsSendToGonePeer(t *testing.T) {
 		})
 	}
 }
+
+func TestIsOutOfReach(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		out  bool
+	}{
+		{name: "gRPC Unavailable status", err: status.Error(codes.Unavailable, "connection refused"), out: true},
+		{name: "gRPC DeadlineExceeded status", err: status.Error(codes.DeadlineExceeded, "deadline exceeded"), out: true},
+		{name: "wrapped gRPC Unavailable status", err: fmt.Errorf("call: %w", status.Error(codes.Unavailable, "connection refused")), out: true},
+		{name: "gRPC Unavailable status in a ZenError", err: TechnicalError(status.Error(codes.Unavailable, "connection refused")), out: true},
+		{name: "no error", err: nil},
+		{name: "unknown call", err: status.Error(codes.Unimplemented, "unknown method")},
+		{name: "caller which went away", err: status.Error(codes.Canceled, "context canceled")},
+		{name: "unexpected error", err: errors.New("connection refused")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.out, IsOutOfReach(tt.err))
+		})
+	}
+}

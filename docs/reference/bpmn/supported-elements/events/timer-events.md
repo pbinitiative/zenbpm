@@ -125,8 +125,8 @@ Timer boundary events support `zenbpm:output` mappings. When the timer fires, ex
 >   new column `timer.resolved_cycle` before the upgrade. For the reporting schema of the local
 >   stack the statement is in [Storage](../../../storage.md).
 > - `POST /v1/process-definitions` answers 503 with the code `UNAVAILABLE`, where it answered 500,
->   when the node cannot take the deployment at the moment, and 502, as the other endpoints do,
->   when a partition has no leader to send it to.
+>   when the node cannot take the deployment at the moment or a partition has no leader to send it
+>   to, and 502, as the other endpoints do, when the cluster could not route it.
 > - A new version whose start events cannot be registered no longer takes the start events of the
 >   previous version with it: see [Timer start event](#timer-start-event).
 > - A literal `R[n]/<duration>/<end>` with more than 100,000 repetitions is counted back 100,000

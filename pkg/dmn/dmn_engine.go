@@ -316,6 +316,11 @@ func (engine *ZenDmnEngine) saveDmnResourceDefinition(
 	if len(dmnResourceDefinitions) > 0 {
 		var latest = &dmnResourceDefinitions[0]
 		for i := range dmnResourceDefinitions {
+			if dmnResourceDefinitions[i].Key == dmnResourceDefinition.Key {
+				// this very deployment, sent again after it was stored: also
+				// when another version of the resource was deployed since
+				return &dmnResourceDefinitions[i], nil, nil
+			}
 			if latest.Version < dmnResourceDefinitions[i].Version {
 				latest = &dmnResourceDefinitions[i]
 			}
@@ -336,12 +341,10 @@ func (engine *ZenDmnEngine) saveDmnResourceDefinition(
 		dmnResourceDefinition.Version = latest.Version + 1
 	}
 
-	err = engine.persistence.SaveDmnResourceDefinition(ctx, dmnResourceDefinition)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to save decisionDefinition definition by id %s: %w", dmnResourceDefinition.Id, err)
-	}
-
-	resultDecisions := make([]runtime.DecisionDefinition, 0)
+	resultDecisions := make([]runtime.DecisionDefinition, 0, len(decisionDefinitions))
+	// the versions given out below, which the storage does not hold yet: a
+	// resource may name a decision id more than once
+	assignedVersions := make(map[string]int64, len(decisionDefinitions))
 	for _, decisionDefinition := range decisionDefinitions {
 		existingDefinitions, err := engine.persistence.GetDecisionDefinitionsById(ctx, decisionDefinition.Id)
 		if err != nil {
@@ -357,12 +360,27 @@ func (engine *ZenDmnEngine) saveDmnResourceDefinition(
 			}
 			decisionDefinition.Version = latest.Version + 1
 		}
+		if assigned, ok := assignedVersions[decisionDefinition.Id]; ok {
+			decisionDefinition.Version = assigned + 1
+		}
+		assignedVersions[decisionDefinition.Id] = decisionDefinition.Version
+		resultDecisions = append(resultDecisions, decisionDefinition)
+	}
 
-		err = engine.persistence.SaveDecisionDefinition(ctx, decisionDefinition)
-		if err != nil {
+	// The resource and its decisions are written as one: a resource which is
+	// stored says its decisions are, which is what lets a deployment that is
+	// sent again (see sameContent above) be answered without writing anything.
+	batch := engine.persistence.NewBatch()
+	if err := batch.SaveDmnResourceDefinition(ctx, dmnResourceDefinition); err != nil {
+		return nil, nil, fmt.Errorf("failed to save decisionDefinition definition by id %s: %w", dmnResourceDefinition.Id, err)
+	}
+	for _, decisionDefinition := range resultDecisions {
+		if err := batch.SaveDecisionDefinition(ctx, decisionDefinition); err != nil {
 			return nil, nil, fmt.Errorf("failed to save decisionDefinition in decisionDefinition definition %s by id %s: %w", dmnResourceDefinition.Id, decisionDefinition.Id, err)
 		}
-		resultDecisions = append(resultDecisions, decisionDefinition)
+	}
+	if err := batch.Flush(ctx); err != nil {
+		return nil, nil, fmt.Errorf("failed to save dmn resource definition %s with its decision definitions: %w", dmnResourceDefinition.Id, err)
 	}
 
 	return &dmnResourceDefinition, resultDecisions, nil

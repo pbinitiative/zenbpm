@@ -265,7 +265,7 @@ func (engine *Engine) ResolveIncident(ctx context.Context, key int64, options ..
 
 	batch, err := engine.NewEngineBatch(ctx, instance)
 	if err != nil {
-		return newEngineErrorf("failed to create engine batch")
+		return failedReadOfDependency(err, "failed to create engine batch")
 	}
 	defer func() {
 		if retErr != nil {
@@ -301,7 +301,7 @@ func (engine *Engine) ResolveIncident(ctx context.Context, key int64, options ..
 			return fmt.Errorf("failed to save resolved incident %d: %w", incident.Key, err)
 		}
 		if err := batch.Flush(ctx); err != nil {
-			return newEngineErrorf("failed to complete incident with key: %d", key)
+			return errors.Join(newEngineErrorf("failed to complete incident with key: %d", key), err)
 		}
 		return nil
 	}
@@ -314,7 +314,7 @@ func (engine *Engine) ResolveIncident(ctx context.Context, key int64, options ..
 	}
 	jobs, err := engine.persistence.FindPendingProcessInstanceJobs(ctx, incident.ProcessInstanceKey)
 	if err != nil {
-		return newEngineErrorf("failed to find jobs for token key: %d", incident.Token.Key)
+		return failedRead(err, "failed to find jobs for token key: %d", incident.Token.Key)
 	}
 	// Checking for linked jobs as these need to be resolved as well
 	job, err := jobOfIncident(jobs, incident)
@@ -397,7 +397,7 @@ func (engine *Engine) ResolveIncident(ctx context.Context, key int64, options ..
 
 	err = batch.Flush(ctx)
 	if err != nil {
-		return newEngineErrorf("failed to complete incident with key: %d", key)
+		return errors.Join(newEngineErrorf("failed to complete incident with key: %d", key), err)
 	}
 
 	// Reload every persisted Running token under the instance lock. This includes sibling branches

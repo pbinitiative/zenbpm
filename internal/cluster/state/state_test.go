@@ -84,7 +84,7 @@ func TestPartitionAbsentOnlyOnceThePartitionsAreFormed(t *testing.T) {
 
 // TestGetPartitionFollowerReportsAnAbsentPartition shows a partition the
 // formed cluster does not have is zenerr.ErrPartitionAbsent, while one still
-// forming is a plain error, so routing can tell the two apart from one
+// forming is unavailable, so routing can tell the two apart from one
 // snapshot.
 func TestGetPartitionFollowerReportsAnAbsentPartition(t *testing.T) {
 	formed := Cluster{
@@ -98,6 +98,12 @@ func TestGetPartitionFollowerReportsAnAbsentPartition(t *testing.T) {
 	_, err = forming.GetPartitionFollower(1)
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, zenerr.ErrPartitionAbsent, "a partition still forming is not absent")
+	assert.True(t, zenerr.IsUnavailable(err), "a partition still forming is unavailable for the moment")
+
+	_, err = formed.GetPartitionFollower(1)
+	assert.True(t, zenerr.IsUnavailable(err), "a partition no healthy node serves is unavailable for the moment")
+	_, err = formed.GetLeastStressedPartitionLeader()
+	assert.True(t, zenerr.IsUnavailable(err), "a cluster without a partition leader is unavailable for the moment")
 }
 
 func TestGetPartitionIdFromString(t *testing.T) {

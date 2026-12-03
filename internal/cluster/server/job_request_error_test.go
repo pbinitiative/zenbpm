@@ -6,17 +6,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/raft"
 	"github.com/pbinitiative/zenbpm/internal/cluster/jobmanager"
 	"github.com/pbinitiative/zenbpm/internal/cluster/proto"
 	"github.com/pbinitiative/zenbpm/internal/cluster/zenerr"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn"
 	"github.com/pbinitiative/zenbpm/pkg/storage"
+	rqstore "github.com/rqlite/rqlite/v10/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 // TestJobRequestErrorClassifiesWhatTheCallerCanActOn shows a request about a
-// job answers the cluster error a stale leader cache calls for, and not an
+// job answers the unavailability a stale leader cache calls for, and not an
 // internal error, also on a node whose job server runs because it still leads
 // another partition: the engine of the lost partition is missing there.
 func TestJobRequestErrorClassifiesWhatTheCallerCanActOn(t *testing.T) {
@@ -26,11 +28,15 @@ func TestJobRequestErrorClassifiesWhatTheCallerCanActOn(t *testing.T) {
 	}{
 		"a node which leads no partition": {
 			err:      jobmanager.NodeIsNotALeader,
-			expected: zenerr.ClusterErrorCode,
+			expected: zenerr.UnavailableCode,
 		},
 		"a node which lost the job's partition but leads another one": {
 			err:      fmt.Errorf("cannot fail job 42 on partition 2: %w", jobmanager.NodeIsNotALeader),
-			expected: zenerr.ClusterErrorCode,
+			expected: zenerr.UnavailableCode,
+		},
+		"a leader which lost its lead while it wrote": {
+			err:      fmt.Errorf("failed to save job: %w", raft.ErrLeadershipLost),
+			expected: zenerr.UnavailableCode,
 		},
 		"a node which refuses mutations while the cluster is restored": {
 			err:      fmt.Errorf("failed to fail job: %w", zenerr.ClusterError(fmt.Errorf("cluster restore in progress"))),
@@ -75,6 +81,7 @@ func TestAnIncidentWhichCannotBeResolvedAsThingsStandIsAConflict(t *testing.T) {
 	assert.Contains(t, answer.Error(), "POST /v1/incidents/42/resolve")
 	assert.Equal(t, zenerr.NotFoundCode, resolveIncidentError(42, fmt.Errorf("incident: %w", storage.ErrNotFound)).Code)
 	assert.Equal(t, zenerr.TechnicalErrorCode, resolveIncidentError(42, fmt.Errorf("disk full")).Code)
+	assert.Equal(t, zenerr.UnavailableCode, resolveIncidentError(42, fmt.Errorf("failed to complete incident: %w", rqstore.ErrNotLeader)).Code)
 }
 
 // TestRetriesRefusedWithAResolutionAreABadRequestCarryingTheEngineReasonAlone

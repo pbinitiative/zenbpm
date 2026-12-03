@@ -1305,6 +1305,9 @@ type MethodNotAllowed = Error
 // PayloadTooLarge defines model for PayloadTooLarge.
 type PayloadTooLarge = Error
 
+// ServiceUnavailable defines model for ServiceUnavailable.
+type ServiceUnavailable = Error
+
 // UnsupportedMediaType defines model for UnsupportedMediaType.
 type UnsupportedMediaType = Error
 
@@ -5371,6 +5374,7 @@ type EvaluateDecisionResponse struct {
 	JSON415      *UnsupportedMediaType
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5405,6 +5409,7 @@ type GetDecisionInstancesResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5439,6 +5444,7 @@ type GetDecisionInstanceResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5473,6 +5479,7 @@ type GetDmnResourceDefinitionsResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5514,6 +5521,7 @@ type CreateDmnResourceDefinitionResponse struct {
 	JSON415 *UnsupportedMediaType
 	JSON500 *Error
 	JSON502 *Error
+	JSON503 *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5549,6 +5557,7 @@ type GetDmnResourceDefinitionResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5586,6 +5595,7 @@ type ResolveIncidentResponse struct {
 	JSON415      *UnsupportedMediaType
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5620,6 +5630,7 @@ type GetJobsResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5654,6 +5665,7 @@ type GetJobResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5690,6 +5702,7 @@ type AssignJobResponse struct {
 	JSON415      *UnsupportedMediaType
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5727,6 +5740,7 @@ type CompleteJobResponse struct {
 	JSON415      *UnsupportedMediaType
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5768,6 +5782,7 @@ type ExtendJobLockResponse struct {
 	JSON415 *UnsupportedMediaType
 	JSON500 *Error
 	JSON502 *Error
+	JSON503 *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5805,6 +5820,7 @@ type FailJobResponse struct {
 	JSON415      *UnsupportedMediaType
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5840,6 +5856,7 @@ type GetJobFailuresResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5877,6 +5894,7 @@ type UpdateJobRetriesResponse struct {
 	JSON415      *UnsupportedMediaType
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5913,6 +5931,7 @@ type PublishMessageResponse struct {
 	JSON415      *UnsupportedMediaType
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5953,6 +5972,7 @@ type ModifyProcessInstanceResponse struct {
 	JSON415 *UnsupportedMediaType
 	JSON500 *Error
 	JSON502 *Error
+	JSON503 *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5990,6 +6010,7 @@ type StartProcessInstanceOnElementsResponse struct {
 	JSON415      *UnsupportedMediaType
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6023,6 +6044,7 @@ type GetProcessDefinitionsResponse struct {
 	JSON400      *Error
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6064,7 +6086,7 @@ type CreateProcessDefinitionResponse struct {
 	JSON415 *UnsupportedMediaType
 	JSON500 *Error
 	JSON502 *Error
-	JSON503 *Error
+	JSON503 *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6099,6 +6121,7 @@ type GetProcessDefinitionStatisticsResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6133,6 +6156,7 @@ type GetProcessDefinitionResponse struct {
 	JSON404      *Error
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6168,6 +6192,7 @@ type GetProcessDefinitionElementStatisticsResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6202,6 +6227,7 @@ type GetProcessInstancesResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6239,6 +6265,7 @@ type CreateProcessInstanceResponse struct {
 	JSON415      *UnsupportedMediaType
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6273,6 +6300,7 @@ type GetProcessInstanceResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6308,6 +6336,7 @@ type CancelProcessInstanceResponse struct {
 	JSON409      *Error
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6342,6 +6371,7 @@ type GetChildProcessInstancesResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6376,6 +6406,7 @@ type GetProcessInstanceErrorSubscriptionsResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6410,6 +6441,7 @@ type GetProcessInstanceMessageSubscriptionsResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6444,6 +6476,7 @@ type GetProcessInstanceTimerSubscriptionsResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6478,6 +6511,7 @@ type GetHistoryResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6512,6 +6546,7 @@ type GetIncidentsResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6546,6 +6581,7 @@ type GetProcessInstanceJobsResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6581,6 +6617,7 @@ type GetProcessInstanceElementStatisticsResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6618,6 +6655,7 @@ type UpdateProcessInstanceVariablesResponse struct {
 	JSON415      *UnsupportedMediaType
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6653,6 +6691,7 @@ type DeleteProcessInstanceVariableResponse struct {
 	JSON409      *Error
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -7258,6 +7297,13 @@ func ParseEvaluateDecisionResponse(rsp *http.Response) (*EvaluateDecisionRespons
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -7311,6 +7357,13 @@ func ParseGetDecisionInstancesResponse(rsp *http.Response) (*GetDecisionInstance
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -7366,6 +7419,13 @@ func ParseGetDecisionInstanceResponse(rsp *http.Response) (*GetDecisionInstanceR
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -7419,6 +7479,13 @@ func ParseGetDmnResourceDefinitionsResponse(rsp *http.Response) (*GetDmnResource
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -7499,6 +7566,13 @@ func ParseCreateDmnResourceDefinitionResponse(rsp *http.Response) (*CreateDmnRes
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -7559,6 +7633,13 @@ func ParseGetDmnResourceDefinitionResponse(rsp *http.Response) (*GetDmnResourceD
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -7635,6 +7716,13 @@ func ParseResolveIncidentResponse(rsp *http.Response) (*ResolveIncidentResponse,
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -7689,6 +7777,13 @@ func ParseGetJobsResponse(rsp *http.Response) (*GetJobsResponse, error) {
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -7742,6 +7837,13 @@ func ParseGetJobResponse(rsp *http.Response) (*GetJobResponse, error) {
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -7810,6 +7912,13 @@ func ParseAssignJobResponse(rsp *http.Response) (*AssignJobResponse, error) {
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -7885,6 +7994,13 @@ func ParseCompleteJobResponse(rsp *http.Response) (*CompleteJobResponse, error) 
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -7971,6 +8087,13 @@ func ParseExtendJobLockResponse(rsp *http.Response) (*ExtendJobLockResponse, err
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -8046,6 +8169,13 @@ func ParseFailJobResponse(rsp *http.Response) (*FailJobResponse, error) {
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -8106,6 +8236,13 @@ func ParseGetJobFailuresResponse(rsp *http.Response) (*GetJobFailuresResponse, e
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -8182,6 +8319,13 @@ func ParseUpdateJobRetriesResponse(rsp *http.Response) (*UpdateJobRetriesRespons
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -8249,6 +8393,13 @@ func ParsePublishMessageResponse(rsp *http.Response) (*PublishMessageResponse, e
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -8328,6 +8479,13 @@ func ParseModifyProcessInstanceResponse(rsp *http.Response) (*ModifyProcessInsta
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -8403,6 +8561,13 @@ func ParseStartProcessInstanceOnElementsResponse(rsp *http.Response) (*StartProc
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -8449,6 +8614,13 @@ func ParseGetProcessDefinitionsResponse(rsp *http.Response) (*GetProcessDefiniti
 			return nil, err
 		}
 		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -8530,7 +8702,7 @@ func ParseCreateProcessDefinitionResponse(rsp *http.Response) (*CreateProcessDef
 		response.JSON502 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
-		var dest Error
+		var dest ServiceUnavailable
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -8590,6 +8762,13 @@ func ParseGetProcessDefinitionStatisticsResponse(rsp *http.Response) (*GetProces
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -8643,6 +8822,13 @@ func ParseGetProcessDefinitionResponse(rsp *http.Response) (*GetProcessDefinitio
 			return nil, err
 		}
 		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -8705,6 +8891,13 @@ func ParseGetProcessDefinitionElementStatisticsResponse(rsp *http.Response) (*Ge
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -8758,6 +8951,13 @@ func ParseGetProcessInstancesResponse(rsp *http.Response) (*GetProcessInstancesR
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -8834,6 +9034,13 @@ func ParseCreateProcessInstanceResponse(rsp *http.Response) (*CreateProcessInsta
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -8887,6 +9094,13 @@ func ParseGetProcessInstanceResponse(rsp *http.Response) (*GetProcessInstanceRes
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -8949,6 +9163,13 @@ func ParseCancelProcessInstanceResponse(rsp *http.Response) (*CancelProcessInsta
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -9002,6 +9223,13 @@ func ParseGetChildProcessInstancesResponse(rsp *http.Response) (*GetChildProcess
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -9057,6 +9285,13 @@ func ParseGetProcessInstanceErrorSubscriptionsResponse(rsp *http.Response) (*Get
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -9110,6 +9345,13 @@ func ParseGetProcessInstanceMessageSubscriptionsResponse(rsp *http.Response) (*G
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -9165,6 +9407,13 @@ func ParseGetProcessInstanceTimerSubscriptionsResponse(rsp *http.Response) (*Get
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -9218,6 +9467,13 @@ func ParseGetHistoryResponse(rsp *http.Response) (*GetHistoryResponse, error) {
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -9273,6 +9529,13 @@ func ParseGetIncidentsResponse(rsp *http.Response) (*GetIncidentsResponse, error
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -9326,6 +9589,13 @@ func ParseGetProcessInstanceJobsResponse(rsp *http.Response) (*GetProcessInstanc
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -9387,6 +9657,13 @@ func ParseGetProcessInstanceElementStatisticsResponse(rsp *http.Response) (*GetP
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -9463,6 +9740,13 @@ func ParseUpdateProcessInstanceVariablesResponse(rsp *http.Response) (*UpdatePro
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -9523,6 +9807,13 @@ func ParseDeleteProcessInstanceVariableResponse(rsp *http.Response) (*DeleteProc
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 

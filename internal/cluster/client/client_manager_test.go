@@ -18,10 +18,12 @@ func TestPartitionLeaderTellsAnAbsentPartitionFromOneWithoutALeader(t *testing.T
 	_, err := manager.PartitionLeader(0)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, zenerr.ErrPartitionAbsent)
+	assert.False(t, zenerr.IsUnavailable(err), "an absent partition does not come back")
 
 	_, err = manager.PartitionLeader(1)
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, zenerr.ErrPartitionAbsent, "a partition the cluster has is only without a leader for the moment")
+	assert.True(t, zenerr.IsUnavailable(err))
 }
 
 // leaderlessStore is a store which knows no leader of any partition and calls

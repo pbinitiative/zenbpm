@@ -75,7 +75,7 @@ func TestRetryDeployHonoursContextCancellation(t *testing.T) {
 	assert.Equal(t, zenerr.ClusterErrorCode, zerr.Code)
 }
 
-func TestRetryDeployReportsMissingLeaderAsClusterError(t *testing.T) {
+func TestRetryDeployReportsMissingLeaderAsUnavailable(t *testing.T) {
 	// shorten the retry window so the test reaches the exhausted-window
 	// branch instead of a context deadline
 	window, interval := deployRetryFor, deployRetryInterval
@@ -93,7 +93,7 @@ func TestRetryDeployReportsMissingLeaderAsClusterError(t *testing.T) {
 	assert.Greater(t, attempts, 1, "a missing leader is retried until the window expires")
 	var zerr *zenerr.ZenError
 	require.ErrorAs(t, err, &zerr)
-	assert.Equal(t, zenerr.ClusterErrorCode, zerr.Code)
+	assert.Equal(t, zenerr.UnavailableCode, zerr.Code)
 }
 
 func TestZenErrorUnavailableRoundTrip(t *testing.T) {

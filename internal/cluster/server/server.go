@@ -36,7 +36,6 @@ import (
 	"github.com/pbinitiative/zenbpm/pkg/storage"
 	"github.com/pbinitiative/zenbpm/pkg/validation"
 	"github.com/pbinitiative/zenbpm/pkg/zenflake"
-	rqstore "github.com/rqlite/rqlite/v10/store"
 	"go.opentelemetry.io/otel"
 	otelpropagation "go.opentelemetry.io/otel/propagation"
 	"google.golang.org/grpc"
@@ -321,7 +320,7 @@ func (s *Server) CompleteJob(ctx context.Context, req *proto.CompleteJobRequest)
 // the current leader, not a defect.
 func (s *Server) ExtendJobLock(ctx context.Context, req *proto.ExtendJobLockRequest) (*proto.ExtendJobLockResponse, error) {
 	if !s.leadsPartitionOf(req.GetKey()) {
-		zerr := zenerr.ClusterError(fmt.Errorf("cannot extend lock of job %d: this node does not lead its partition", req.GetKey()))
+		zerr := zenerr.Unavailable(fmt.Errorf("cannot extend lock of job %d: this node does not lead its partition", req.GetKey()))
 		return &proto.ExtendJobLockResponse{Error: zerr.ToProtoError(), Refusal: proto.LockRefusal_LOCK_REFUSAL_NONE.Enum()}, nil
 	}
 	lockUntil, err := s.jobManager.ExtendJobLock(ctx, jobmanager.ClientID(req.GetClientId()), req.GetKey(),
@@ -331,7 +330,7 @@ func (s *Server) ExtendJobLock(ctx context.Context, req *proto.ExtendJobLockRequ
 		var zerr *zenerr.ZenError
 		switch {
 		case errors.Is(err, jobmanager.NodeIsNotALeader):
-			zerr = zenerr.ClusterError(fmt.Errorf("cannot extend lock of job %d: this node does not lead its partition", req.GetKey()))
+			zerr = zenerr.Unavailable(fmt.Errorf("cannot extend lock of job %d: this node does not lead its partition", req.GetKey()))
 		case errors.Is(err, jobmanager.ErrLockNotHeld):
 			refusal = proto.LockRefusal_LOCK_REFUSAL_NOT_HELD
 			if s.jobIsUnknown(ctx, req.GetKey()) {
@@ -343,7 +342,7 @@ func (s *Server) ExtendJobLock(ctx context.Context, req *proto.ExtendJobLockRequ
 			refusal = proto.LockRefusal_LOCK_REFUSAL_HELD_BY_OTHER_CLIENT
 			zerr = zenerr.Conflict(fmt.Errorf("lock of job %d is held by another client", req.GetKey()))
 		default:
-			zerr = zenerr.TechnicalError(fmt.Errorf("failed to extend lock of job %d: %w", req.GetKey(), err))
+			zerr = partition.Failure(fmt.Errorf("failed to extend lock of job %d: %w", req.GetKey(), err))
 		}
 		return &proto.ExtendJobLockResponse{Error: zerr.ToProtoError(), Refusal: refusal.Enum()}, nil
 	}
@@ -391,7 +390,7 @@ func (s *Server) FailJob(ctx context.Context, req *proto.FailJobRequest) (*proto
 func (s *Server) CreateInstance(ctx context.Context, req *proto.CreateInstanceRequest) (*proto.CreateInstanceResponse, error) {
 	engine := s.GetRandomEngine(ctx)
 	if engine == nil {
-		err := zenerr.TechnicalError(fmt.Errorf("no engine available on this node"))
+		err := zenerr.Unavailable(fmt.Errorf("no engine available on this node"))
 		return &proto.CreateInstanceResponse{Error: err.ToProtoError()}, nil
 	}
 	vars := map[string]any{}
@@ -420,7 +419,7 @@ func (s *Server) CreateInstance(ctx context.Context, req *proto.CreateInstanceRe
 		if isErrNotFound(err) {
 			zerr = zenerr.NotFound(fmt.Errorf("process definition %d not found: %w", req.GetDefinitionKey(), err))
 		} else {
-			zerr = zenerr.TechnicalError(fmt.Errorf("failed to create process instance: %w", err))
+			zerr = partition.Failure(fmt.Errorf("failed to create process instance: %w", err))
 		}
 		return &proto.CreateInstanceResponse{Error: zerr.ToProtoError()}, nil
 	}
@@ -432,7 +431,7 @@ func (s *Server) CreateInstance(ctx context.Context, req *proto.CreateInstanceRe
 
 	activeTokens, err := engine.GetActiveTokensForProcessInstance(ctx, instance.ProcessInstance().Key)
 	if err != nil {
-		err := zenerr.TechnicalError(fmt.Errorf("failed to get active tokens for process instance %d: %w", instance.ProcessInstance().Key, err))
+		err := partition.Failure(fmt.Errorf("failed to get active tokens for process instance %d: %w", instance.ProcessInstance().Key, err))
 		return &proto.CreateInstanceResponse{Error: err.ToProtoError()}, nil
 	}
 	responseTokens := make([]*proto.ExecutionToken, 0, len(activeTokens))
@@ -468,7 +467,7 @@ func (s *Server) CreateInstance(ctx context.Context, req *proto.CreateInstanceRe
 func (s *Server) StartProcessInstanceOnElements(ctx context.Context, req *proto.StartInstanceOnElementIdsRequest) (*proto.StartInstanceOnElementIdsResponse, error) {
 	engine := s.GetRandomEngine(ctx)
 	if engine == nil {
-		err := zenerr.TechnicalError(fmt.Errorf("no engine available on this node"))
+		err := zenerr.Unavailable(fmt.Errorf("no engine available on this node"))
 		return &proto.StartInstanceOnElementIdsResponse{Error: err.ToProtoError()}, nil
 	}
 	vars := map[string]any{}
@@ -484,7 +483,7 @@ func (s *Server) StartProcessInstanceOnElements(ctx context.Context, req *proto.
 		if isErrNotFound(err) {
 			zerr = zenerr.NotFound(fmt.Errorf("process definition %d not found: %w", req.GetDefinitionKey(), err))
 		} else {
-			zerr = zenerr.TechnicalError(fmt.Errorf("failed to create process instance on elements from process definition %d: %w", req.GetDefinitionKey(), err))
+			zerr = partition.Failure(fmt.Errorf("failed to create process instance on elements from process definition %d: %w", req.GetDefinitionKey(), err))
 		}
 		return &proto.StartInstanceOnElementIdsResponse{Error: zerr.ToProtoError()}, nil
 	}
@@ -515,7 +514,7 @@ func (s *Server) ModifyProcessInstance(ctx context.Context, req *proto.ModifyPro
 	partitionId := zenflake.GetPartitionId(*req.ProcessInstanceKey)
 	engine := s.controller.PartitionEngine(ctx, partitionId)
 	if engine == nil {
-		err := zenerr.TechnicalError(fmt.Errorf("engine with partition %d was not found", partitionId))
+		err := zenerr.Unavailable(fmt.Errorf("engine with partition %d was not found", partitionId))
 		return &proto.ModifyProcessInstanceResponse{Error: err.ToProtoError()}, nil
 	}
 	vars := map[string]any{}
@@ -531,7 +530,7 @@ func (s *Server) ModifyProcessInstance(ctx context.Context, req *proto.ModifyPro
 		if isErrNotFound(err) {
 			zerr = zenerr.NotFound(fmt.Errorf("process instance %d not found: %w", *req.ProcessInstanceKey, err))
 		} else {
-			zerr = zenerr.TechnicalError(fmt.Errorf("failed to modify process instance %d: %w", *req.ProcessInstanceKey, err))
+			zerr = partition.Failure(fmt.Errorf("failed to modify process instance %d: %w", *req.ProcessInstanceKey, err))
 		}
 		return &proto.ModifyProcessInstanceResponse{Error: zerr.ToProtoError()}, nil
 	}
@@ -574,7 +573,7 @@ func (s *Server) DeleteProcessInstanceVariable(ctx context.Context, req *proto.D
 	partitionId := zenflake.GetPartitionId(*req.ProcessInstanceKey)
 	engine := s.controller.PartitionEngine(ctx, partitionId)
 	if engine == nil {
-		err := zenerr.TechnicalError(fmt.Errorf("engine with partition %d was not found", partitionId))
+		err := zenerr.Unavailable(fmt.Errorf("engine with partition %d was not found", partitionId))
 		return &proto.DeleteProcessInstanceVariableResponse{Error: err.ToProtoError()}, nil
 	}
 	instance, err := engine.DeleteInstanceVariable(ctx, *req.ProcessInstanceKey, req.GetVariable())
@@ -583,7 +582,7 @@ func (s *Server) DeleteProcessInstanceVariable(ctx context.Context, req *proto.D
 		if isErrNotFound(err) {
 			zerr = zenerr.NotFound(fmt.Errorf("process instance %d not found: %w", *req.ProcessInstanceKey, err))
 		} else {
-			zerr = zenerr.TechnicalError(fmt.Errorf("failed to delete process instance variable: %w", err))
+			zerr = partition.Failure(fmt.Errorf("failed to delete process instance variable: %w", err))
 		}
 		return &proto.DeleteProcessInstanceVariableResponse{Error: zerr.ToProtoError()}, nil
 	}
@@ -614,7 +613,7 @@ func (s *Server) CancelProcessInstance(ctx context.Context, req *proto.CancelPro
 	partitionId := zenflake.GetPartitionId(*req.ProcessInstanceKey)
 	engine := s.controller.PartitionEngine(ctx, partitionId)
 	if engine == nil {
-		err := zenerr.TechnicalError(fmt.Errorf("engine with partition %d was not found", partitionId))
+		err := zenerr.Unavailable(fmt.Errorf("engine with partition %d was not found", partitionId))
 		return &proto.CancelProcessInstanceResponse{Error: err.ToProtoError()}, nil
 	}
 	err := engine.CancelInstanceByKey(ctx, *req.ProcessInstanceKey)
@@ -625,7 +624,7 @@ func (s *Server) CancelProcessInstance(ctx context.Context, req *proto.CancelPro
 		} else if errors.Is(err, bpmn.InvalidStateError) {
 			zerr = zenerr.Conflict(err)
 		} else {
-			zerr = zenerr.TechnicalError(fmt.Errorf("failed to cancel process instance %d: %w", *req.ProcessInstanceKey, err))
+			zerr = partition.Failure(fmt.Errorf("failed to cancel process instance %d: %w", *req.ProcessInstanceKey, err))
 		}
 		return &proto.CancelProcessInstanceResponse{Error: zerr.ToProtoError()}, nil
 	}
@@ -635,7 +634,7 @@ func (s *Server) CancelProcessInstance(ctx context.Context, req *proto.CancelPro
 func (s *Server) EvaluateDecision(ctx context.Context, req *proto.EvaluateDecisionRequest) (*proto.EvaluatedDRDResult, error) {
 	engine := s.GetRandomEngine(ctx)
 	if engine == nil {
-		zerr := zenerr.TechnicalError(fmt.Errorf("no engine available on this node"))
+		zerr := zenerr.Unavailable(fmt.Errorf("no engine available on this node"))
 		return &proto.EvaluatedDRDResult{Error: zerr.ToProtoError()}, nil
 	}
 	vars := map[string]any{}
@@ -658,7 +657,7 @@ func (s *Server) EvaluateDecision(ctx context.Context, req *proto.EvaluateDecisi
 		if errors.As(err, &notFoundErr) || isErrNotFound(err) {
 			zerr = zenerr.NotFound(fmt.Errorf("decision definition %s not found: %w", req.GetDecisionId(), err))
 		} else {
-			zerr = zenerr.TechnicalError(fmt.Errorf("failed to evaluate decision: %w", err))
+			zerr = partition.Failure(fmt.Errorf("failed to evaluate decision: %w", err))
 		}
 		return &proto.EvaluatedDRDResult{Error: zerr.ToProtoError()}, nil
 	}
@@ -844,8 +843,13 @@ func (s *Server) GetProcessDefinitionVersions(ctx context.Context, req *proto.Ge
 		// current leader again. The cause (which may quote the query) stays
 		// in the log.
 		log.Warn("failed to list process definition versions of partition %d: %s", req.GetPartitionId(), err)
-		if errors.Is(err, rqstore.ErrNotLeader) || errors.Is(err, rqstore.ErrNotReady) || errors.Is(err, rqstore.ErrStaleRead) {
+		if partition.IsUnavailable(err) {
 			return nil, status.Errorf(codes.Unavailable, "partition %d cannot answer a linearizable read on this node", req.GetPartitionId())
+		}
+		if s.controller.PartitionQueries(ctx, req.GetPartitionId()) == nil {
+			// a leader which has not completed its initialization may still
+			// lack the schema: the read fails until it has, which passes
+			return nil, status.Errorf(codes.Unavailable, "partition %d is not initialized on this node yet", req.GetPartitionId())
 		}
 		return nil, status.Errorf(codes.Internal, "failed to list process definition versions of partition %d", req.GetPartitionId())
 	}
@@ -955,19 +959,26 @@ func resolvedStartTimers(req *proto.DeployProcessDefinitionRequest) []bpmn.Resol
 	return resolved
 }
 
-// deployError classifies a deploy failure: a partition store that is not open
-// (yet) is a transient condition the caller may retry against the current
-// leader, a deployment that observed the partitions before a restore
-// replaced them is a conflict the deployer resolves by observing and
-// allocating again, everything else is a technical error.
+// deployError classifies a deploy failure: a deployment that observed the
+// partitions before a restore replaced them is a conflict the deployer
+// resolves by observing and allocating again, any other failure is one of the
+// partition. The caller may retry an unavailable partition against its current
+// leader: a deploy is idempotent on its key, also one which was applied after
+// all.
 func deployError(err error) *zenerr.ZenError {
 	if errors.Is(err, partition.ErrDeploymentGenerationChanged) {
 		return zenerr.Conflict(err)
 	}
-	if errors.Is(err, rqstore.ErrNotOpen) {
-		return zenerr.Unavailable(err)
+	return partition.Failure(err)
+}
+
+// partitionRPCFailure is partition.Failure for an RPC which answers a failure
+// as a transport error.
+func partitionRPCFailure(err error) error {
+	if partition.IsUnavailable(err) {
+		return status.Error(codes.Unavailable, err.Error())
 	}
-	return zenerr.TechnicalError(err)
+	return err
 }
 
 func (s *Server) GetProcessInstance(ctx context.Context, req *proto.GetProcessInstanceRequest) (*proto.GetProcessInstanceResponse, error) {
@@ -976,7 +987,7 @@ func (s *Server) GetProcessInstance(ctx context.Context, req *proto.GetProcessIn
 
 	queries := s.controller.PartitionQueries(ctx, partitionId)
 	if queries == nil {
-		err := zenerr.TechnicalError(fmt.Errorf("queries for partition %d was not found", partitionId))
+		err := zenerr.Unavailable(fmt.Errorf("queries for partition %d was not found", partitionId))
 		return &proto.GetProcessInstanceResponse{Error: err.ToProtoError()}, nil
 	}
 	instance, err := queries.GetProcessInstance(ctx, instanceKey)
@@ -985,14 +996,14 @@ func (s *Server) GetProcessInstance(ctx context.Context, req *proto.GetProcessIn
 		if isErrNotFound(err) {
 			zerr = zenerr.NotFound(fmt.Errorf("process instance %d not found: %w", instanceKey, err))
 		} else {
-			zerr = zenerr.TechnicalError(fmt.Errorf("failed to get process instance %d: %w", instanceKey, err))
+			zerr = partition.Failure(fmt.Errorf("failed to get process instance %d: %w", instanceKey, err))
 		}
 		return &proto.GetProcessInstanceResponse{Error: zerr.ToProtoError()}, nil
 	}
 
 	definition, err := queries.FindProcessDefinitionByKey(ctx, instance.ProcessDefinitionKey)
 	if err != nil {
-		zerr := zenerr.TechnicalError(fmt.Errorf("failed to find process definition %d for instance %d: %w", instance.ProcessDefinitionKey, instanceKey, err))
+		zerr := partition.Failure(fmt.Errorf("failed to find process definition %d for instance %d: %w", instance.ProcessDefinitionKey, instanceKey, err))
 		return &proto.GetProcessInstanceResponse{Error: zerr.ToProtoError()}, nil
 	}
 
@@ -1000,7 +1011,7 @@ func (s *Server) GetProcessInstance(ctx context.Context, req *proto.GetProcessIn
 	if instance.ParentProcessExecutionToken.Valid {
 		parentTokens, err := queries.GetTokens(ctx, []int64{instance.ParentProcessExecutionToken.Int64})
 		if err != nil {
-			zerr := zenerr.TechnicalError(fmt.Errorf("failed to find parent execution token %d for instance %d: %w", instance.ParentProcessExecutionToken.Int64, instanceKey, err))
+			zerr := partition.Failure(fmt.Errorf("failed to find parent execution token %d for instance %d: %w", instance.ParentProcessExecutionToken.Int64, instanceKey, err))
 			return &proto.GetProcessInstanceResponse{Error: zerr.ToProtoError()}, nil
 		}
 		if len(parentTokens) > 0 {
@@ -1014,7 +1025,7 @@ func (s *Server) GetProcessInstance(ctx context.Context, req *proto.GetProcessIn
 		States:             activeStates,
 	})
 	if err != nil {
-		err := zenerr.TechnicalError(fmt.Errorf("failed to find process instance execution tokens for instance %d", instanceKey))
+		err := partition.FailureOf(err, fmt.Errorf("failed to find process instance execution tokens for instance %d", instanceKey))
 		return &proto.GetProcessInstanceResponse{Error: err.ToProtoError()}, nil
 	}
 	respTokens := make([]*proto.ExecutionToken, 0, len(tokens))
@@ -1056,7 +1067,7 @@ func (s *Server) GetDecisionInstance(ctx context.Context, req *proto.GetDecision
 	partitionId := zenflake.GetPartitionId(req.GetDecisionInstanceKey())
 	queries := s.controller.PartitionQueries(ctx, partitionId)
 	if queries == nil {
-		zerr := zenerr.TechnicalError(fmt.Errorf("queries for partition %d was not found", partitionId))
+		zerr := zenerr.Unavailable(fmt.Errorf("queries for partition %d was not found", partitionId))
 		return &proto.GetDecisionInstanceResponse{Error: zerr.ToProtoError()}, nil
 	}
 
@@ -1066,7 +1077,7 @@ func (s *Server) GetDecisionInstance(ctx context.Context, req *proto.GetDecision
 		if isErrNotFound(err) {
 			zerr = zenerr.NotFound(fmt.Errorf("decision instance %d not found", req.GetDecisionInstanceKey()))
 		} else {
-			zerr = zenerr.TechnicalError(fmt.Errorf("failed to find decision instance %d: %w", req.GetDecisionInstanceKey(), err))
+			zerr = partition.Failure(fmt.Errorf("failed to find decision instance %d: %w", req.GetDecisionInstanceKey(), err))
 		}
 		return &proto.GetDecisionInstanceResponse{Error: zerr.ToProtoError()}, nil
 	}
@@ -1097,7 +1108,7 @@ func (s *Server) GetDecisionInstances(ctx context.Context, req *proto.GetDecisio
 	for _, partitionId := range req.Partitions {
 		queries := s.controller.PartitionQueries(ctx, partitionId)
 		if queries == nil {
-			zerr := zenerr.TechnicalError(fmt.Errorf("queries for partition %d not found", partitionId))
+			zerr := zenerr.Unavailable(fmt.Errorf("queries for partition %d not found", partitionId))
 			return &proto.GetDecisionInstancesResponse{Error: zerr.ToProtoError()}, nil
 		}
 		instances, err := queries.FindDecisionInstancesPage(ctx, sql.FindDecisionInstancesPageParams{
@@ -1111,7 +1122,7 @@ func (s *Server) GetDecisionInstances(ctx context.Context, req *proto.GetDecisio
 			Size:                     int64(req.GetSize()),
 		})
 		if err != nil {
-			zerr := zenerr.TechnicalError(fmt.Errorf("failed to find decision instances for request %v: %w", req, err))
+			zerr := partition.Failure(fmt.Errorf("failed to find decision instances for request %v: %w", req, err))
 			return &proto.GetDecisionInstancesResponse{Error: zerr.ToProtoError()}, nil
 		}
 		totalCount := int32(0)
@@ -1152,7 +1163,7 @@ func (s *Server) GetProcessInstanceJobs(ctx context.Context, req *proto.GetProce
 	partitionId := zenflake.GetPartitionId(req.GetProcessInstanceKey())
 	queries := s.controller.PartitionQueries(ctx, partitionId)
 	if queries == nil {
-		err := zenerr.TechnicalError(fmt.Errorf("queries for partition %d not found", partitionId))
+		err := zenerr.Unavailable(fmt.Errorf("queries for partition %d not found", partitionId))
 		return &proto.GetProcessInstanceJobsResponse{Error: err.ToProtoError()}, nil
 	}
 	result, err := queries.FindProcessInstanceJobs(ctx, sql.FindProcessInstanceJobsParams{
@@ -1161,7 +1172,7 @@ func (s *Server) GetProcessInstanceJobs(ctx context.Context, req *proto.GetProce
 		ProcessInstanceKey: req.GetProcessInstanceKey(),
 	})
 	if err != nil {
-		err := zenerr.TechnicalError(fmt.Errorf("failed to find process instance jobs for instance %d", req.GetProcessInstanceKey()))
+		err := partition.FailureOf(err, fmt.Errorf("failed to find process instance jobs for instance %d", req.GetProcessInstanceKey()))
 		return &proto.GetProcessInstanceJobsResponse{Error: err.ToProtoError()}, nil
 	}
 	jobs := make([]*proto.Job, len(result))
@@ -1187,7 +1198,7 @@ func (s *Server) AssignJobToAssignee(ctx context.Context, req *proto.AssignJobTo
 	partitionId := zenflake.GetPartitionId(req.GetKey())
 	engine := s.controller.PartitionEngine(ctx, partitionId)
 	if engine == nil {
-		err := zenerr.TechnicalError(fmt.Errorf("engine for partition %d not found", partitionId))
+		err := zenerr.Unavailable(fmt.Errorf("engine for partition %d not found", partitionId))
 		return &proto.AssignJobToAssigneeResponse{Error: err.ToProtoError()}, nil
 	}
 	assignee := req.GetAssignee()
@@ -1200,7 +1211,7 @@ func (s *Server) AssignJobToAssignee(ctx context.Context, req *proto.AssignJobTo
 		if isErrNotFound(err) {
 			zerr = zenerr.NotFound(fmt.Errorf("job %d not found: %w", req.GetKey(), err))
 		} else {
-			zerr = zenerr.TechnicalError(fmt.Errorf("failed to assign job %d: %w", req.GetKey(), err))
+			zerr = partition.Failure(fmt.Errorf("failed to assign job %d: %w", req.GetKey(), err))
 		}
 		return &proto.AssignJobToAssigneeResponse{Error: zerr.ToProtoError()}, nil
 	}
@@ -1211,7 +1222,7 @@ func (s *Server) GetFlowElementHistory(ctx context.Context, req *proto.GetFlowEl
 	partitionId := zenflake.GetPartitionId(req.GetProcessInstanceKey())
 	queries := s.controller.PartitionQueries(ctx, partitionId)
 	if queries == nil {
-		err := zenerr.TechnicalError(fmt.Errorf("queries for partition %d not found", partitionId))
+		err := zenerr.Unavailable(fmt.Errorf("queries for partition %d not found", partitionId))
 		return &proto.GetFlowElementHistoryResponse{Error: err.ToProtoError()}, nil
 	}
 	flowElements, err := queries.FindFlowElementInstances(ctx, sql.FindFlowElementInstancesParams{
@@ -1221,7 +1232,7 @@ func (s *Server) GetFlowElementHistory(ctx context.Context, req *proto.GetFlowEl
 		Limit:              int64(req.GetSize()),
 	})
 	if err != nil {
-		err := zenerr.TechnicalError(fmt.Errorf("failed to find flow element history for instance %d", req.GetProcessInstanceKey()))
+		err := partition.FailureOf(err, fmt.Errorf("failed to find flow element history for instance %d", req.GetProcessInstanceKey()))
 		return &proto.GetFlowElementHistoryResponse{Error: err.ToProtoError()}, nil
 	}
 
@@ -1260,7 +1271,7 @@ func (s *Server) GetJobs(ctx context.Context, req *proto.GetJobsRequest) (*proto
 	for _, partitionId := range req.Partitions {
 		queries := s.controller.PartitionQueries(ctx, partitionId)
 		if queries == nil {
-			err := zenerr.TechnicalError(fmt.Errorf("queries for partition %d not found", partitionId))
+			err := zenerr.Unavailable(fmt.Errorf("queries for partition %d not found", partitionId))
 			return &proto.GetJobsResponse{Error: err.ToProtoError()}, nil
 		}
 
@@ -1274,7 +1285,7 @@ func (s *Server) GetJobs(ctx context.Context, req *proto.GetJobsRequest) (*proto
 			Limit:              int64(req.GetSize()),
 		})
 		if err != nil {
-			err := zenerr.TechnicalError(fmt.Errorf("failed to find jobs list %w", err))
+			err := partition.Failure(fmt.Errorf("failed to find jobs list %w", err))
 			return &proto.GetJobsResponse{Error: err.ToProtoError()}, nil
 		}
 
@@ -1314,7 +1325,7 @@ func (s *Server) GetJob(ctx context.Context, req *proto.GetJobRequest) (*proto.G
 	partitionId := zenflake.GetPartitionId(req.GetJobKey())
 	queries := s.controller.PartitionQueries(ctx, partitionId)
 	if queries == nil {
-		err := zenerr.TechnicalError(fmt.Errorf("queries for partition %d not found", partitionId))
+		err := zenerr.Unavailable(fmt.Errorf("queries for partition %d not found", partitionId))
 		return &proto.GetJobResponse{Error: err.ToProtoError()}, nil
 	}
 
@@ -1325,7 +1336,7 @@ func (s *Server) GetJob(ctx context.Context, req *proto.GetJobRequest) (*proto.G
 		if isErrNotFound(err) {
 			zerr = zenerr.NotFound(fmt.Errorf("job %d not found", req.GetJobKey()))
 		} else {
-			zerr = zenerr.TechnicalError(fmt.Errorf("failed to get job %d: %w", req.GetJobKey(), err))
+			zerr = partition.Failure(fmt.Errorf("failed to get job %d: %w", req.GetJobKey(), err))
 		}
 		return &proto.GetJobResponse{Error: zerr.ToProtoError()}, nil
 	}
@@ -1401,7 +1412,7 @@ func (s *Server) GetJobFailures(ctx context.Context, req *proto.GetJobFailuresRe
 	partitionID := zenflake.GetPartitionId(req.GetJobKey())
 	queries := s.controller.PartitionQueries(ctx, partitionID)
 	if queries == nil {
-		err := zenerr.TechnicalError(fmt.Errorf("queries for partition %d not found", partitionID))
+		err := zenerr.Unavailable(fmt.Errorf("queries for partition %d not found", partitionID))
 		return &proto.GetJobFailuresResponse{Error: err.ToProtoError()}, nil
 	}
 	rows, err := queries.FindJobFailuresPage(ctx, sql.FindJobFailuresPageParams{
@@ -1410,12 +1421,12 @@ func (s *Server) GetJobFailures(ctx context.Context, req *proto.GetJobFailuresRe
 		Size:   int64(req.GetSize()),
 	})
 	if err != nil {
-		zerr := zenerr.TechnicalError(fmt.Errorf("failed to find failures of job %d: %w", req.GetJobKey(), err))
+		zerr := partition.Failure(fmt.Errorf("failed to find failures of job %d: %w", req.GetJobKey(), err))
 		return &proto.GetJobFailuresResponse{Error: zerr.ToProtoError()}, nil
 	}
 	count, err := queries.CountJobFailures(ctx, req.GetJobKey())
 	if err != nil {
-		zerr := zenerr.TechnicalError(fmt.Errorf("failed to count failures of job %d: %w", req.GetJobKey(), err))
+		zerr := partition.Failure(fmt.Errorf("failed to count failures of job %d: %w", req.GetJobKey(), err))
 		return &proto.GetJobFailuresResponse{Error: zerr.ToProtoError()}, nil
 	}
 	if count == 0 {
@@ -1426,7 +1437,7 @@ func (s *Server) GetJobFailures(ctx context.Context, req *proto.GetJobFailuresRe
 			if isErrNotFound(err) {
 				zerr = zenerr.NotFound(fmt.Errorf("job %d not found", req.GetJobKey()))
 			} else {
-				zerr = zenerr.TechnicalError(fmt.Errorf("failed to get job %d: %w", req.GetJobKey(), err))
+				zerr = partition.Failure(fmt.Errorf("failed to get job %d: %w", req.GetJobKey(), err))
 			}
 			return &proto.GetJobFailuresResponse{Error: zerr.ToProtoError()}, nil
 		}
@@ -1455,13 +1466,14 @@ func (s *Server) GetJobFailures(ctx context.Context, req *proto.GetJobFailuresRe
 
 // jobRequestError classifies the error of a request about one job: an unknown
 // job, a request the engine refuses for what it asks, a job which no longer
-// waits for a worker or an operator, or a technical failure.
+// waits for a worker or an operator, a partition this node does not lead (any
+// more), or a technical failure.
 func jobRequestError(jobKey int64, action string, err error) *zenerr.ZenError {
 	switch {
 	case isErrNotFound(err):
 		return zenerr.NotFound(fmt.Errorf("job %d not found", jobKey))
 	case errors.Is(err, jobmanager.NodeIsNotALeader):
-		return zenerr.ClusterError(fmt.Errorf("cannot %s job %d: this node does not lead its partition", action, jobKey))
+		return zenerr.Unavailable(fmt.Errorf("cannot %s job %d: this node does not lead its partition", action, jobKey))
 	case errors.Is(err, bpmn.ErrInvalidJobRequest):
 		return invalidJobRequestError(err)
 	case errors.Is(err, bpmn.ErrJobInTerminalState), errors.Is(err, bpmn.ErrDeliverySuperseded):
@@ -1472,7 +1484,7 @@ func jobRequestError(jobKey int64, action string, err error) *zenerr.ZenError {
 	if errors.As(err, &zerr) {
 		return zerr
 	}
-	return zenerr.TechnicalError(fmt.Errorf("failed to %s job %d: %w", action, jobKey, err))
+	return partition.Failure(fmt.Errorf("failed to %s job %d: %w", action, jobKey, err))
 }
 
 // invalidJobRequestError is the bad request of a job request the engine
@@ -1491,7 +1503,7 @@ func (s *Server) GetProcessInstances(ctx context.Context, req *proto.GetProcessI
 	for _, partitionId := range req.Partitions {
 		queries := s.controller.PartitionQueries(ctx, partitionId)
 		if queries == nil {
-			err := zenerr.TechnicalError(fmt.Errorf("queries for partition %d not found", partitionId))
+			err := zenerr.Unavailable(fmt.Errorf("queries for partition %d not found", partitionId))
 			return &proto.GetProcessInstancesResponse{Error: err.ToProtoError()}, nil
 		}
 
@@ -1528,7 +1540,7 @@ func (s *Server) GetProcessInstances(ctx context.Context, req *proto.GetProcessI
 			ActivityID:              sql.ToNullString(req.ActivityId),
 		})
 		if err != nil {
-			err := zenerr.TechnicalError(fmt.Errorf("failed to find process instances with definition key %d", req.DefinitionKey))
+			err := partition.FailureOf(err, fmt.Errorf("failed to find process instances with definition key %d", req.DefinitionKey))
 			return &proto.GetProcessInstancesResponse{Error: err.ToProtoError()}, nil
 		}
 		totalCount := int32(0)
@@ -1543,7 +1555,8 @@ func (s *Server) GetProcessInstances(ctx context.Context, req *proto.GetProcessI
 		}
 		parentTokens, err := queries.GetTokens(ctx, parentTokenKeys)
 		if err != nil {
-			return nil, err
+			err := partition.FailureOf(err, fmt.Errorf("failed to find parent tokens of process instances with definition key %d", req.DefinitionKey))
+			return &proto.GetProcessInstancesResponse{Error: err.ToProtoError()}, nil
 		}
 		parentTokensMap := make(map[int64]sql.ExecutionToken, len(parentTokens))
 		for i := range parentTokens {
@@ -1591,13 +1604,8 @@ func (s *Server) GetChildProcessInstances(ctx context.Context, req *proto.GetChi
 	partitionId := zenflake.GetPartitionId(req.GetParentInstanceKey())
 	queries := s.controller.PartitionQueries(ctx, partitionId)
 	if queries == nil {
-		err := fmt.Errorf("queries for partition %d not found", partitionId)
-		return &proto.GetChildProcessInstancesResponse{
-			Error: &proto.ErrorResult{
-				Code:    nil,
-				Message: new(err.Error()),
-			},
-		}, err
+		err := zenerr.Unavailable(fmt.Errorf("queries for partition %d not found", partitionId))
+		return &proto.GetChildProcessInstancesResponse{Error: err.ToProtoError()}, nil
 	}
 
 	instances, err := queries.FindChildProcessInstancesPage(ctx, sql.FindChildProcessInstancesPageParams{
@@ -1611,13 +1619,8 @@ func (s *Server) GetChildProcessInstances(ctx context.Context, req *proto.GetChi
 		Size:                    int64(req.GetSize()),
 	})
 	if err != nil {
-		err = fmt.Errorf("failed to find child process instances with key %d: %w", req.GetParentInstanceKey(), err)
-		return &proto.GetChildProcessInstancesResponse{
-			Error: &proto.ErrorResult{
-				Code:    nil,
-				Message: new(err.Error()),
-			},
-		}, err
+		zerr := partition.Failure(fmt.Errorf("failed to find child process instances with key %d: %w", req.GetParentInstanceKey(), err))
+		return &proto.GetChildProcessInstancesResponse{Error: zerr.ToProtoError()}, nil
 	}
 	totalCount := int32(0)
 	if len(instances) > 0 {
@@ -1657,7 +1660,7 @@ func (s *Server) GetChildProcessInstances(ctx context.Context, req *proto.GetChi
 func (s *Server) PublishMessageStartProcessInstance(ctx context.Context, req *proto.PublishMessageStartProcessInstanceRequest) (*proto.PublishMessageStartProcessInstanceResponse, error) {
 	engine := s.GetRandomEngine(ctx)
 	if engine == nil {
-		err := zenerr.TechnicalError(fmt.Errorf("no engine available on this node"))
+		err := zenerr.Unavailable(fmt.Errorf("no engine available on this node"))
 		return &proto.PublishMessageStartProcessInstanceResponse{Error: err.ToProtoError()}, nil
 	}
 
@@ -1678,7 +1681,7 @@ func (s *Server) PublishMessageStartProcessInstance(ctx context.Context, req *pr
 		if isErrNotFound(err) {
 			zerr = zenerr.NotFound(fmt.Errorf("message subscription with messageName %s not found", req.GetMessageName()))
 		} else {
-			zerr = zenerr.TechnicalError(fmt.Errorf("failed to publish message event with messageName %s: %w", req.GetMessageName(), err))
+			zerr = partition.Failure(fmt.Errorf("failed to publish message event with messageName %s: %w", req.GetMessageName(), err))
 		}
 		return &proto.PublishMessageStartProcessInstanceResponse{Error: zerr.ToProtoError()}, nil
 	}
@@ -1690,7 +1693,7 @@ func (s *Server) PublishMessage(ctx context.Context, req *proto.PublishMessageRe
 	partitionId := zenflake.GetPartitionId(req.GetKey())
 	engine := s.controller.PartitionEngine(ctx, partitionId)
 	if engine == nil {
-		err := zenerr.TechnicalError(fmt.Errorf("engine with partition %d was not found", partitionId))
+		err := zenerr.Unavailable(fmt.Errorf("engine with partition %d was not found", partitionId))
 		return &proto.PublishMessageResponse{Error: err.ToProtoError()}, nil
 	}
 
@@ -1709,7 +1712,7 @@ func (s *Server) PublishMessage(ctx context.Context, req *proto.PublishMessageRe
 		if isErrNotFound(err) {
 			zerr = zenerr.NotFound(fmt.Errorf("message subscription for key %d not found", req.GetKey()))
 		} else {
-			zerr = zenerr.TechnicalError(fmt.Errorf("failed to publish message event %d: %w", req.GetKey(), err))
+			zerr = partition.Failure(fmt.Errorf("failed to publish message event %d: %w", req.GetKey(), err))
 		}
 		return &proto.PublishMessageResponse{Error: zerr.ToProtoError()}, nil
 	}
@@ -1720,7 +1723,7 @@ func (s *Server) PublishMessage(ctx context.Context, req *proto.PublishMessageRe
 func (s *Server) SetMessageSubscriptionPointer(ctx context.Context, req *proto.SetMessageSubscriptionPointerRequest) (*proto.SetMessageSubscriptionPointerResponse, error) {
 	partition := s.controller.GetPartition(ctx, req.GetPartitionId())
 	if partition == nil {
-		err := fmt.Errorf("node for partition %d was not found", req.GetPartitionId())
+		err := status.Errorf(codes.Unavailable, "node for partition %d was not found", req.GetPartitionId())
 		return &proto.SetMessageSubscriptionPointerResponse{
 			Error: &proto.ErrorResult{
 				Code:    nil,
@@ -1739,7 +1742,7 @@ func (s *Server) SetMessageSubscriptionPointer(ctx context.Context, req *proto.S
 			MessageSubscriptionKey: req.GetMessageSubscriptionKey(),
 		})
 		if err != nil {
-			err := fmt.Errorf("failed to save message subscription pointer for message subscription name:%s correlationId:%s : %w", req.GetName(), req.GetCorrelationKey(), err)
+			err := partitionRPCFailure(fmt.Errorf("failed to save message subscription pointer for message subscription name:%s correlationId:%s : %w", req.GetName(), req.GetCorrelationKey(), err))
 			return &proto.SetMessageSubscriptionPointerResponse{
 				Error: &proto.ErrorResult{
 					Code:    nil,
@@ -1748,7 +1751,7 @@ func (s *Server) SetMessageSubscriptionPointer(ctx context.Context, req *proto.S
 			}, err
 		}
 	} else {
-		err := fmt.Errorf("Node is not a leader for partition %d", req.PartitionId)
+		err := status.Errorf(codes.Unavailable, "node is not a leader for partition %d", req.GetPartitionId())
 		return &proto.SetMessageSubscriptionPointerResponse{
 			Error: &proto.ErrorResult{
 				Code:    nil,
@@ -1763,7 +1766,7 @@ func (s *Server) FindActiveMessage(ctx context.Context, req *proto.FindActiveMes
 	partitionId := zenflake.GetPartitionId(req.GetMessageSubscriptionKey())
 	queries := s.controller.PartitionQueries(ctx, partitionId)
 	if queries == nil {
-		err := fmt.Errorf("failed to find partition %d", partitionId)
+		err := status.Errorf(codes.Unavailable, "failed to find partition %d", partitionId)
 		return &proto.FindActiveMessageResponse{
 			Error: &proto.ErrorResult{
 				Code:    nil,
@@ -1786,7 +1789,7 @@ func (s *Server) FindActiveMessage(ctx context.Context, req *proto.FindActiveMes
 				},
 			}, status.Error(codes.NotFound, notFoundErr.Error())
 		}
-		err := fmt.Errorf("failed to find message subscription %d in partition %d: %w", req.GetMessageSubscriptionKey(), partitionId, err)
+		err := partitionRPCFailure(fmt.Errorf("failed to find message subscription %d in partition %d: %w", req.GetMessageSubscriptionKey(), partitionId, err))
 		return &proto.FindActiveMessageResponse{
 			Error: &proto.ErrorResult{
 				Code:    nil,
@@ -1837,7 +1840,7 @@ func (s *Server) GetIncidents(ctx context.Context, req *proto.GetIncidentsReques
 	partitionId := zenflake.GetPartitionId(req.GetProcessInstanceKey())
 	queries := s.controller.PartitionQueries(ctx, partitionId)
 	if queries == nil {
-		err := zenerr.TechnicalError(fmt.Errorf("queries for partition %d not found", partitionId))
+		err := zenerr.Unavailable(fmt.Errorf("queries for partition %d not found", partitionId))
 		return &proto.GetIncidentsResponse{Error: err.ToProtoError()}, nil
 	}
 
@@ -1849,7 +1852,7 @@ func (s *Server) GetIncidents(ctx context.Context, req *proto.GetIncidentsReques
 	})
 
 	if err != nil {
-		err := zenerr.TechnicalError(fmt.Errorf("failed to find incidents for instance %d", req.GetProcessInstanceKey()))
+		err := partition.FailureOf(err, fmt.Errorf("failed to find incidents for instance %d", req.GetProcessInstanceKey()))
 		return &proto.GetIncidentsResponse{Error: err.ToProtoError()}, nil
 	}
 	var totalCount int32
@@ -1892,7 +1895,7 @@ func (s *Server) GetProcessInstanceMessageSubscriptions(ctx context.Context, req
 	for _, partitionId := range partitionIds {
 		queries := s.controller.PartitionQueries(ctx, partitionId)
 		if queries == nil {
-			err := zenerr.TechnicalError(fmt.Errorf("queries for partition %d not found", partitionId))
+			err := zenerr.Unavailable(fmt.Errorf("queries for partition %d not found", partitionId))
 			return &proto.GetProcessInstanceMessageSubscriptionsResponse{Error: err.ToProtoError()}, nil
 		}
 		result, err := queries.FindProcessInstanceMessageSubscriptionsPage(ctx, sql.FindProcessInstanceMessageSubscriptionsPageParams{
@@ -1902,7 +1905,7 @@ func (s *Server) GetProcessInstanceMessageSubscriptions(ctx context.Context, req
 			Size:               int64(req.GetSize()),
 		})
 		if err != nil {
-			e := zenerr.TechnicalError(fmt.Errorf("failed to find message subscriptions for instance %d", req.GetProcessInstanceKey()))
+			e := partition.FailureOf(err, fmt.Errorf("failed to find message subscriptions for instance %d", req.GetProcessInstanceKey()))
 			return &proto.GetProcessInstanceMessageSubscriptionsResponse{Error: e.ToProtoError()}, nil
 		}
 		totalCount := int32(0)
@@ -1951,7 +1954,7 @@ func (s *Server) GetProcessInstanceTimerSubscriptions(ctx context.Context, req *
 	partitionId := zenflake.GetPartitionId(req.GetProcessInstanceKey())
 	queries := s.controller.PartitionQueries(ctx, partitionId)
 	if queries == nil {
-		err := zenerr.TechnicalError(fmt.Errorf("queries for partition %d not found", partitionId))
+		err := zenerr.Unavailable(fmt.Errorf("queries for partition %d not found", partitionId))
 		return &proto.GetProcessInstanceTimerSubscriptionsResponse{Error: err.ToProtoError()}, nil
 	}
 	timerStateFilter := req.State
@@ -1963,7 +1966,7 @@ func (s *Server) GetProcessInstanceTimerSubscriptions(ctx context.Context, req *
 		Size:               int64(req.GetSize()),
 	})
 	if err != nil {
-		e := zenerr.TechnicalError(fmt.Errorf("failed to find timer subscriptions for instance %d", req.GetProcessInstanceKey()))
+		e := partition.FailureOf(err, fmt.Errorf("failed to find timer subscriptions for instance %d", req.GetProcessInstanceKey()))
 		return &proto.GetProcessInstanceTimerSubscriptionsResponse{Error: e.ToProtoError()}, nil
 	}
 	var totalCount int32
@@ -2013,7 +2016,7 @@ func (s *Server) GetProcessInstanceErrorSubscriptions(ctx context.Context, req *
 	partitionId := zenflake.GetPartitionId(req.GetProcessInstanceKey())
 	queries := s.controller.PartitionQueries(ctx, partitionId)
 	if queries == nil {
-		err := zenerr.TechnicalError(fmt.Errorf("queries for partition %d not found", partitionId))
+		err := zenerr.Unavailable(fmt.Errorf("queries for partition %d not found", partitionId))
 		return &proto.GetProcessInstanceErrorSubscriptionsResponse{Error: err.ToProtoError()}, nil
 	}
 	errorStateFilter := req.State
@@ -2025,7 +2028,7 @@ func (s *Server) GetProcessInstanceErrorSubscriptions(ctx context.Context, req *
 		Size:               int64(req.GetSize()),
 	})
 	if err != nil {
-		e := zenerr.TechnicalError(fmt.Errorf("failed to find error subscriptions for instance %d", req.GetProcessInstanceKey()))
+		e := partition.FailureOf(err, fmt.Errorf("failed to find error subscriptions for instance %d", req.GetProcessInstanceKey()))
 		return &proto.GetProcessInstanceErrorSubscriptionsResponse{Error: e.ToProtoError()}, nil
 	}
 	var totalCount int32
@@ -2071,7 +2074,7 @@ func (s *Server) ResolveIncident(ctx context.Context, req *proto.ResolveIncident
 	partitionId := zenflake.GetPartitionId(req.GetIncidentKey())
 	engine := s.controller.PartitionEngine(ctx, partitionId)
 	if engine == nil {
-		err := zenerr.TechnicalError(fmt.Errorf("engine with partition %d was not found", partitionId))
+		err := zenerr.Unavailable(fmt.Errorf("engine with partition %d was not found", partitionId))
 		return &proto.ResolveIncidentResponse{Error: err.ToProtoError()}, nil
 	}
 	var options []bpmn.ResolveIncidentOption
@@ -2110,7 +2113,7 @@ func resolveIncidentError(incidentKey int64, err error) *zenerr.ZenError {
 		errors.Is(err, bpmn.ErrJobInTerminalState):
 		return zenerr.Conflict(err)
 	}
-	return zenerr.TechnicalError(fmt.Errorf("failed to resolve incident %d: %w", incidentKey, err))
+	return partition.Failure(fmt.Errorf("failed to resolve incident %d: %w", incidentKey, err))
 }
 
 func (s *Server) SubscribeJob(stream grpc.BidiStreamingServer[proto.SubscribeJobRequest, proto.SubscribeJobResponse]) error {
@@ -2138,7 +2141,7 @@ func (s *Server) GetProcessDefinitionElementStatistics(ctx context.Context, req 
 	for _, partitionId := range req.Partitions {
 		queries := s.controller.PartitionQueries(ctx, partitionId)
 		if queries == nil {
-			err := zenerr.TechnicalError(fmt.Errorf("queries for partition %d not found", partitionId))
+			err := zenerr.Unavailable(fmt.Errorf("queries for partition %d not found", partitionId))
 			return &proto.GetProcessDefinitionElementStatisticsResponse{
 				Error: err.ToProtoError(),
 			}, nil
@@ -2146,7 +2149,7 @@ func (s *Server) GetProcessDefinitionElementStatistics(ctx context.Context, req 
 
 		rows, err := queries.GetElementStatisticsByProcessDefinitionKey(ctx, req.GetProcessDefinitionKey())
 		if err != nil {
-			zenErr := zenerr.TechnicalError(fmt.Errorf("failed to get element statistics for process definition %d: %w", req.GetProcessDefinitionKey(), err))
+			zenErr := partition.Failure(fmt.Errorf("failed to get element statistics for process definition %d: %w", req.GetProcessDefinitionKey(), err))
 			return &proto.GetProcessDefinitionElementStatisticsResponse{
 				Error: zenErr.ToProtoError(),
 			}, nil
@@ -2174,7 +2177,7 @@ func (s *Server) GetProcessInstanceElementStatistics(ctx context.Context, req *p
 	for _, partitionId := range req.Partitions {
 		queries := s.controller.PartitionQueries(ctx, partitionId)
 		if queries == nil {
-			err := zenerr.TechnicalError(fmt.Errorf("queries for partition %d not found", partitionId))
+			err := zenerr.Unavailable(fmt.Errorf("queries for partition %d not found", partitionId))
 			return &proto.GetProcessInstanceElementStatisticsResponse{
 				Error: err.ToProtoError(),
 			}, nil
@@ -2182,7 +2185,7 @@ func (s *Server) GetProcessInstanceElementStatistics(ctx context.Context, req *p
 
 		rows, err := queries.GetElementStatisticsByProcessInstanceKey(ctx, req.GetProcessInstanceKey())
 		if err != nil {
-			zenErr := zenerr.TechnicalError(fmt.Errorf("failed to get element statistics for process instance %d: %w", req.GetProcessInstanceKey(), err))
+			zenErr := partition.Failure(fmt.Errorf("failed to get element statistics for process instance %d: %w", req.GetProcessInstanceKey(), err))
 			return &proto.GetProcessInstanceElementStatisticsResponse{
 				Error: zenErr.ToProtoError(),
 			}, nil
@@ -2212,7 +2215,7 @@ func (s *Server) GetProcessDefinitionStatistics(ctx context.Context, req *proto.
 	for _, partitionId := range req.Partitions {
 		queries := s.controller.PartitionQueries(ctx, partitionId)
 		if queries == nil {
-			err := zenerr.TechnicalError(fmt.Errorf("queries for partition %d not found", partitionId))
+			err := zenerr.Unavailable(fmt.Errorf("queries for partition %d not found", partitionId))
 			return &proto.GetProcessDefinitionStatisticsResponse{
 				Error: err.ToProtoError(),
 			}, nil
@@ -2257,7 +2260,7 @@ func (s *Server) GetProcessDefinitionStatistics(ctx context.Context, req *proto.
 			DefinitionKeyInJson: definitionKeyInJson,
 		})
 		if err != nil {
-			zenErr := zenerr.TechnicalError(fmt.Errorf("failed to find process definition statistics: %w", err))
+			zenErr := partition.Failure(fmt.Errorf("failed to find process definition statistics: %w", err))
 			return &proto.GetProcessDefinitionStatisticsResponse{
 				Error: zenErr.ToProtoError(),
 			}, nil

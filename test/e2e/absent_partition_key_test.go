@@ -14,7 +14,7 @@ import (
 // by the partition a key names answers a key of a partition the cluster does
 // not have as it answers an unknown key of an existing partition: a request
 // about the entity itself is not found, a listing of what belongs to it is
-// empty. Neither is the transient cluster failure (502) a client would retry.
+// empty. Neither is the transient unavailability (503) a client would retry.
 func TestKeyRoutedEndpointsAnswerAKeyNamingNothingAlike(t *testing.T) {
 	keys := map[string]int64{
 		"no entity in an existing partition":         int64(1) << int64(zenflake.StepBits),

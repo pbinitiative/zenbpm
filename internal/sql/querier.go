@@ -24,6 +24,9 @@ type Querier interface {
 	CountWaitingJobs(ctx context.Context) (int64, error)
 	DeleteElementScope(ctx context.Context, key int64) error
 	DeleteFlowElementInstance(ctx context.Context, keys []int64) error
+	// The foreign keys refuse the delete while an instance, a timer or a message
+	// subscription of the definition is left.
+	DeleteProcessDefinition(ctx context.Context, key int64) error
 	DeleteProcessDefinitionsMessageSubscriptionPointers(ctx context.Context, processdefinitionkeys []int64) error
 	// Deletes only definition-level rows (type 3 == runtime.MessageSubscriptionTypeDefinition).
 	// See pkg/bpmn/runtime/types.go for the discriminator constants.
@@ -45,6 +48,11 @@ type Querier interface {
 	FindAllDmnResourceDefinitions(ctx context.Context, arg FindAllDmnResourceDefinitionsParams) ([]FindAllDmnResourceDefinitionsRow, error)
 	FindAllJobs(ctx context.Context, arg FindAllJobsParams) ([]Job, error)
 	FindAllProcessDefinitions(ctx context.Context) ([]ProcessDefinition, error)
+	// Root instances (process_type 1: not started by a call activity, a sub process
+	// or a multi instance activity) of the definition which a cancellation ends:
+	// active ones and failed ones, which an unresolved incident holds; by key after
+	// @after_key.
+	FindCancellableRootProcessInstanceKeysByDefinitionKey(ctx context.Context, arg FindCancellableRootProcessInstanceKeysByDefinitionKeyParams) ([]int64, error)
 	FindChildProcessInstancesPage(ctx context.Context, arg FindChildProcessInstancesPageParams) ([]FindChildProcessInstancesPageRow, error)
 	FindDecisionDefinitionByIdAndDmnResourceDefinitionKey(ctx context.Context, arg FindDecisionDefinitionByIdAndDmnResourceDefinitionKeyParams) (DecisionDefinition, error)
 	FindDecisionDefinitionsById(ctx context.Context, decisionID string) ([]DecisionDefinition, error)
@@ -80,6 +88,7 @@ type Querier interface {
 	FindLatestDecisionDefinitionByIdAndDmnResourceDefinitionId(ctx context.Context, arg FindLatestDecisionDefinitionByIdAndDmnResourceDefinitionIdParams) (DecisionDefinition, error)
 	FindLatestDecisionDefinitionByIdAndVersionTag(ctx context.Context, arg FindLatestDecisionDefinitionByIdAndVersionTagParams) (DecisionDefinition, error)
 	FindLatestDmnResourceDefinitionById(ctx context.Context, dmnResourceDefinitionID string) (DmnResourceDefinition, error)
+	// Returns the newest version of the process which is not archived.
 	FindLatestProcessDefinitionById(ctx context.Context, bpmnProcessID string) (ProcessDefinition, error)
 	// Returns the highest-version definition whose version_tag matches the supplied
 	// value exactly. The partial index on (id, version_tag) accelerates this lookup;
@@ -171,6 +180,7 @@ type Querier interface {
 	// Whether the job recorded a failure naming the delivery token; idx_job_failure_job_key narrows it to
 	// the failures of the job.
 	HasJobFailureOfDelivery(ctx context.Context, arg HasJobFailureOfDeliveryParams) (int64, error)
+	HasProcessInstancesOfDefinition(ctx context.Context, key int64) (int64, error)
 	IncrementFlowNodeCount(ctx context.Context, processInstanceKey int64) error
 	// Lists the versions of process definitions, ordered by process id and
 	// version, as a deployment observes them. bpmn_process_id restricts the
@@ -207,6 +217,9 @@ type Querier interface {
 	SaveToken(ctx context.Context, arg SaveTokenParams) error
 	SetProcessInstanceTTL(ctx context.Context, arg SetProcessInstanceTTLParams) error
 	UpdateOutputFlowElementInstance(ctx context.Context, arg UpdateOutputFlowElementInstanceParams) error
+	// Marks the process definition archived at archived_at (unix millis), or takes
+	// the mark back with NULL.
+	UpdateProcessDefinitionArchivedAt(ctx context.Context, arg UpdateProcessDefinitionArchivedAtParams) error
 	// Takes back the token of a delivery the job manager recorded but never sent, so that the delivery
 	// before it counts again. Only while no other delivery was recorded since; the token was never handed
 	// out, so issuing it again later is harmless.

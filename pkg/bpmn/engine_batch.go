@@ -276,6 +276,10 @@ func (b *EngineBatch) SaveProcessDefinition(ctx context.Context, definition bpmn
 	return markTechnicalFailure(b.b.SaveProcessDefinition(ctx, definition))
 }
 
+func (b *EngineBatch) UpdateProcessDefinitionArchivedAt(ctx context.Context, processDefinitionKey int64, archivedAt *time.Time) error {
+	return markTechnicalFailure(b.b.UpdateProcessDefinitionArchivedAt(ctx, processDefinitionKey, archivedAt))
+}
+
 func (b *EngineBatch) SaveDmnResourceDefinition(ctx context.Context, definition dmnruntime.DmnResourceDefinition) error {
 	return markTechnicalFailure(b.b.SaveDmnResourceDefinition(ctx, definition))
 }

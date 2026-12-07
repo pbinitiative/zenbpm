@@ -90,7 +90,9 @@ func (engine *Engine) handleStartEventInstanceCreation(ctx context.Context, t st
 		return err
 	}
 
-	if startEvent != nil {
+	// a trigger of an archived definition which fired before its retirement is
+	// consumed but not renewed, and starts no instance (CreateInstanceWithStartingElements)
+	if startEvent != nil && processDefinition.ArchivedAt == nil {
 		if renewErr := engine.renewStartEventTrigger(ctx, batch, processDefinition, *startEvent, t.inFlightTriggeredTimerKey); renewErr != nil {
 			return renewErr
 		}

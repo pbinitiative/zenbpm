@@ -299,7 +299,7 @@ func (mem *Storage) FindLatestProcessDefinitionById(_ context.Context, processDe
 	var res bpmnruntime.ProcessDefinition
 	found := false
 	for _, def := range mem.ProcessDefinitions {
-		if def.BpmnProcessId != processDefinitionId {
+		if def.BpmnProcessId != processDefinitionId || def.ArchivedAt != nil {
 			continue
 		}
 		if res.Version != 0 && def.Version < res.Version {
@@ -368,6 +368,18 @@ func (mem *Storage) SaveProcessDefinition(_ context.Context, definition bpmnrunt
 		}
 	}
 	mem.ProcessDefinitions[definition.Key] = definition
+	return nil
+}
+
+func (mem *Storage) UpdateProcessDefinitionArchivedAt(_ context.Context, processDefinitionKey int64, archivedAt *time.Time) error {
+	mem.mu.Lock()
+	defer mem.mu.Unlock()
+	definition, ok := mem.ProcessDefinitions[processDefinitionKey]
+	if !ok {
+		return storage.ErrNotFound
+	}
+	definition.ArchivedAt = archivedAt
+	mem.ProcessDefinitions[processDefinitionKey] = definition
 	return nil
 }
 
@@ -511,6 +523,50 @@ func (mem *Storage) FindActiveProcessInstancesByDefinitionKeyAndStartElementId(_
 		}
 	}
 	return res, nil
+}
+
+func (mem *Storage) FindCancellableRootProcessInstanceKeys(_ context.Context, processDefinitionKey int64, afterKey int64, limit int) ([]int64, error) {
+	mem.mu.RLock()
+	defer mem.mu.RUnlock()
+	keys := make([]int64, 0)
+	for key, processInstance := range mem.ProcessInstances {
+		piData := processInstance.ProcessInstance()
+		if key <= afterKey || piData.Definition == nil || piData.Definition.Key != processDefinitionKey {
+			continue
+		}
+		if processInstance.Type() != bpmnruntime.ProcessTypeDefault {
+			continue
+		}
+		if state := piData.GetState(); state == bpmnruntime.ActivityStateActive || state == bpmnruntime.ActivityStateFailed {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	if len(keys) > limit {
+		keys = keys[:limit]
+	}
+	return keys, nil
+}
+
+var _ storage.ProcessDefinitionDeleter = &Storage{}
+
+func (mem *Storage) DeleteProcessDefinition(_ context.Context, processDefinitionKey int64) (bool, error) {
+	mem.mu.Lock()
+	defer mem.mu.Unlock()
+	for _, processInstance := range mem.ProcessInstances {
+		if definition := processInstance.ProcessInstance().Definition; definition != nil && definition.Key == processDefinitionKey {
+			return false, nil
+		}
+	}
+	delete(mem.ProcessDefinitions, processDefinitionKey)
+	maps.DeleteFunc(mem.Timers, func(_ int64, v bpmnruntime.Timer) bool { return v.ProcessDefinitionKey == processDefinitionKey })
+	maps.DeleteFunc(mem.MessageSubscriptions, func(_ int64, v bpmnruntime.MessageSubscription) bool {
+		return v.MessageSubscription().ProcessDefinitionKey == processDefinitionKey
+	})
+	maps.DeleteFunc(mem.ErrorSubscriptions, func(_ int64, v bpmnruntime.ErrorSubscription) bool {
+		return v.ProcessDefinitionKey == processDefinitionKey
+	})
+	return true, nil
 }
 
 var _ storage.ProcessInstanceStorageWriter = &Storage{}
@@ -1446,6 +1502,13 @@ var _ storage.ProcessDefinitionStorageWriter = &StorageBatch{}
 func (b *StorageBatch) SaveProcessDefinition(ctx context.Context, definition bpmnruntime.ProcessDefinition) error {
 	b.stmtToRun = append(b.stmtToRun, func() error {
 		return b.db.SaveProcessDefinition(ctx, definition)
+	})
+	return nil
+}
+
+func (b *StorageBatch) UpdateProcessDefinitionArchivedAt(ctx context.Context, processDefinitionKey int64, archivedAt *time.Time) error {
+	b.stmtToRun = append(b.stmtToRun, func() error {
+		return b.db.UpdateProcessDefinitionArchivedAt(ctx, processDefinitionKey, archivedAt)
 	})
 	return nil
 }

@@ -90,7 +90,7 @@ func (engine *Engine) recoverInstantiatingReceiveTaskSubscriptions(ctx context.C
 
 	latestByProcessId := make(map[string]runtime.ProcessDefinition)
 	for _, def := range definitions {
-		if len(findInstantiatingReceiveTasks(&def.Definitions.Process)) == 0 {
+		if def.ArchivedAt != nil || len(findInstantiatingReceiveTasks(&def.Definitions.Process)) == 0 {
 			continue
 		}
 		if existing, ok := latestByProcessId[def.BpmnProcessId]; !ok || def.Version > existing.Version {
@@ -664,6 +664,9 @@ func (engine *Engine) CreateInstance(ctx context.Context, process *runtime.Proce
 		attribute.String("bpmn_process_id", instance.ProcessInstance().Definition.BpmnProcessId),
 	))
 	err = engine.RunProcessInstance(ctx, instance, executionTokens)
+	if archivedErr := engine.cancelIfProcessDefinitionArchived(ctx, instance); archivedErr != nil {
+		return instance, errors.Join(err, archivedErr)
+	}
 	if err != nil {
 		return instance, fmt.Errorf("failed to run process instance %d: %w", instance.ProcessInstance().Key, err)
 	}
@@ -678,6 +681,9 @@ func (engine *Engine) CreateInstanceWithStartingElements(ctx context.Context, pr
 	processDefinition, err := engine.persistence.FindProcessDefinitionByKey(ctx, processDefinitionKey)
 	if err != nil {
 		return nil, errors.Join(newEngineErrorf("no process definition with key %d was found (prior loaded into the engine)", processDefinitionKey), err)
+	}
+	if processDefinition.ArchivedAt != nil {
+		return nil, archivedProcessDefinitionError(processDefinition)
 	}
 
 	startingFlowNodes := make([]bpmn20.FlowNode, 0, len(startingElementIds))
@@ -710,6 +716,9 @@ func (engine *Engine) CreateInstanceWithStartingElements(ctx context.Context, pr
 	))
 
 	err = engine.RunProcessInstance(ctx, instance, executionTokens)
+	if archivedErr := engine.cancelIfProcessDefinitionArchived(ctx, instance); archivedErr != nil {
+		return instance, errors.Join(err, archivedErr)
+	}
 	if err != nil {
 		return instance, fmt.Errorf("failed to run process instance %d: %w", instance.ProcessInstance().Key, err)
 	}

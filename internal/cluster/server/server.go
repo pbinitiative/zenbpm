@@ -414,6 +414,12 @@ func (s *Server) CreateInstance(ctx context.Context, req *proto.CreateInstanceRe
 		instance, err = engine.CreateInstanceById(ctx, startBy.LatestProcessId, vars)
 	}
 
+	if errors.Is(err, bpmn.ProcessDefinitionArchivedError) {
+		// also an instance which started while its definition was archived,
+		// and which is cancelled
+		zerr := zenerr.Conflict(fmt.Errorf("failed to create process instance: %w", err))
+		return &proto.CreateInstanceResponse{Error: zerr.ToProtoError()}, nil
+	}
 	if err != nil && instance == nil {
 		var zerr *zenerr.ZenError
 		if isErrNotFound(err) {
@@ -480,9 +486,12 @@ func (s *Server) StartProcessInstanceOnElements(ctx context.Context, req *proto.
 	instance, err := engine.CreateInstanceWithStartingElements(ctx, req.GetDefinitionKey(), req.StartingElementIds, vars, nil)
 	if err != nil {
 		var zerr *zenerr.ZenError
-		if isErrNotFound(err) {
+		switch {
+		case isErrNotFound(err):
 			zerr = zenerr.NotFound(fmt.Errorf("process definition %d not found: %w", req.GetDefinitionKey(), err))
-		} else {
+		case errors.Is(err, bpmn.ProcessDefinitionArchivedError):
+			zerr = zenerr.Conflict(fmt.Errorf("failed to create process instance on elements from process definition %d: %w", req.GetDefinitionKey(), err))
+		default:
 			zerr = partition.Failure(fmt.Errorf("failed to create process instance on elements from process definition %d: %w", req.GetDefinitionKey(), err))
 		}
 		return &proto.StartInstanceOnElementIdsResponse{Error: zerr.ToProtoError()}, nil
@@ -943,6 +952,90 @@ func (s *Server) DeployProcessDefinition(ctx context.Context, req *proto.DeployP
 		register = false
 	}
 	return &proto.DeployProcessDefinitionResponse{}, nil
+}
+
+// DeleteProcessDefinition deletes a BPMN definition none of whose instances is
+// left on the partition the request addresses, which this node must lead (see
+// bpmn.Engine.DeleteProcessDefinition). With check_only it tells whether the
+// definition could be deleted, and deletes nothing. A partition this node does
+// not lead is unavailable, which the caller retries against the current leader.
+func (s *Server) DeleteProcessDefinition(ctx context.Context, req *proto.DeleteProcessDefinitionRequest) (*proto.DeleteProcessDefinitionResponse, error) {
+	err := s.runOnLedDefinitionPartition(ctx, req.GetPartitionId(), req.GetKey(), func(engine *bpmn.Engine, db *partition.DB, definition runtime.ProcessDefinition, ownsSubscriptions bool) error {
+		if !req.GetCheckOnly() {
+			return engine.DeleteProcessDefinition(ctx, definition.Key, ownsSubscriptions)
+		}
+		hasInstances, err := db.Queries.HasProcessInstancesOfDefinition(ctx, definition.Key)
+		if err != nil {
+			return fmt.Errorf("failed to find process instances of process definition %d: %w", definition.Key, err)
+		}
+		if hasInstances != 0 {
+			return fmt.Errorf("process definition %d (%s) has process instances: %w", definition.Key, definition.BpmnProcessId, bpmn.ProcessDefinitionInUseError)
+		}
+		return nil
+	})
+	if err != nil {
+		return &proto.DeleteProcessDefinitionResponse{Error: err.ToProtoError()}, nil
+	}
+	return &proto.DeleteProcessDefinitionResponse{}, nil
+}
+
+// ArchiveProcessDefinition archives a BPMN definition and cancels its
+// instances on the partition the request addresses, which this node must lead
+// (see bpmn.Engine.ArchiveProcessDefinition). A partition this node does not
+// lead is unavailable, which the caller retries against the current leader.
+func (s *Server) ArchiveProcessDefinition(ctx context.Context, req *proto.ArchiveProcessDefinitionRequest) (*proto.ArchiveProcessDefinitionResponse, error) {
+	err := s.runOnLedDefinitionPartition(ctx, req.GetPartitionId(), req.GetKey(), func(engine *bpmn.Engine, _ *partition.DB, definition runtime.ProcessDefinition, ownsSubscriptions bool) error {
+		return engine.ArchiveProcessDefinition(ctx, definition.Key, time.UnixMilli(req.GetArchivedAt()), ownsSubscriptions)
+	})
+	if err != nil {
+		return &proto.ArchiveProcessDefinitionResponse{Error: err.ToProtoError()}, nil
+	}
+	return &proto.ArchiveProcessDefinitionResponse{}, nil
+}
+
+// runOnLedDefinitionPartition runs change on the definition with the key on
+// the partition, which this node must lead, ordered against a restore like a
+// deployment. ownsSubscriptions tells whether the partition owns the
+// definition-level subscriptions of the process of the definition.
+func (s *Server) runOnLedDefinitionPartition(
+	ctx context.Context,
+	partitionId uint32,
+	key int64,
+	change func(engine *bpmn.Engine, db *partition.DB, definition runtime.ProcessDefinition, ownsSubscriptions bool) error,
+) *zenerr.ZenError {
+	engine, led := s.controller.Engines(ctx)[partitionId]
+	partitionNode := s.controller.GetPartition(ctx, partitionId)
+	if !led || partitionNode == nil || partitionNode.DB == nil {
+		return zenerr.Unavailable(fmt.Errorf("partition %d is not led by this node", partitionId))
+	}
+	definition, err := partitionNode.DB.FindProcessDefinitionByKey(ctx, key)
+	if err != nil {
+		return processDefinitionChangeError(err)
+	}
+	ownsSubscriptions := s.store.ClusterState().DefinitionSubscriptionPartition(definition.BpmnProcessId) == partitionId
+	err = partitionNode.DB.RunDeployment(ctx, partitionNode.DB.DeploymentGeneration(), func() error {
+		return change(engine, partitionNode.DB, definition, ownsSubscriptions)
+	})
+	if err != nil {
+		return processDefinitionChangeError(err)
+	}
+	return nil
+}
+
+// processDefinitionChangeError classifies a failed deletion or archival of a
+// definition. A restore which fences the partition, or replaced it since the
+// change was admitted, passes: the change is unavailable until it is done.
+func processDefinitionChangeError(err error) *zenerr.ZenError {
+	switch {
+	case isErrNotFound(err):
+		return zenerr.NotFound(err)
+	case errors.Is(err, bpmn.ProcessDefinitionInUseError):
+		return zenerr.Conflict(err)
+	case errors.Is(err, partition.ErrPartitionFenced), errors.Is(err, partition.ErrDeploymentGenerationChanged):
+		return zenerr.Unavailable(err)
+	default:
+		return partition.Failure(err)
+	}
 }
 
 // resolvedStartTimers reads what the timer expressions of the start events

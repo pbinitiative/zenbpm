@@ -104,3 +104,28 @@ func TestTTLCacheRejectsNegativeSize(t *testing.T) {
 	assert.Error(t, err, "expected negative size to fail")
 	assert.Nil(t, cache)
 }
+
+// A value read before an entry was removed, as one is whose stored value
+// changed, is not cached: it may be the value from before the change.
+func TestTTLCacheDoesNotAddAValueReadBeforeARemoval(t *testing.T) {
+	cache, err := newTTLCache[string, int](2, 0)
+	require.NoError(t, err)
+
+	generation := cache.Generation()
+	cache.Remove("key")
+	cache.AddIfUnchanged(generation, "key", 1)
+	_, ok := cache.Get("key")
+	assert.False(t, ok, "a value read before the removal is not cached")
+
+	generation = cache.Generation()
+	cache.Purge()
+	cache.AddIfUnchanged(generation, "key", 2)
+	_, ok = cache.Get("key")
+	assert.False(t, ok, "a value read before the purge is not cached")
+
+	generation = cache.Generation()
+	cache.AddIfUnchanged(generation, "key", 3)
+	value, ok := cache.Get("key")
+	require.True(t, ok, "a value read since the last removal is cached")
+	assert.Equal(t, 3, value)
+}

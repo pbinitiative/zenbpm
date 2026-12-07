@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS reporting.process_definition (
     bpmn_data TEXT NOT NULL,
     bpmn_checksum BYTEA NOT NULL,
     bpmn_process_name TEXT NOT NULL,
-    version_tag TEXT NOT NULL DEFAULT ''
+    version_tag TEXT NOT NULL DEFAULT '',
+    archived_at BIGINT
 );
 
 CREATE TABLE IF NOT EXISTS reporting.process_instance (

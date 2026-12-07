@@ -75,6 +75,13 @@ service ZenService {
   // partition leader so that the answer includes every deployment the
   // partition acknowledged (recipient is the partition leader).
   rpc GetProcessDefinitionVersions(GetProcessDefinitionVersionsRequest) returns (GetProcessDefinitionVersionsResponse);
+  // DeleteProcessDefinition deletes a BPMN definition none of whose instances
+  // is left on one partition (recipient is the partition leader).
+  rpc DeleteProcessDefinition(DeleteProcessDefinitionRequest) returns (DeleteProcessDefinitionResponse);
+  // ArchiveProcessDefinition archives a BPMN definition, which starts no new
+  // instance, and cancels its instances on one partition (recipient is the
+  // partition leader).
+  rpc ArchiveProcessDefinition(ArchiveProcessDefinitionRequest) returns (ArchiveProcessDefinitionResponse);
   rpc ActivateJob(ActivateJobRequest) returns (stream ActivateJobResponse);
   // PublishMessage requests a message publish on the engine running on a leader node of partition
   rpc PublishMessage(PublishMessageRequest) returns (PublishMessageResponse);
@@ -268,6 +275,9 @@ message ProcessDefinition {
   bytes definition = 4;
   string process_name = 5;
   string version_tag = 6;
+  // archived_at is the unix millis at which the definition was archived,
+  // unset while it is not.
+  int64 archived_at = 7;
 }
 
 message ProcessDefinitionsPage {
@@ -1237,4 +1247,32 @@ message GetProcessInstanceErrorSubscriptionsResponse {
   ErrorResult error = 1;
   repeated ProtoErrorSubscription items = 2;
   int32 total_count = 3;
+}
+
+message DeleteProcessDefinitionRequest {
+  // partition_id is the partition the deletion is addressed to, which the
+  // receiving node must lead.
+  uint32 partition_id = 1;
+  int64 key = 2;
+  // check_only asks whether the definition could be deleted, which it can
+  // while none of its instances is left, and deletes nothing.
+  bool check_only = 3;
+}
+
+message DeleteProcessDefinitionResponse {
+  ErrorResult error = 1;
+}
+
+message ArchiveProcessDefinitionRequest {
+  // partition_id is the partition the archival is addressed to, which the
+  // receiving node must lead.
+  uint32 partition_id = 1;
+  int64 key = 2;
+  // archived_at is the unix millis of the archival, the same on every
+  // partition.
+  int64 archived_at = 3;
+}
+
+message ArchiveProcessDefinitionResponse {
+  ErrorResult error = 1;
 }

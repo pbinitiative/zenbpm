@@ -60,7 +60,8 @@ func (engine *Engine) load(ctx context.Context, xmlData []byte, key int64) (*run
 
 // loadLocked stores the parsed definition as the next version of its process
 // unless the latest version already has the same content, which is returned
-// with existing=true. It holds definitionMu for the read-check-save.
+// with existing=true, restored if it was archived. It holds definitionMu for
+// the read-check-save.
 func (engine *Engine) loadLocked(ctx context.Context, processInfo runtime.ProcessDefinition, xmlData []byte) (*runtime.ProcessDefinition, bool, error) {
 	engine.definitionMu.Lock()
 	defer engine.definitionMu.Unlock()
@@ -80,6 +81,11 @@ func (engine *Engine) loadLocked(ctx context.Context, processInfo runtime.Proces
 			return nil, false, fmt.Errorf("failed to compare BPMN content for process %s: %w", processId, err)
 		}
 		if sameContent {
+			if latest.ArchivedAt != nil {
+				if err := engine.restoreArchivedProcessDefinition(ctx, latest); err != nil {
+					return nil, false, err
+				}
+			}
 			return latest, true, nil
 		}
 		processInfo.Version = latest.Version + 1
@@ -97,7 +103,9 @@ func (engine *Engine) loadLocked(ctx context.Context, processInfo runtime.Proces
 // both once, so every partition ends up with the same (process id, version)
 // → definition mapping regardless of the order deployments arrive in. The
 // call is idempotent: a definition already stored under key is returned as is,
-// which makes retries after partial failures and leader changes safe.
+// which makes retries after partial failures and leader changes safe. One which
+// was archived (ArchiveProcessDefinition) is restored: its content is deployed
+// again.
 //
 // A different definition of the same process that already holds the version
 // (or the version tag) means the partition diverged from the cluster
@@ -182,6 +190,11 @@ func (engine *Engine) deployLocked(ctx context.Context, processInfo runtime.Proc
 	}
 	for i := range processes {
 		if processes[i].Key == processInfo.Key {
+			if processes[i].ArchivedAt != nil {
+				if err := engine.restoreArchivedProcessDefinition(ctx, &processes[i]); err != nil {
+					return nil, false, err
+				}
+			}
 			return &processes[i], true, nil
 		}
 	}

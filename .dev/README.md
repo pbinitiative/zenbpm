@@ -38,6 +38,7 @@ engine:
 | Since | Statement |
 | --- | --- |
 | `timer.resolved_cycle` (timer expressions) | `ALTER TABLE reporting.timer ADD COLUMN IF NOT EXISTS resolved_cycle TEXT;` |
+| `process_definition.archived_at` (archiving process definitions) | `ALTER TABLE reporting.process_definition ADD COLUMN IF NOT EXISTS archived_at BIGINT;` |
 
 Configure the development CDC output in `conf/zenbpm/conf-dev.yaml` as follows:
 

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bwmarrin/snowflake"
@@ -1326,6 +1327,7 @@ func (node *ZenNode) GetProcessDefinitions(ctx context.Context, bpmnProcessId *s
 			ProcessId:   &def.BpmnProcessID,
 			ProcessName: &def.BpmnProcessName,
 			VersionTag:  &def.VersionTag,
+			ArchivedAt:  archivedAtMillis(def.ArchivedAt.Valid, def.ArchivedAt.Int64),
 		})
 	}
 	return proto.ProcessDefinitionsPage{
@@ -1354,6 +1356,7 @@ func (node *ZenNode) GetLatestProcessDefinition(ctx context.Context, processId s
 		Definition:  []byte(def.BpmnData),
 		ProcessName: &def.BpmnProcessName,
 		VersionTag:  &def.VersionTag,
+		ArchivedAt:  archivedAtMillis(def.ArchivedAt.Valid, def.ArchivedAt.Int64),
 	}, nil
 }
 
@@ -1377,7 +1380,124 @@ func (node *ZenNode) GetProcessDefinition(ctx context.Context, key int64) (proto
 		Definition:  []byte(def.BpmnData),
 		ProcessName: &def.BpmnProcessName,
 		VersionTag:  &def.VersionTag,
+		ArchivedAt:  archivedAtMillis(def.ArchivedAt.Valid, def.ArchivedAt.Int64),
 	}, nil
+}
+
+// archivedAtMillis is the archived_at of a process definition for the API:
+// unset while the definition is not archived.
+func archivedAtMillis(archived bool, millis int64) *int64 {
+	if !archived {
+		return nil
+	}
+	return &millis
+}
+
+// DeleteProcessDefinition deletes a BPMN process definition none of whose
+// process instances, in whatever state, is left, on every partition (see
+// bpmn.Engine.DeleteProcessDefinition). Every partition is asked first whether
+// it has an instance of the definition, and the deletion is refused with a
+// conflict if one has, so that the definition is not deleted on some
+// partitions only. A definition which was the latest version of its process
+// hands its start events over to the version which is the latest now. A
+// deletion whose outcome is unknown can be sent again; a partition which does
+// not hold the definition any more has nothing to delete, and a key no
+// partition holds is not found.
+func (node *ZenNode) DeleteProcessDefinition(ctx context.Context, key int64) error {
+	for _, checkOnly := range []bool{true, false} {
+		found, err := node.changeProcessDefinitionOnPartitions(ctx, key, func(ctx context.Context, client proto.ZenServiceClient, partitionId uint32) (*proto.ErrorResult, error) {
+			resp, err := client.DeleteProcessDefinition(ctx, &proto.DeleteProcessDefinitionRequest{
+				PartitionId: new(partitionId),
+				Key:         new(key),
+				CheckOnly:   new(checkOnly),
+			})
+			return resp.GetError(), err
+		})
+		if err != nil {
+			return err
+		}
+		if checkOnly && !found {
+			return zenerr.NotFound(fmt.Errorf("process definition with key %d not found", key))
+		}
+	}
+	return nil
+}
+
+// ArchiveProcessDefinition archives a BPMN process definition, which starts no
+// new instance any more, and cancels its instances, on every partition (see
+// bpmn.Engine.ArchiveProcessDefinition). A definition which was the latest
+// version of its process hands its start events over to the version which is
+// the latest now. An archival whose outcome is unknown can be sent again, and a
+// key no partition holds is not found.
+func (node *ZenNode) ArchiveProcessDefinition(ctx context.Context, key int64) error {
+	archivedAt := time.Now().UnixMilli()
+	found, err := node.changeProcessDefinitionOnPartitions(ctx, key, func(ctx context.Context, client proto.ZenServiceClient, partitionId uint32) (*proto.ErrorResult, error) {
+		resp, err := client.ArchiveProcessDefinition(ctx, &proto.ArchiveProcessDefinitionRequest{
+			PartitionId: new(partitionId),
+			Key:         new(key),
+			ArchivedAt:  new(archivedAt),
+		})
+		return resp.GetError(), err
+	})
+	if err != nil {
+		return err
+	}
+	if !found {
+		return zenerr.NotFound(fmt.Errorf("process definition with key %d not found", key))
+	}
+	return nil
+}
+
+// changeProcessDefinitionOnPartitions sends a change of the definition with
+// the key to the leader of every partition, following leadership changes like
+// a deployment does. It reports whether a partition held the definition: one
+// which answers that it does not hold it has nothing to change.
+func (node *ZenNode) changeProcessDefinitionOnPartitions(
+	ctx context.Context,
+	key int64,
+	call func(ctx context.Context, client proto.ZenServiceClient, partitionId uint32) (*proto.ErrorResult, error),
+) (bool, error) {
+	if err := node.rejectIfRestoring(); err != nil {
+		return false, err
+	}
+	partitionIds, err := formedPartitionIds(node.store.ClusterState())
+	if err != nil {
+		return false, err
+	}
+	var foundOn atomic.Int32
+	group, groupCtx := errgroup.WithContext(ctx)
+	for _, partitionId := range partitionIds {
+		group.Go(func() error {
+			return node.retryDeploy(groupCtx, func() error {
+				clusterState := node.store.ClusterState()
+				leaderId := clusterState.Partitions[partitionId].LeaderId
+				if leaderId == "" {
+					return fmt.Errorf("%w: partition %d has no leader", errTransientDeploy, partitionId)
+				}
+				client, err := node.client.For(clusterState.Nodes[leaderId].Addr)
+				if err != nil {
+					return zenerr.TechnicalError(fmt.Errorf("failed to get client: %w", err))
+				}
+				errorResult, err := call(groupCtx, client, partitionId)
+				if err != nil {
+					return callFailure(groupCtx, fmt.Errorf("client call to change process definition %d on partition %d failed: %w", key, partitionId, err))
+				}
+				if errorResult == nil {
+					foundOn.Add(1)
+					return nil
+				}
+				zerr := zenerr.ToZenError(errorResult, fmt.Errorf("failed to change process definition %d on partition %d", key, partitionId))
+				if zerr.Code == zenerr.NotFoundCode {
+					return nil
+				}
+				return zerr
+			})
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return false, err
+	}
+	return foundOn.Load() > 0, nil
 }
 
 // GetProcessDefinitionElementStatistics will contact follower nodes and return process definition element statistics from all partitions

@@ -847,6 +847,166 @@ paths:
           $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
+    delete:
+      operationId: deleteProcessDefinition
+      summary: Delete process definition
+      description: >
+        Deletes a process definition none of whose process instances is left in the engine storage,
+        whatever their state: a completed, terminated or failed process instance counts as well,
+        until the history TTL deletes it (without a TTL it is kept). A definition which has process
+        instances is not deleted
+        and the request is answered with `409`. To stop a definition which still has process
+        instances, archive it (`POST /process-definitions/{processDefinitionKey}/archive`).
+
+        Reporting built from the change data capture of the storage keeps the definition.
+
+        Where the definition was the latest version of its process, the version before becomes the
+        latest one, which a process instance started by the BPMN process ID or a call activity takes,
+        and its message and timer start events take over.
+
+        A request answered with `502` or `503`, or not answered at all, can be sent again; once the
+        definition is deleted, its key is not found.
+      tags:
+        - process-definition
+      parameters:
+        - name: processDefinitionKey
+          required: true
+          in: path
+          schema:
+            type: integer
+            format: int64
+          example: 4503599627370498
+      responses:
+        204:
+          description: Process definition deleted
+        400:
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "BAD_REQUEST"
+                message: "The provided processDefinitionKey is invalid"
+        404:
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "NOT_FOUND"
+                message: "No process definition found for the given key"
+        409:
+          description: Conflict (the process definition has process instances)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "CONFLICT"
+                message: "process definition 4503599627370498 (order) has process instances"
+        500:
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "INTERNAL_SERVER_ERROR"
+                message: "An unexpected error occurred while deleting the process definition"
+        502:
+          description: Failed to redirect request to responsible node
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "BAD_GATEWAY"
+                message: "Failed to redirect request to responsible node"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
+        405:
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /process-definitions/{processDefinitionKey}/archive:
+    post:
+      operationId: archiveProcessDefinition
+      summary: Archive process definition
+      description: >
+        Archives the process definition: no new process instance starts from it any more, and its
+        running process instances are cancelled, with the process instances they started. Its
+        message and timer start events stop, a request to start a process instance of it by its key
+        is answered with `409`, and a call activity bound to its version or version tag cannot start
+        one either. A process instance
+        started by the BPMN process ID, or by a call activity bound to the latest version, takes the
+        newest version of the process which is not archived, whose message and timer start events
+        take over.
+
+        A process instance of the definition which a call activity of another definition started is
+        not cancelled, as it is part of that process instance.
+
+        The definition keeps its process instances and their history and is still listed, with
+        `archivedAt`. Once none of its process instances is left, it can be deleted. Deploying its
+        content again, while it is the latest version of its process, restores it.
+
+        The request is idempotent: sent again, it keeps the moment of the first archival and cancels
+        the process instances which the request before did not. A request answered with `502` or
+        `503`, or not answered at all, for instance as the definition has many running process
+        instances, can be sent again.
+      tags:
+        - process-definition
+      parameters:
+        - name: processDefinitionKey
+          required: true
+          in: path
+          schema:
+            type: integer
+            format: int64
+          example: 4503599627370498
+      responses:
+        204:
+          description: Process definition archived
+        400:
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "BAD_REQUEST"
+                message: "The provided processDefinitionKey is invalid"
+        404:
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "NOT_FOUND"
+                message: "No process definition found for the given key"
+        500:
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "INTERNAL_SERVER_ERROR"
+                message: "An unexpected error occurred while archiving the process definition"
+        502:
+          description: Failed to redirect request to responsible node
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "BAD_GATEWAY"
+                message: "Failed to redirect request to responsible node"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
+        405:
+          $ref: "#/components/responses/MethodNotAllowed"
 
   /process-definitions/{processDefinitionKey}/statistics:
     get:
@@ -1131,6 +1291,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        409:
+          description: Conflict (the process definition is archived)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "CONFLICT"
+                message: "process definition 4503599627370498 (order, version 2) is archived: no new instance starts from it"
         500:
           description: Internal server error
           content:
@@ -3190,6 +3359,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        409:
+          description: Conflict (the process definition is archived)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         500:
           description: Internal server error
           content:
@@ -3761,6 +3936,12 @@ components:
         versionTag:
           type: string
           description: Optional process version tag from `zenbpm:versionTag`
+        archivedAt:
+          type: string
+          format: date-time
+          description: >
+            When the process definition was archived (`POST /process-definitions/{processDefinitionKey}/archive`);
+            absent while it is not. No new process instance starts from an archived process definition.
     ProcessDefinitionDetail:
       type: object
       required:

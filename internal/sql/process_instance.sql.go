@@ -170,6 +170,53 @@ func (q *Queries) FindActiveProcessInstancesByDefinitionKeyAndStartElementId(ctx
 	return items, nil
 }
 
+const findCancellableRootProcessInstanceKeysByDefinitionKey = `-- name: FindCancellableRootProcessInstanceKeysByDefinitionKey :many
+SELECT
+    key
+FROM
+    process_instance
+WHERE
+    process_definition_key = ?1
+    AND process_type = 1
+    AND state IN (1, 6)
+    AND key > ?2
+ORDER BY key
+LIMIT ?3
+`
+
+type FindCancellableRootProcessInstanceKeysByDefinitionKeyParams struct {
+	ProcessDefinitionKey int64 `json:"process_definition_key"`
+	AfterKey             int64 `json:"after_key"`
+	Limit                int64 `json:"limit"`
+}
+
+// Root instances (process_type 1: not started by a call activity, a sub process
+// or a multi instance activity) of the definition which a cancellation ends:
+// active ones and failed ones, which an unresolved incident holds; by key after
+// @after_key.
+func (q *Queries) FindCancellableRootProcessInstanceKeysByDefinitionKey(ctx context.Context, arg FindCancellableRootProcessInstanceKeysByDefinitionKeyParams) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, findCancellableRootProcessInstanceKeysByDefinitionKey, arg.ProcessDefinitionKey, arg.AfterKey, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var key int64
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		items = append(items, key)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const findChildProcessInstancesPage = `-- name: FindChildProcessInstancesPage :many
 WITH paged AS (
 SELECT

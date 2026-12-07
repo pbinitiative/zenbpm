@@ -7,12 +7,25 @@ package sql
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 )
 
+const deleteProcessDefinition = `-- name: DeleteProcessDefinition :exec
+DELETE FROM process_definition
+WHERE key = ?1
+`
+
+// The foreign keys refuse the delete while an instance, a timer or a message
+// subscription of the definition is left.
+func (q *Queries) DeleteProcessDefinition(ctx context.Context, key int64) error {
+	_, err := q.db.ExecContext(ctx, deleteProcessDefinition, key)
+	return err
+}
+
 const findAllProcessDefinitions = `-- name: FindAllProcessDefinitions :many
 SELECT
-    "key", version, bpmn_process_id, bpmn_data, bpmn_checksum, bpmn_process_name, version_tag
+    "key", version, bpmn_process_id, bpmn_data, bpmn_checksum, bpmn_process_name, version_tag, archived_at
 FROM
     process_definition
 ORDER BY
@@ -36,6 +49,7 @@ func (q *Queries) FindAllProcessDefinitions(ctx context.Context) ([]ProcessDefin
 			&i.BpmnChecksum,
 			&i.BpmnProcessName,
 			&i.VersionTag,
+			&i.ArchivedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -52,17 +66,19 @@ func (q *Queries) FindAllProcessDefinitions(ctx context.Context) ([]ProcessDefin
 
 const findLatestProcessDefinitionById = `-- name: FindLatestProcessDefinitionById :one
 SELECT
-    "key", version, bpmn_process_id, bpmn_data, bpmn_checksum, bpmn_process_name, version_tag
+    "key", version, bpmn_process_id, bpmn_data, bpmn_checksum, bpmn_process_name, version_tag, archived_at
 FROM
     process_definition
 WHERE
     bpmn_process_id = ?1
+    AND archived_at IS NULL
 ORDER BY
     version DESC,
     "key" DESC
 LIMIT 1
 `
 
+// Returns the newest version of the process which is not archived.
 func (q *Queries) FindLatestProcessDefinitionById(ctx context.Context, bpmnProcessID string) (ProcessDefinition, error) {
 	row := q.db.QueryRowContext(ctx, findLatestProcessDefinitionById, bpmnProcessID)
 	var i ProcessDefinition
@@ -74,13 +90,14 @@ func (q *Queries) FindLatestProcessDefinitionById(ctx context.Context, bpmnProce
 		&i.BpmnChecksum,
 		&i.BpmnProcessName,
 		&i.VersionTag,
+		&i.ArchivedAt,
 	)
 	return i, err
 }
 
 const findLatestProcessDefinitionByIdAndVersionTag = `-- name: FindLatestProcessDefinitionByIdAndVersionTag :one
 SELECT
-    "key", version, bpmn_process_id, bpmn_data, bpmn_checksum, bpmn_process_name, version_tag
+    "key", version, bpmn_process_id, bpmn_data, bpmn_checksum, bpmn_process_name, version_tag, archived_at
 FROM
     process_definition
 WHERE
@@ -111,13 +128,14 @@ func (q *Queries) FindLatestProcessDefinitionByIdAndVersionTag(ctx context.Conte
 		&i.BpmnChecksum,
 		&i.BpmnProcessName,
 		&i.VersionTag,
+		&i.ArchivedAt,
 	)
 	return i, err
 }
 
 const findProcessDefinitionByIdAndVersion = `-- name: FindProcessDefinitionByIdAndVersion :one
 SELECT
-    "key", version, bpmn_process_id, bpmn_data, bpmn_checksum, bpmn_process_name, version_tag
+    "key", version, bpmn_process_id, bpmn_data, bpmn_checksum, bpmn_process_name, version_tag, archived_at
 FROM
     process_definition
 WHERE
@@ -141,13 +159,14 @@ func (q *Queries) FindProcessDefinitionByIdAndVersion(ctx context.Context, arg F
 		&i.BpmnChecksum,
 		&i.BpmnProcessName,
 		&i.VersionTag,
+		&i.ArchivedAt,
 	)
 	return i, err
 }
 
 const findProcessDefinitionByKey = `-- name: FindProcessDefinitionByKey :one
 SELECT
-    "key", version, bpmn_process_id, bpmn_data, bpmn_checksum, bpmn_process_name, version_tag
+    "key", version, bpmn_process_id, bpmn_data, bpmn_checksum, bpmn_process_name, version_tag, archived_at
 FROM
     process_definition
 WHERE
@@ -165,6 +184,7 @@ func (q *Queries) FindProcessDefinitionByKey(ctx context.Context, key int64) (Pr
 		&i.BpmnChecksum,
 		&i.BpmnProcessName,
 		&i.VersionTag,
+		&i.ArchivedAt,
 	)
 	return i, err
 }
@@ -350,6 +370,7 @@ SELECT
   pd.bpmn_process_id,
   pd.bpmn_process_name,
   pd.version_tag,
+  pd.archived_at,
   COUNT(*) OVER() AS total_count
 FROM process_definition AS pd
 WHERE
@@ -403,12 +424,13 @@ type FindProcessDefinitionsParams struct {
 }
 
 type FindProcessDefinitionsRow struct {
-	Key             int64  `json:"key"`
-	Version         int64  `json:"version"`
-	BpmnProcessID   string `json:"bpmn_process_id"`
-	BpmnProcessName string `json:"bpmn_process_name"`
-	VersionTag      string `json:"version_tag"`
-	TotalCount      int64  `json:"total_count"`
+	Key             int64         `json:"key"`
+	Version         int64         `json:"version"`
+	BpmnProcessID   string        `json:"bpmn_process_id"`
+	BpmnProcessName string        `json:"bpmn_process_name"`
+	VersionTag      string        `json:"version_tag"`
+	ArchivedAt      sql.NullInt64 `json:"archived_at"`
+	TotalCount      int64         `json:"total_count"`
 }
 
 // force sqlc to keep sort param
@@ -435,6 +457,7 @@ func (q *Queries) FindProcessDefinitions(ctx context.Context, arg FindProcessDef
 			&i.BpmnProcessID,
 			&i.BpmnProcessName,
 			&i.VersionTag,
+			&i.ArchivedAt,
 			&i.TotalCount,
 		); err != nil {
 			return nil, err
@@ -452,7 +475,7 @@ func (q *Queries) FindProcessDefinitions(ctx context.Context, arg FindProcessDef
 
 const findProcessDefinitionsById = `-- name: FindProcessDefinitionsById :many
 SELECT
-    "key", version, bpmn_process_id, bpmn_data, bpmn_checksum, bpmn_process_name, version_tag
+    "key", version, bpmn_process_id, bpmn_data, bpmn_checksum, bpmn_process_name, version_tag, archived_at
 FROM
     process_definition
 WHERE
@@ -479,6 +502,7 @@ func (q *Queries) FindProcessDefinitionsById(ctx context.Context, bpmnProcessIds
 			&i.BpmnChecksum,
 			&i.BpmnProcessName,
 			&i.VersionTag,
+			&i.ArchivedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -495,7 +519,7 @@ func (q *Queries) FindProcessDefinitionsById(ctx context.Context, bpmnProcessIds
 
 const findProcessDefinitionsByKeys = `-- name: FindProcessDefinitionsByKeys :many
 SELECT
-    "key", version, bpmn_process_id, bpmn_data, bpmn_checksum, bpmn_process_name, version_tag
+    "key", version, bpmn_process_id, bpmn_data, bpmn_checksum, bpmn_process_name, version_tag, archived_at
 FROM
     process_definition
 WHERE
@@ -529,6 +553,7 @@ func (q *Queries) FindProcessDefinitionsByKeys(ctx context.Context, keys []int64
 			&i.BpmnChecksum,
 			&i.BpmnProcessName,
 			&i.VersionTag,
+			&i.ArchivedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -620,6 +645,24 @@ func (q *Queries) GetElementStatisticsByProcessDefinitionKey(ctx context.Context
 		return nil, err
 	}
 	return items, nil
+}
+
+const hasProcessInstancesOfDefinition = `-- name: HasProcessInstancesOfDefinition :one
+SELECT
+    EXISTS (
+        SELECT
+            1
+        FROM
+            process_instance
+        WHERE
+            process_definition_key = ?1)
+`
+
+func (q *Queries) HasProcessInstancesOfDefinition(ctx context.Context, key int64) (int64, error) {
+	row := q.db.QueryRowContext(ctx, hasProcessInstancesOfDefinition, key)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const listProcessDefinitionVersions = `-- name: ListProcessDefinitionVersions :many
@@ -728,5 +771,23 @@ func (q *Queries) SaveProcessDefinition(ctx context.Context, arg SaveProcessDefi
 		arg.BpmnProcessName,
 		arg.VersionTag,
 	)
+	return err
+}
+
+const updateProcessDefinitionArchivedAt = `-- name: UpdateProcessDefinitionArchivedAt :exec
+UPDATE process_definition
+SET archived_at = ?1
+WHERE key = ?2
+`
+
+type UpdateProcessDefinitionArchivedAtParams struct {
+	ArchivedAt sql.NullInt64 `json:"archived_at"`
+	Key        int64         `json:"key"`
+}
+
+// Marks the process definition archived at archived_at (unix millis), or takes
+// the mark back with NULL.
+func (q *Queries) UpdateProcessDefinitionArchivedAt(ctx context.Context, arg UpdateProcessDefinitionArchivedAtParams) error {
+	_, err := q.db.ExecContext(ctx, updateProcessDefinitionArchivedAt, arg.ArchivedAt, arg.Key)
 	return err
 }

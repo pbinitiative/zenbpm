@@ -699,6 +699,9 @@ func (engine *Engine) createInstance(
 	variableHolder runtime.VariableHolder,
 	instance runtime.ProcessInstance,
 ) (output runtime.ProcessInstance, outputTokens []runtime.ExecutionToken, err error) {
+	if process.ArchivedAt != nil {
+		return nil, nil, archivedProcessDefinitionError(*process)
+	}
 	instance.ProcessInstance().Definition = process
 	instance.ProcessInstance().Key = engine.generateKey()
 	instance.ProcessInstance().VariableHolder = variableHolder

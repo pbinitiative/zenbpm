@@ -33,6 +33,7 @@ engine:
 | Added with | Column | Statement for the `.dev` reporting schema |
 | --- | --- | --- |
 | [FEEL expressions in timer events](./bpmn/supported-elements/events/timer-events.md#feel-expressions) | `timer.resolved_cycle`: the cycle a `timeCycle` expression evaluated to, `NULL` for every other timer | `ALTER TABLE reporting.timer ADD COLUMN IF NOT EXISTS resolved_cycle TEXT;` |
+| [Archiving process definitions](./bpmn/bpmn-engine.md#archiving-and-deleting-process-definitions) | `process_definition.archived_at`: the unix millis at which the definition was archived, `NULL` while it is not | `ALTER TABLE reporting.process_definition ADD COLUMN IF NOT EXISTS archived_at BIGINT;` |
 
 :::note[Future plans]
 We plan to expose the RqLite endpoints on the system path so that the users can use those endpoints to interact with the database directly.

@@ -9,6 +9,7 @@ SELECT
   pd.bpmn_process_id,
   pd.bpmn_process_name,
   pd.version_tag,
+  pd.archived_at,
   COUNT(*) OVER() AS total_count
 FROM process_definition AS pd
 WHERE
@@ -72,12 +73,14 @@ WHERE
     key = @key;
 
 -- name: FindLatestProcessDefinitionById :one
+-- Returns the newest version of the process which is not archived.
 SELECT
     *
 FROM
     process_definition
 WHERE
     bpmn_process_id = @bpmn_process_id
+    AND archived_at IS NULL
 ORDER BY
     version DESC,
     "key" DESC
@@ -316,3 +319,26 @@ WHERE
 ORDER BY
     d.bpmn_process_id ASC,
     d.version ASC;
+
+-- name: HasProcessInstancesOfDefinition :one
+SELECT
+    EXISTS (
+        SELECT
+            1
+        FROM
+            process_instance
+        WHERE
+            process_definition_key = @key);
+
+-- name: UpdateProcessDefinitionArchivedAt :exec
+-- Marks the process definition archived at archived_at (unix millis), or takes
+-- the mark back with NULL.
+UPDATE process_definition
+SET archived_at = @archived_at
+WHERE key = @key;
+
+-- name: DeleteProcessDefinition :exec
+-- The foreign keys refuse the delete while an instance, a timer or a message
+-- subscription of the definition is left.
+DELETE FROM process_definition
+WHERE key = @key;

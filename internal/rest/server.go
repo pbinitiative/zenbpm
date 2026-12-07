@@ -787,6 +787,7 @@ func (s *Server) GetProcessDefinitions(ctx context.Context, request public.GetPr
 		if versionTag := p.GetVersionTag(); versionTag != "" {
 			processDefinitionSimple.VersionTag = &versionTag
 		}
+		processDefinitionSimple.ArchivedAt = archivedAt(p)
 		items[i] = processDefinitionSimple
 	}
 	result.Items = items
@@ -835,7 +836,70 @@ func (s *Server) GetProcessDefinition(ctx context.Context, request public.GetPro
 	if versionTag := definition.GetVersionTag(); versionTag != "" {
 		response.ProcessDefinitionSimple.VersionTag = &versionTag
 	}
+	response.ProcessDefinitionSimple.ArchivedAt = archivedAt(&definition)
 	return response, nil
+}
+
+// archivedAt is when the process definition was archived, nil while it is not.
+func archivedAt(definition *proto.ProcessDefinition) *time.Time {
+	if definition.ArchivedAt == nil {
+		return nil
+	}
+	return new(time.UnixMilli(definition.GetArchivedAt()).UTC())
+}
+
+func (s *Server) DeleteProcessDefinition(ctx context.Context, request public.DeleteProcessDefinitionRequestObject) (public.DeleteProcessDefinitionResponseObject, error) {
+	if request.ProcessDefinitionKey <= 0 {
+		return public.DeleteProcessDefinition400JSONResponse(zenerr.BadRequest(fmt.Errorf("processDefinitionKey must be > 0, got %d", request.ProcessDefinitionKey)).ToApiError()), nil
+	}
+	err := s.node.DeleteProcessDefinition(ctx, request.ProcessDefinitionKey)
+	if err != nil {
+		var zerr *zenerr.ZenError
+		if errors.As(err, &zerr) {
+			switch zerr.Code {
+			case zenerr.NotFoundCode:
+				return public.DeleteProcessDefinition404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.ConflictCode:
+				return public.DeleteProcessDefinition409JSONResponse(zerr.ToApiError()), nil
+			case zenerr.BadRequestCode:
+				return public.DeleteProcessDefinition400JSONResponse(zerr.ToApiError()), nil
+			case zenerr.ClusterErrorCode:
+				return public.DeleteProcessDefinition502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.DeleteProcessDefinition503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
+			default:
+				return public.DeleteProcessDefinition500JSONResponse(trackInternalServerError(ctx, zerr)), nil
+			}
+		}
+		return public.DeleteProcessDefinition500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
+	}
+	return public.DeleteProcessDefinition204Response{}, nil
+}
+
+func (s *Server) ArchiveProcessDefinition(ctx context.Context, request public.ArchiveProcessDefinitionRequestObject) (public.ArchiveProcessDefinitionResponseObject, error) {
+	if request.ProcessDefinitionKey <= 0 {
+		return public.ArchiveProcessDefinition400JSONResponse(zenerr.BadRequest(fmt.Errorf("processDefinitionKey must be > 0, got %d", request.ProcessDefinitionKey)).ToApiError()), nil
+	}
+	err := s.node.ArchiveProcessDefinition(ctx, request.ProcessDefinitionKey)
+	if err != nil {
+		var zerr *zenerr.ZenError
+		if errors.As(err, &zerr) {
+			switch zerr.Code {
+			case zenerr.NotFoundCode:
+				return public.ArchiveProcessDefinition404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.BadRequestCode:
+				return public.ArchiveProcessDefinition400JSONResponse(zerr.ToApiError()), nil
+			case zenerr.ClusterErrorCode:
+				return public.ArchiveProcessDefinition502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.ArchiveProcessDefinition503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
+			default:
+				return public.ArchiveProcessDefinition500JSONResponse(trackInternalServerError(ctx, zerr)), nil
+			}
+		}
+		return public.ArchiveProcessDefinition500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
+	}
+	return public.ArchiveProcessDefinition204Response{}, nil
 }
 
 func (s *Server) GetProcessDefinitionElementStatistics(ctx context.Context, request public.GetProcessDefinitionElementStatisticsRequestObject) (public.GetProcessDefinitionElementStatisticsResponseObject, error) {
@@ -1080,6 +1144,8 @@ func (s *Server) CreateProcessInstance(ctx context.Context, request public.Creat
 				return public.CreateProcessInstance502JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.CreateProcessInstance404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.ConflictCode:
+				return public.CreateProcessInstance409JSONResponse(zerr.ToApiError()), nil
 			case zenerr.UnavailableCode:
 				return public.CreateProcessInstance503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
@@ -1149,6 +1215,8 @@ func (s *Server) StartProcessInstanceOnElements(ctx context.Context, request pub
 				return public.StartProcessInstanceOnElements400JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.StartProcessInstanceOnElements404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.ConflictCode:
+				return public.StartProcessInstanceOnElements409JSONResponse(zerr.ToApiError()), nil
 			case zenerr.UnavailableCode:
 				return public.StartProcessInstanceOnElements503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:

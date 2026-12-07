@@ -9,14 +9,14 @@ import (
 	"github.com/pbinitiative/zenbpm/pkg/storage"
 )
 
-// ProcessDefinitionInUseError refuses the deletion of a process definition an
+// ErrProcessDefinitionInUse refuses the deletion of a process definition an
 // instance of which is left.
-var ProcessDefinitionInUseError = fmt.Errorf("ProcessDefinitionInUseError")
+var ErrProcessDefinitionInUse = errors.New("process definition has process instances")
 
 // DeleteProcessDefinition deletes the process definition with its
 // definition-level timers and message subscriptions. Only a definition none of
 // whose instances, in whatever state, is left is deleted; otherwise nothing is
-// and ProcessDefinitionInUseError is reported. ArchiveProcessDefinition stops a
+// and ErrProcessDefinitionInUse is reported. ArchiveProcessDefinition stops a
 // definition which still has instances.
 //
 // ownsSubscriptions is set on the partition which owns the definition-level
@@ -37,7 +37,7 @@ func (engine *Engine) DeleteProcessDefinition(ctx context.Context, processDefini
 		return fmt.Errorf("failed to delete process definition %d: %w", processDefinitionKey, err)
 	}
 	if !deleted {
-		return errors.Join(newEngineErrorf("process definition %d (%s) is not deleted: it has process instances", processDefinitionKey, definition.BpmnProcessId), ProcessDefinitionInUseError)
+		return errors.Join(newEngineErrorf("process definition %d (%s) is not deleted: it has process instances", processDefinitionKey, definition.BpmnProcessId), ErrProcessDefinitionInUse)
 	}
 	if !ownsSubscriptions {
 		return nil

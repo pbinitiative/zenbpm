@@ -32,7 +32,7 @@ func TestAProcessDefinitionIsDeletedOnlyWithoutInstances(t *testing.T) {
 	require.Len(t, jobs, 1)
 	require.NoError(t, engine.JobCompleteByKey(ctx, jobs[0].Key, nil))
 
-	assert.ErrorIs(t, engine.DeleteProcessDefinition(ctx, 100, true), ProcessDefinitionInUseError)
+	assert.ErrorIs(t, engine.DeleteProcessDefinition(ctx, 100, true), ErrProcessDefinitionInUse)
 	_, err = store.FindProcessDefinitionByKey(ctx, 100)
 	assert.NoError(t, err, "a definition a completed instance of which is left is not deleted")
 	_, err = store.FindProcessInstanceByKey(ctx, completed.ProcessInstance().Key)

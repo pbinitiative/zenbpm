@@ -9,9 +9,9 @@ import (
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
 )
 
-// ProcessDefinitionArchivedError refuses a new instance of an archived process
+// ErrProcessDefinitionArchived refuses a new instance of an archived process
 // definition.
-var ProcessDefinitionArchivedError = fmt.Errorf("ProcessDefinitionArchivedError")
+var ErrProcessDefinitionArchived = errors.New("process definition is archived")
 
 // processDefinitionArchiveBatchSize is how many instances of an archived
 // definition ArchiveProcessDefinition looks up at once.
@@ -24,7 +24,7 @@ const processDefinitionArchiveBatchSize = 100
 // archivedAt, and retires its definition-level subscriptions with the mark, so
 // that its start events and instantiating receive tasks start no instance. A
 // request to start an instance of it by its key, or a call activity bound to
-// its version, is refused with ProcessDefinitionArchivedError; an instance
+// its version, is refused with ErrProcessDefinitionArchived; an instance
 // started by the process id, or by a call activity bound to the latest version,
 // takes the newest version of the process which is not archived. Then it
 // cancels the active and failed root instances of the definition, as a request
@@ -123,7 +123,7 @@ func (engine *Engine) cancelProcessDefinitionInstances(ctx context.Context, proc
 // looks for the instances to cancel, so an instance whose definition this
 // finds not archived had been run when it looked, and it cancels the instance.
 //
-// The instance is reported with ProcessDefinitionArchivedError where it is
+// The instance is reported with ErrProcessDefinitionArchived where it is
 // cancelled here.
 func (engine *Engine) cancelIfProcessDefinitionArchived(ctx context.Context, instance runtime.ProcessInstance) error {
 	data := instance.ProcessInstance()
@@ -142,7 +142,7 @@ func (engine *Engine) cancelIfProcessDefinitionArchived(ctx context.Context, ins
 		}
 		return fmt.Errorf("failed to cancel instance %d of process definition %d, which was archived while the instance started: %w", data.Key, definition.Key, err)
 	}
-	return errors.Join(newEngineErrorf("process definition %d (%s) was archived while instance %d started: the instance is cancelled", definition.Key, definition.BpmnProcessId, data.Key), ProcessDefinitionArchivedError)
+	return errors.Join(newEngineErrorf("process definition %d (%s) was archived while instance %d started: the instance is cancelled", definition.Key, definition.BpmnProcessId, data.Key), ErrProcessDefinitionArchived)
 }
 
 // restoreArchivedProcessDefinition takes the archival mark of the definition
@@ -166,5 +166,5 @@ func (engine *Engine) restoreArchivedProcessDefinition(ctx context.Context, defi
 // archivedProcessDefinitionError refuses a new instance of an archived
 // definition.
 func archivedProcessDefinitionError(definition runtime.ProcessDefinition) error {
-	return errors.Join(newEngineErrorf("process definition %d (%s, version %d) is archived: no new instance starts from it", definition.Key, definition.BpmnProcessId, definition.Version), ProcessDefinitionArchivedError)
+	return errors.Join(newEngineErrorf("process definition %d (%s, version %d) is archived: no new instance starts from it", definition.Key, definition.BpmnProcessId, definition.Version), ErrProcessDefinitionArchived)
 }

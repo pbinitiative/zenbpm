@@ -47,9 +47,9 @@ func TestArchivingAProcessDefinitionCancelsItsInstancesAndStartsNoNewOne(t *test
 	assert.Equal(t, runtime.ActivityStateActive, instanceState(t, store, ofOtherVersion.ProcessInstance().Key), "an instance of another version runs on")
 
 	_, err = engine.CreateInstanceByKey(ctx, 200, nil)
-	assert.ErrorIs(t, err, ProcessDefinitionArchivedError)
+	assert.ErrorIs(t, err, ErrProcessDefinitionArchived)
 	_, err = engine.CreateInstanceWithStartingElements(ctx, 200, []string{"work"}, nil, nil)
-	assert.ErrorIs(t, err, ProcessDefinitionArchivedError)
+	assert.ErrorIs(t, err, ErrProcessDefinitionArchived)
 	byProcessID, err := engine.CreateInstanceById(ctx, "archived-process", nil)
 	require.NoError(t, err)
 	assert.Equal(t, int64(100), byProcessID.ProcessInstance().Definition.Key, "the version before is the latest version")
@@ -58,7 +58,7 @@ func TestArchivingAProcessDefinitionCancelsItsInstancesAndStartsNoNewOne(t *test
 	archived, err = store.FindProcessDefinitionByKey(ctx, 200)
 	require.NoError(t, err)
 	assert.True(t, archivedAt.Equal(*archived.ArchivedAt), "the moment of the first archival is kept")
-	assert.ErrorIs(t, engine.DeleteProcessDefinition(ctx, 200, true), ProcessDefinitionInUseError, "an archived definition keeps its instances")
+	assert.ErrorIs(t, engine.DeleteProcessDefinition(ctx, 200, true), ErrProcessDefinitionInUse, "an archived definition keeps its instances")
 	assert.ErrorIs(t, engine.ArchiveProcessDefinition(ctx, 999, archivedAt, true), storage.ErrNotFound)
 }
 
@@ -193,7 +193,7 @@ func TestAnInstanceStartedWhileItsDefinitionIsArchivedIsCancelled(t *testing.T) 
 	// the archival writes its mark, and has not looked for the instances yet
 	require.NoError(t, store.UpdateProcessDefinitionArchivedAt(ctx, 100, new(time.Now())))
 
-	assert.ErrorIs(t, engine.cancelIfProcessDefinitionArchived(ctx, instance), ProcessDefinitionArchivedError)
+	assert.ErrorIs(t, engine.cancelIfProcessDefinitionArchived(ctx, instance), ErrProcessDefinitionArchived)
 	assert.Equal(t, runtime.ActivityStateTerminated, instanceState(t, store, instance.ProcessInstance().Key))
 	assert.NoError(t, engine.cancelIfProcessDefinitionArchived(ctx, instance), "an instance which ended is left as it is")
 }

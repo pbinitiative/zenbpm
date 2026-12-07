@@ -414,7 +414,7 @@ func (s *Server) CreateInstance(ctx context.Context, req *proto.CreateInstanceRe
 		instance, err = engine.CreateInstanceById(ctx, startBy.LatestProcessId, vars)
 	}
 
-	if errors.Is(err, bpmn.ProcessDefinitionArchivedError) {
+	if errors.Is(err, bpmn.ErrProcessDefinitionArchived) {
 		// also an instance which started while its definition was archived,
 		// and which is cancelled
 		zerr := zenerr.Conflict(fmt.Errorf("failed to create process instance: %w", err))
@@ -489,7 +489,7 @@ func (s *Server) StartProcessInstanceOnElements(ctx context.Context, req *proto.
 		switch {
 		case isErrNotFound(err):
 			zerr = zenerr.NotFound(fmt.Errorf("process definition %d not found: %w", req.GetDefinitionKey(), err))
-		case errors.Is(err, bpmn.ProcessDefinitionArchivedError):
+		case errors.Is(err, bpmn.ErrProcessDefinitionArchived):
 			zerr = zenerr.Conflict(fmt.Errorf("failed to create process instance on elements from process definition %d: %w", req.GetDefinitionKey(), err))
 		default:
 			zerr = partition.Failure(fmt.Errorf("failed to create process instance on elements from process definition %d: %w", req.GetDefinitionKey(), err))
@@ -969,7 +969,7 @@ func (s *Server) DeleteProcessDefinition(ctx context.Context, req *proto.DeleteP
 			return fmt.Errorf("failed to find process instances of process definition %d: %w", definition.Key, err)
 		}
 		if hasInstances != 0 {
-			return fmt.Errorf("process definition %d (%s) has process instances: %w", definition.Key, definition.BpmnProcessId, bpmn.ProcessDefinitionInUseError)
+			return fmt.Errorf("process definition %d (%s) has process instances: %w", definition.Key, definition.BpmnProcessId, bpmn.ErrProcessDefinitionInUse)
 		}
 		return nil
 	})
@@ -999,20 +999,20 @@ func (s *Server) ArchiveProcessDefinition(ctx context.Context, req *proto.Archiv
 // definition-level subscriptions of the process of the definition.
 func (s *Server) runOnLedDefinitionPartition(
 	ctx context.Context,
-	partitionId uint32,
+	partitionID uint32,
 	key int64,
 	change func(engine *bpmn.Engine, db *partition.DB, definition runtime.ProcessDefinition, ownsSubscriptions bool) error,
 ) *zenerr.ZenError {
-	engine, led := s.controller.Engines(ctx)[partitionId]
-	partitionNode := s.controller.GetPartition(ctx, partitionId)
+	engine, led := s.controller.Engines(ctx)[partitionID]
+	partitionNode := s.controller.GetPartition(ctx, partitionID)
 	if !led || partitionNode == nil || partitionNode.DB == nil {
-		return zenerr.Unavailable(fmt.Errorf("partition %d is not led by this node", partitionId))
+		return zenerr.Unavailable(fmt.Errorf("partition %d is not led by this node", partitionID))
 	}
 	definition, err := partitionNode.DB.FindProcessDefinitionByKey(ctx, key)
 	if err != nil {
 		return processDefinitionChangeError(err)
 	}
-	ownsSubscriptions := s.store.ClusterState().DefinitionSubscriptionPartition(definition.BpmnProcessId) == partitionId
+	ownsSubscriptions := s.store.ClusterState().DefinitionSubscriptionPartition(definition.BpmnProcessId) == partitionID
 	err = partitionNode.DB.RunDeployment(ctx, partitionNode.DB.DeploymentGeneration(), func() error {
 		return change(engine, partitionNode.DB, definition, ownsSubscriptions)
 	})
@@ -1029,7 +1029,7 @@ func processDefinitionChangeError(err error) *zenerr.ZenError {
 	switch {
 	case isErrNotFound(err):
 		return zenerr.NotFound(err)
-	case errors.Is(err, bpmn.ProcessDefinitionInUseError):
+	case errors.Is(err, bpmn.ErrProcessDefinitionInUse):
 		return zenerr.Conflict(err)
 	case errors.Is(err, partition.ErrPartitionFenced), errors.Is(err, partition.ErrDeploymentGenerationChanged):
 		return zenerr.Unavailable(err)

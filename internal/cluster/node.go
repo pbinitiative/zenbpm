@@ -1405,9 +1405,9 @@ func archivedAtMillis(archived bool, millis int64) *int64 {
 // partition holds is not found.
 func (node *ZenNode) DeleteProcessDefinition(ctx context.Context, key int64) error {
 	for _, checkOnly := range []bool{true, false} {
-		found, err := node.changeProcessDefinitionOnPartitions(ctx, key, func(ctx context.Context, client proto.ZenServiceClient, partitionId uint32) (*proto.ErrorResult, error) {
+		found, err := node.changeProcessDefinitionOnPartitions(ctx, key, func(ctx context.Context, client proto.ZenServiceClient, partitionID uint32) (*proto.ErrorResult, error) {
 			resp, err := client.DeleteProcessDefinition(ctx, &proto.DeleteProcessDefinitionRequest{
-				PartitionId: new(partitionId),
+				PartitionId: new(partitionID),
 				Key:         new(key),
 				CheckOnly:   new(checkOnly),
 			})
@@ -1431,9 +1431,9 @@ func (node *ZenNode) DeleteProcessDefinition(ctx context.Context, key int64) err
 // key no partition holds is not found.
 func (node *ZenNode) ArchiveProcessDefinition(ctx context.Context, key int64) error {
 	archivedAt := time.Now().UnixMilli()
-	found, err := node.changeProcessDefinitionOnPartitions(ctx, key, func(ctx context.Context, client proto.ZenServiceClient, partitionId uint32) (*proto.ErrorResult, error) {
+	found, err := node.changeProcessDefinitionOnPartitions(ctx, key, func(ctx context.Context, client proto.ZenServiceClient, partitionID uint32) (*proto.ErrorResult, error) {
 		resp, err := client.ArchiveProcessDefinition(ctx, &proto.ArchiveProcessDefinitionRequest{
-			PartitionId: new(partitionId),
+			PartitionId: new(partitionID),
 			Key:         new(key),
 			ArchivedAt:  new(archivedAt),
 		})
@@ -1455,38 +1455,38 @@ func (node *ZenNode) ArchiveProcessDefinition(ctx context.Context, key int64) er
 func (node *ZenNode) changeProcessDefinitionOnPartitions(
 	ctx context.Context,
 	key int64,
-	call func(ctx context.Context, client proto.ZenServiceClient, partitionId uint32) (*proto.ErrorResult, error),
+	call func(ctx context.Context, client proto.ZenServiceClient, partitionID uint32) (*proto.ErrorResult, error),
 ) (bool, error) {
 	if err := node.rejectIfRestoring(); err != nil {
 		return false, err
 	}
-	partitionIds, err := formedPartitionIds(node.store.ClusterState())
+	partitionIDs, err := formedPartitionIds(node.store.ClusterState())
 	if err != nil {
 		return false, err
 	}
 	var foundOn atomic.Int32
 	group, groupCtx := errgroup.WithContext(ctx)
-	for _, partitionId := range partitionIds {
+	for _, partitionID := range partitionIDs {
 		group.Go(func() error {
 			return node.retryDeploy(groupCtx, func() error {
 				clusterState := node.store.ClusterState()
-				leaderId := clusterState.Partitions[partitionId].LeaderId
-				if leaderId == "" {
-					return fmt.Errorf("%w: partition %d has no leader", errTransientDeploy, partitionId)
+				leaderID := clusterState.Partitions[partitionID].LeaderId
+				if leaderID == "" {
+					return fmt.Errorf("%w: partition %d has no leader", errTransientDeploy, partitionID)
 				}
-				client, err := node.client.For(clusterState.Nodes[leaderId].Addr)
+				client, err := node.client.For(clusterState.Nodes[leaderID].Addr)
 				if err != nil {
 					return zenerr.TechnicalError(fmt.Errorf("failed to get client: %w", err))
 				}
-				errorResult, err := call(groupCtx, client, partitionId)
+				errorResult, err := call(groupCtx, client, partitionID)
 				if err != nil {
-					return callFailure(groupCtx, fmt.Errorf("client call to change process definition %d on partition %d failed: %w", key, partitionId, err))
+					return callFailure(groupCtx, fmt.Errorf("client call to change process definition %d on partition %d failed: %w", key, partitionID, err))
 				}
 				if errorResult == nil {
 					foundOn.Add(1)
 					return nil
 				}
-				zerr := zenerr.ToZenError(errorResult, fmt.Errorf("failed to change process definition %d on partition %d", key, partitionId))
+				zerr := zenerr.ToZenError(errorResult, fmt.Errorf("failed to change process definition %d on partition %d", key, partitionID))
 				if zerr.Code == zenerr.NotFoundCode {
 					return nil
 				}

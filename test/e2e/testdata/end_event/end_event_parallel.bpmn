@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_end_event_parallel" targetNamespace="http://bpmn.io/schema/bpmn" exporter="ZenBPM Modeler" exporterVersion="1.0.0">
+  <bpmn:process id="end_event_parallel" isExecutable="true">
+    <bpmn:startEvent id="start_event">
+      <bpmn:outgoing>flow_to_fork</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="flow_to_fork" sourceRef="start_event" targetRef="fork" />
+    <bpmn:parallelGateway id="fork">
+      <bpmn:incoming>flow_to_fork</bpmn:incoming>
+      <bpmn:outgoing>flow_to_task_a</bpmn:outgoing>
+      <bpmn:outgoing>flow_to_task_b</bpmn:outgoing>
+    </bpmn:parallelGateway>
+    <bpmn:sequenceFlow id="flow_to_task_a" sourceRef="fork" targetRef="task_a" />
+    <bpmn:sequenceFlow id="flow_to_task_b" sourceRef="fork" targetRef="task_b" />
+    <bpmn:serviceTask id="task_a">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="end-event-e2e-task-a" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_task_a</bpmn:incoming>
+      <bpmn:outgoing>flow_to_end_a</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="task_b">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="end-event-e2e-task-b" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_task_b</bpmn:incoming>
+      <bpmn:outgoing>flow_to_end_b</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="flow_to_end_a" sourceRef="task_a" targetRef="end_a" />
+    <bpmn:sequenceFlow id="flow_to_end_b" sourceRef="task_b" targetRef="end_b" />
+    <bpmn:endEvent id="end_a">
+      <bpmn:incoming>flow_to_end_a</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="end_b">
+      <bpmn:incoming>flow_to_end_b</bpmn:incoming>
+    </bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>

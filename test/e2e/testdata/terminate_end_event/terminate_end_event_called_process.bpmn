@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_terminate_end_event_called_process" targetNamespace="http://bpmn.io/schema/bpmn" exporter="ZenBPM Modeler" exporterVersion="1.0.0">
+  <bpmn:process id="terminate_end_event_called_process" isExecutable="true">
+    <bpmn:startEvent id="called_start_event">
+      <bpmn:outgoing>flow_to_called_fork</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="flow_to_called_fork" sourceRef="called_start_event" targetRef="called_fork" />
+    <bpmn:parallelGateway id="called_fork">
+      <bpmn:incoming>flow_to_called_fork</bpmn:incoming>
+      <bpmn:outgoing>flow_to_called_waiting_task</bpmn:outgoing>
+      <bpmn:outgoing>flow_to_called_trigger_terminate</bpmn:outgoing>
+    </bpmn:parallelGateway>
+    <bpmn:sequenceFlow id="flow_to_called_waiting_task" sourceRef="called_fork" targetRef="called_waiting_task" />
+    <bpmn:serviceTask id="called_waiting_task">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="terminate-end-event-e2e-called-waiting" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_called_waiting_task</bpmn:incoming>
+      <bpmn:outgoing>flow_to_called_waiting_task_end</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="flow_to_called_waiting_task_end" sourceRef="called_waiting_task" targetRef="called_waiting_task_end" />
+    <bpmn:endEvent id="called_waiting_task_end">
+      <bpmn:incoming>flow_to_called_waiting_task_end</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="flow_to_called_trigger_terminate" sourceRef="called_fork" targetRef="called_trigger_terminate" />
+    <bpmn:serviceTask id="called_trigger_terminate">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="terminate-end-event-e2e-called-trigger" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_called_trigger_terminate</bpmn:incoming>
+      <bpmn:outgoing>flow_to_called_terminate_end</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="flow_to_called_terminate_end" sourceRef="called_trigger_terminate" targetRef="called_terminate_end" />
+    <bpmn:endEvent id="called_terminate_end">
+      <bpmn:incoming>flow_to_called_terminate_end</bpmn:incoming>
+      <bpmn:terminateEventDefinition id="called_terminate_end_definition" />
+    </bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>

@@ -1,29 +1,32 @@
 package e2e
 
 import (
-	"github.com/pbinitiative/zenbpm/pkg/zenclient"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
+	"github.com/pbinitiative/zenbpm/internal/rest/public"
+	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
+	"github.com/pbinitiative/zenbpm/pkg/zenclient"
 )
 
 func TestTerminateEndEvent(t *testing.T) {
-	var instance zenclient.ProcessInstance
-	definition, err := deployGetDefinition(t, "parallel_flow_with_terminate_end_task.bpmn", "parallel_flow_with_terminate_end_task")
+	// One branch of the parallel gateway reaches the terminate end event at once, while the other one
+	// waits on a service task. The terminate end event cancels the waiting branch and completes the instance.
+	t.Run("A terminate end event on one parallel branch cancels the other branch and completes the instance", func(t *testing.T) {
+		definitionKey := deployTestDataProcessDefinitionKey(t, terminateEndEventParallelPath)
+		instance := createProcessInstanceWithVariables(t, definitionKey, map[string]any{})
+		t.Cleanup(func() {
+			cleanupOwnedProcessInstance(t, instance.Key)
+		})
 
-	t.Run("create process instance with parallel flow and terminate end task on 1 end", func(t *testing.T) {
-		instance, err = createProcessInstance(t, &definition.Key, map[string]any{})
-		assert.NoError(t, err)
-		assert.NotEmpty(t, instance.Key)
+		waitForProcessInstanceState(t, instance.Key, zenclient.ProcessInstanceStateCompleted)
+		assertProcessInstanceTokensExactly(t, instance.Key, map[string]runtime.TokenState{
+			"fork":          runtime.TokenStateCompleted,
+			"waiting_task":  runtime.TokenStateCanceled,
+			"terminate_end": runtime.TokenStateCompleted,
+		})
+		waitForProcessInstanceJobByElementId(t, instance.Key, "waiting_task", public.JobStateTerminated)
+		assertProcessInstanceHasNoActiveJobs(t, instance.Key)
+		assertProcessInstanceHasNoActiveElementInstances(t, instance.Key)
+		assertProcessInstanceHistoryFullyCompleted(t, instance.Key)
 	})
-
-	// The overall process instance state should be 'COMPLETED', even though the 2nd flow was waiting on the task
-	// but the first flow hits the Terminate End Event and cancels all other active flows(tokens).
-	// See the visualization of 'parallel_flow_with_terminate_end_task.bpmn'.
-	t.Run("the process instance state should be COMPLETED", func(t *testing.T) {
-		fetchedInstance, err := getProcessInstance(t, instance.Key)
-		assert.NoError(t, err)
-		assert.Equal(t, zenclient.ProcessInstanceStateCompleted, fetchedInstance.State)
-	})
-
 }

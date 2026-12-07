@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_terminate_end_event_call_activity_parent" targetNamespace="http://bpmn.io/schema/bpmn" exporter="ZenBPM Modeler" exporterVersion="1.0.0">
+  <bpmn:process id="terminate_end_event_call_activity_parent" isExecutable="true">
+    <bpmn:startEvent id="start_event">
+      <bpmn:outgoing>flow_to_fork</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="flow_to_fork" sourceRef="start_event" targetRef="fork" />
+    <bpmn:parallelGateway id="fork">
+      <bpmn:incoming>flow_to_fork</bpmn:incoming>
+      <bpmn:outgoing>flow_to_call_activity</bpmn:outgoing>
+      <bpmn:outgoing>flow_to_parent_sibling_task</bpmn:outgoing>
+    </bpmn:parallelGateway>
+    <bpmn:sequenceFlow id="flow_to_call_activity" sourceRef="fork" targetRef="call_activity" />
+    <bpmn:callActivity id="call_activity">
+      <bpmn:extensionElements>
+        <zenbpm:calledElement processId="terminate_end_event_called_process" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_call_activity</bpmn:incoming>
+      <bpmn:outgoing>flow_to_after_call_activity_task</bpmn:outgoing>
+    </bpmn:callActivity>
+    <bpmn:sequenceFlow id="flow_to_after_call_activity_task" sourceRef="call_activity" targetRef="after_call_activity_task" />
+    <bpmn:serviceTask id="after_call_activity_task">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="terminate-end-event-e2e-after-scope" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_after_call_activity_task</bpmn:incoming>
+      <bpmn:outgoing>flow_to_end_event</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="flow_to_end_event" sourceRef="after_call_activity_task" targetRef="end_event" />
+    <bpmn:endEvent id="end_event">
+      <bpmn:incoming>flow_to_end_event</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="flow_to_parent_sibling_task" sourceRef="fork" targetRef="parent_sibling_task" />
+    <bpmn:serviceTask id="parent_sibling_task">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="terminate-end-event-e2e-parent-sibling" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_parent_sibling_task</bpmn:incoming>
+      <bpmn:outgoing>flow_to_parent_sibling_end</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="flow_to_parent_sibling_end" sourceRef="parent_sibling_task" targetRef="parent_sibling_end" />
+    <bpmn:endEvent id="parent_sibling_end">
+      <bpmn:incoming>flow_to_parent_sibling_end</bpmn:incoming>
+    </bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>

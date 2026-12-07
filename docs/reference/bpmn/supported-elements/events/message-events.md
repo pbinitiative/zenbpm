@@ -117,6 +117,10 @@ Sends the message and continues: once the worker completes the job, the token mo
 
 Identical to the message intermediate throw event, except that the path ends once the job completes: a worker sends the message, then the token is consumed.
 
+- The token waits at the event while the job is open. If the worker fails the job and no retries are left, an incident is raised and the token keeps waiting, so the path has not ended yet.
+- The worker's result reaches the process only through `zenbpm:output` mappings. Their expressions can read the variables the input mappings prepared for the job; variables the worker returns without a mapping are dropped.
+- Once the job is completed, the process instance completes if this was the last path still running (see [End events](./index.mdx#end-events)). A message end event never cancels other paths; use a [terminate end event](./index.mdx#terminate-end-event) for that.
+
 ## Related documentation
 
 - [Variables](../../variable-mapping.md) — payload propagation rules for catching events.

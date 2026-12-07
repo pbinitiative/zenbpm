@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_terminate_end_event_in_multi_instance_sub_process" targetNamespace="http://bpmn.io/schema/bpmn" exporter="ZenBPM Modeler" exporterVersion="1.0.0">
+  <bpmn:process id="terminate_end_event_in_multi_instance_sub_process" isExecutable="true">
+    <bpmn:startEvent id="start_event">
+      <bpmn:outgoing>flow_to_multi_instance_sub_process</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="flow_to_multi_instance_sub_process" sourceRef="start_event" targetRef="multi_instance_sub_process" />
+    <bpmn:subProcess id="multi_instance_sub_process">
+      <bpmn:incoming>flow_to_multi_instance_sub_process</bpmn:incoming>
+      <bpmn:outgoing>flow_to_after_multi_instance_task</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics isSequential="false">
+        <bpmn:extensionElements>
+          <zenbpm:loopCharacteristics inputCollection="=items" inputElement="item" />
+        </bpmn:extensionElements>
+      </bpmn:multiInstanceLoopCharacteristics>
+      <bpmn:startEvent id="iteration_start">
+        <bpmn:outgoing>flow_to_iteration_fork</bpmn:outgoing>
+      </bpmn:startEvent>
+      <bpmn:sequenceFlow id="flow_to_iteration_fork" sourceRef="iteration_start" targetRef="iteration_fork" />
+      <bpmn:parallelGateway id="iteration_fork">
+        <bpmn:incoming>flow_to_iteration_fork</bpmn:incoming>
+        <bpmn:outgoing>flow_to_iteration_waiting_task</bpmn:outgoing>
+        <bpmn:outgoing>flow_to_iteration_trigger_terminate</bpmn:outgoing>
+      </bpmn:parallelGateway>
+      <bpmn:sequenceFlow id="flow_to_iteration_waiting_task" sourceRef="iteration_fork" targetRef="iteration_waiting_task" />
+      <bpmn:serviceTask id="iteration_waiting_task">
+        <bpmn:extensionElements>
+          <zenbpm:taskDefinition type="terminate-end-event-e2e-iteration-waiting" />
+        </bpmn:extensionElements>
+        <bpmn:incoming>flow_to_iteration_waiting_task</bpmn:incoming>
+        <bpmn:outgoing>flow_to_iteration_waiting_task_end</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:sequenceFlow id="flow_to_iteration_waiting_task_end" sourceRef="iteration_waiting_task" targetRef="iteration_waiting_task_end" />
+      <bpmn:endEvent id="iteration_waiting_task_end">
+        <bpmn:incoming>flow_to_iteration_waiting_task_end</bpmn:incoming>
+      </bpmn:endEvent>
+      <bpmn:sequenceFlow id="flow_to_iteration_trigger_terminate" sourceRef="iteration_fork" targetRef="iteration_trigger_terminate" />
+      <bpmn:serviceTask id="iteration_trigger_terminate">
+        <bpmn:extensionElements>
+          <zenbpm:taskDefinition type="terminate-end-event-e2e-iteration-trigger" />
+        </bpmn:extensionElements>
+        <bpmn:incoming>flow_to_iteration_trigger_terminate</bpmn:incoming>
+        <bpmn:outgoing>flow_to_iteration_terminate_end</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:sequenceFlow id="flow_to_iteration_terminate_end" sourceRef="iteration_trigger_terminate" targetRef="iteration_terminate_end" />
+      <bpmn:endEvent id="iteration_terminate_end">
+        <bpmn:incoming>flow_to_iteration_terminate_end</bpmn:incoming>
+        <bpmn:terminateEventDefinition id="iteration_terminate_end_definition" />
+      </bpmn:endEvent>
+    </bpmn:subProcess>
+    <bpmn:sequenceFlow id="flow_to_after_multi_instance_task" sourceRef="multi_instance_sub_process" targetRef="after_multi_instance_task" />
+    <bpmn:serviceTask id="after_multi_instance_task">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="terminate-end-event-e2e-after-scope" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_after_multi_instance_task</bpmn:incoming>
+      <bpmn:outgoing>flow_to_end_event</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="flow_to_end_event" sourceRef="after_multi_instance_task" targetRef="end_event" />
+    <bpmn:endEvent id="end_event">
+      <bpmn:incoming>flow_to_end_event</bpmn:incoming>
+    </bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>

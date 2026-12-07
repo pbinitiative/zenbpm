@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_terminate_end_event_cleanup" targetNamespace="http://bpmn.io/schema/bpmn" exporter="ZenBPM Modeler" exporterVersion="1.0.0">
+  <bpmn:process id="terminate_end_event_cleanup" isExecutable="true">
+    <bpmn:startEvent id="start_event">
+      <bpmn:outgoing>flow_to_fork</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="flow_to_fork" sourceRef="start_event" targetRef="fork" />
+    <bpmn:parallelGateway id="fork">
+      <bpmn:incoming>flow_to_fork</bpmn:incoming>
+      <bpmn:outgoing>flow_to_service_task</bpmn:outgoing>
+      <bpmn:outgoing>flow_to_user_task</bpmn:outgoing>
+      <bpmn:outgoing>flow_to_message_catch</bpmn:outgoing>
+      <bpmn:outgoing>flow_to_timer_catch</bpmn:outgoing>
+      <bpmn:outgoing>flow_to_failing_task</bpmn:outgoing>
+      <bpmn:outgoing>flow_to_sub_process</bpmn:outgoing>
+      <bpmn:outgoing>flow_to_trigger_terminate</bpmn:outgoing>
+    </bpmn:parallelGateway>
+
+    <bpmn:sequenceFlow id="flow_to_service_task" sourceRef="fork" targetRef="pending_service_task" />
+    <bpmn:serviceTask id="pending_service_task">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="terminate-end-event-e2e-service" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_service_task</bpmn:incoming>
+      <bpmn:outgoing>flow_from_service_task</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="flow_from_service_task" sourceRef="pending_service_task" targetRef="service_task_end" />
+    <bpmn:endEvent id="service_task_end">
+      <bpmn:incoming>flow_from_service_task</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:boundaryEvent id="service_task_message_boundary" attachedToRef="pending_service_task">
+      <bpmn:outgoing>flow_from_service_task_message_boundary</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="service_task_message_boundary_definition" messageRef="terminate_boundary_message" />
+    </bpmn:boundaryEvent>
+    <bpmn:sequenceFlow id="flow_from_service_task_message_boundary" sourceRef="service_task_message_boundary" targetRef="service_task_message_boundary_end" />
+    <bpmn:endEvent id="service_task_message_boundary_end">
+      <bpmn:incoming>flow_from_service_task_message_boundary</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="flow_to_user_task" sourceRef="fork" targetRef="pending_user_task" />
+    <bpmn:userTask id="pending_user_task">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="terminate-end-event-e2e-user" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_user_task</bpmn:incoming>
+      <bpmn:outgoing>flow_from_user_task</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:sequenceFlow id="flow_from_user_task" sourceRef="pending_user_task" targetRef="user_task_end" />
+    <bpmn:endEvent id="user_task_end">
+      <bpmn:incoming>flow_from_user_task</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:boundaryEvent id="user_task_timer_boundary" attachedToRef="pending_user_task">
+      <bpmn:outgoing>flow_from_user_task_timer_boundary</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="user_task_timer_boundary_definition">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT1H</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:sequenceFlow id="flow_from_user_task_timer_boundary" sourceRef="user_task_timer_boundary" targetRef="user_task_timer_boundary_end" />
+    <bpmn:endEvent id="user_task_timer_boundary_end">
+      <bpmn:incoming>flow_from_user_task_timer_boundary</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="flow_to_message_catch" sourceRef="fork" targetRef="waiting_message_catch" />
+    <bpmn:intermediateCatchEvent id="waiting_message_catch">
+      <bpmn:incoming>flow_to_message_catch</bpmn:incoming>
+      <bpmn:outgoing>flow_from_message_catch</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="waiting_message_catch_definition" messageRef="terminate_catch_message" />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:sequenceFlow id="flow_from_message_catch" sourceRef="waiting_message_catch" targetRef="message_catch_end" />
+    <bpmn:endEvent id="message_catch_end">
+      <bpmn:incoming>flow_from_message_catch</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="flow_to_timer_catch" sourceRef="fork" targetRef="waiting_timer_catch" />
+    <bpmn:intermediateCatchEvent id="waiting_timer_catch">
+      <bpmn:incoming>flow_to_timer_catch</bpmn:incoming>
+      <bpmn:outgoing>flow_from_timer_catch</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="waiting_timer_catch_definition">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT1H</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:sequenceFlow id="flow_from_timer_catch" sourceRef="waiting_timer_catch" targetRef="timer_catch_end" />
+    <bpmn:endEvent id="timer_catch_end">
+      <bpmn:incoming>flow_from_timer_catch</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="flow_to_failing_task" sourceRef="fork" targetRef="failing_task" />
+    <bpmn:serviceTask id="failing_task">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="terminate-end-event-e2e-failing" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_failing_task</bpmn:incoming>
+      <bpmn:outgoing>flow_from_failing_task</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="flow_from_failing_task" sourceRef="failing_task" targetRef="failing_task_end" />
+    <bpmn:endEvent id="failing_task_end">
+      <bpmn:incoming>flow_from_failing_task</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="flow_to_sub_process" sourceRef="fork" targetRef="child_sub_process" />
+    <bpmn:subProcess id="child_sub_process">
+      <bpmn:incoming>flow_to_sub_process</bpmn:incoming>
+      <bpmn:outgoing>flow_from_sub_process</bpmn:outgoing>
+      <bpmn:startEvent id="sub_process_start">
+        <bpmn:outgoing>flow_to_sub_process_task</bpmn:outgoing>
+      </bpmn:startEvent>
+      <bpmn:sequenceFlow id="flow_to_sub_process_task" sourceRef="sub_process_start" targetRef="sub_process_pending_task" />
+      <bpmn:serviceTask id="sub_process_pending_task">
+        <bpmn:extensionElements>
+          <zenbpm:taskDefinition type="terminate-end-event-e2e-sub-process" />
+        </bpmn:extensionElements>
+        <bpmn:incoming>flow_to_sub_process_task</bpmn:incoming>
+        <bpmn:outgoing>flow_from_sub_process_task</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:sequenceFlow id="flow_from_sub_process_task" sourceRef="sub_process_pending_task" targetRef="sub_process_end" />
+      <bpmn:endEvent id="sub_process_end">
+        <bpmn:incoming>flow_from_sub_process_task</bpmn:incoming>
+      </bpmn:endEvent>
+    </bpmn:subProcess>
+    <bpmn:sequenceFlow id="flow_from_sub_process" sourceRef="child_sub_process" targetRef="child_sub_process_end" />
+    <bpmn:endEvent id="child_sub_process_end">
+      <bpmn:incoming>flow_from_sub_process</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:boundaryEvent id="sub_process_error_boundary" attachedToRef="child_sub_process">
+      <bpmn:outgoing>flow_from_sub_process_error_boundary</bpmn:outgoing>
+      <bpmn:errorEventDefinition id="sub_process_error_boundary_definition" errorRef="terminate_cleanup_error" />
+    </bpmn:boundaryEvent>
+    <bpmn:sequenceFlow id="flow_from_sub_process_error_boundary" sourceRef="sub_process_error_boundary" targetRef="sub_process_error_boundary_end" />
+    <bpmn:endEvent id="sub_process_error_boundary_end">
+      <bpmn:incoming>flow_from_sub_process_error_boundary</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="flow_to_trigger_terminate" sourceRef="fork" targetRef="trigger_terminate" />
+    <bpmn:serviceTask id="trigger_terminate">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="terminate-end-event-e2e-trigger" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_trigger_terminate</bpmn:incoming>
+      <bpmn:outgoing>flow_to_terminate_end</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="flow_to_terminate_end" sourceRef="trigger_terminate" targetRef="terminate_end" />
+    <bpmn:endEvent id="terminate_end">
+      <bpmn:incoming>flow_to_terminate_end</bpmn:incoming>
+      <bpmn:terminateEventDefinition id="terminate_end_definition" />
+    </bpmn:endEvent>
+  </bpmn:process>
+  <bpmn:message id="terminate_boundary_message" name="terminate-end-event-e2e-boundary">
+    <bpmn:extensionElements>
+      <zenbpm:subscription correlationKey="=correlationKey" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+  <bpmn:message id="terminate_catch_message" name="terminate-end-event-e2e-catch">
+    <bpmn:extensionElements>
+      <zenbpm:subscription correlationKey="=correlationKey" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+  <bpmn:error id="terminate_cleanup_error" name="terminate-cleanup-error" errorCode="terminate-cleanup" />
+</bpmn:definitions>

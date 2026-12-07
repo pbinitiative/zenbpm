@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_end_event_with_event_sub_processes" targetNamespace="http://bpmn.io/schema/bpmn" exporter="ZenBPM Modeler" exporterVersion="1.0.0">
+  <bpmn:process id="end_event_with_event_sub_processes" isExecutable="true">
+    <bpmn:startEvent id="start_event">
+      <bpmn:outgoing>flow_to_task</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="flow_to_task" sourceRef="start_event" targetRef="task" />
+    <bpmn:serviceTask id="task">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="end-event-e2e-esp-task" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_task</bpmn:incoming>
+      <bpmn:outgoing>flow_to_end</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="flow_to_end" sourceRef="task" targetRef="end_event" />
+    <bpmn:endEvent id="end_event">
+      <bpmn:incoming>flow_to_end</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:subProcess id="message_event_sub_process" triggeredByEvent="true">
+      <bpmn:startEvent id="message_event_sub_process_start" isInterrupting="false">
+        <bpmn:outgoing>flow_to_message_event_sub_process_end</bpmn:outgoing>
+        <bpmn:messageEventDefinition id="message_event_sub_process_definition" messageRef="end_event_esp_message" />
+      </bpmn:startEvent>
+      <bpmn:sequenceFlow id="flow_to_message_event_sub_process_end" sourceRef="message_event_sub_process_start" targetRef="message_event_sub_process_end" />
+      <bpmn:endEvent id="message_event_sub_process_end">
+        <bpmn:incoming>flow_to_message_event_sub_process_end</bpmn:incoming>
+      </bpmn:endEvent>
+    </bpmn:subProcess>
+    <bpmn:subProcess id="timer_event_sub_process" triggeredByEvent="true">
+      <bpmn:startEvent id="timer_event_sub_process_start" isInterrupting="false">
+        <bpmn:outgoing>flow_to_timer_event_sub_process_end</bpmn:outgoing>
+        <bpmn:timerEventDefinition id="timer_event_sub_process_definition">
+          <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT1H</bpmn:timeDuration>
+        </bpmn:timerEventDefinition>
+      </bpmn:startEvent>
+      <bpmn:sequenceFlow id="flow_to_timer_event_sub_process_end" sourceRef="timer_event_sub_process_start" targetRef="timer_event_sub_process_end" />
+      <bpmn:endEvent id="timer_event_sub_process_end">
+        <bpmn:incoming>flow_to_timer_event_sub_process_end</bpmn:incoming>
+      </bpmn:endEvent>
+    </bpmn:subProcess>
+  </bpmn:process>
+  <bpmn:message id="end_event_esp_message" name="end-event-e2e-event-sub-process">
+    <bpmn:extensionElements>
+      <zenbpm:subscription correlationKey="=correlationKey" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+</bpmn:definitions>

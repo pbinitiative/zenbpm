@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_message_end_event_output" targetNamespace="http://bpmn.io/schema/bpmn" exporter="ZenBPM Modeler" exporterVersion="1.0.0">
+  <bpmn:process id="message_end_event_output" isExecutable="true">
+    <bpmn:startEvent id="start_event">
+      <bpmn:outgoing>flow_to_message_end_event</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="flow_to_message_end_event" sourceRef="start_event" targetRef="message_end_event" />
+    <bpmn:endEvent id="message_end_event">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="message-end-event-output" />
+        <zenbpm:ioMapping>
+          <zenbpm:input source="=orderId" target="publishedOrderId" />
+          <zenbpm:input source="=&#34;local-only&#34;" target="localOnly" />
+          <zenbpm:output source="=receipt.id" target="receiptId" />
+          <zenbpm:output source="=publishedOrderId" target="confirmedOrderId" />
+        </zenbpm:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_message_end_event</bpmn:incoming>
+      <bpmn:messageEventDefinition id="message_end_event_definition" />
+    </bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>

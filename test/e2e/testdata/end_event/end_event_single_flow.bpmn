@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_end_event_single_path" targetNamespace="http://bpmn.io/schema/bpmn" exporter="ZenBPM Modeler" exporterVersion="1.0.0">
-  <bpmn:process id="end_event_single_path" isExecutable="true">
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_end_event_single_flow" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="end_event_single_flow" isExecutable="true">
     <bpmn:startEvent id="start_event">
       <bpmn:outgoing>flow_to_task</bpmn:outgoing>
     </bpmn:startEvent>

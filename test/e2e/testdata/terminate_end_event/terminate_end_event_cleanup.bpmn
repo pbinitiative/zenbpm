@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_terminate_end_event_cleanup" targetNamespace="http://bpmn.io/schema/bpmn" exporter="ZenBPM Modeler" exporterVersion="1.0.0">
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_terminate_end_event_cleanup" targetNamespace="http://bpmn.io/schema/bpmn">
   <bpmn:process id="terminate_end_event_cleanup" isExecutable="true">
     <bpmn:startEvent id="start_event">
       <bpmn:outgoing>flow_to_fork</bpmn:outgoing>
@@ -13,6 +13,9 @@
       <bpmn:outgoing>flow_to_timer_catch</bpmn:outgoing>
       <bpmn:outgoing>flow_to_failing_task</bpmn:outgoing>
       <bpmn:outgoing>flow_to_sub_process</bpmn:outgoing>
+      <bpmn:outgoing>flow_to_receive_task</bpmn:outgoing>
+      <bpmn:outgoing>flow_to_event_gateway</bpmn:outgoing>
+      <bpmn:outgoing>flow_to_message_end</bpmn:outgoing>
       <bpmn:outgoing>flow_to_trigger_terminate</bpmn:outgoing>
     </bpmn:parallelGateway>
 
@@ -130,6 +133,54 @@
       <bpmn:incoming>flow_from_sub_process_error_boundary</bpmn:incoming>
     </bpmn:endEvent>
 
+    <bpmn:sequenceFlow id="flow_to_receive_task" sourceRef="fork" targetRef="waiting_receive_task" />
+    <bpmn:receiveTask id="waiting_receive_task" messageRef="terminate_receive_message">
+      <bpmn:incoming>flow_to_receive_task</bpmn:incoming>
+      <bpmn:outgoing>flow_from_receive_task</bpmn:outgoing>
+    </bpmn:receiveTask>
+    <bpmn:sequenceFlow id="flow_from_receive_task" sourceRef="waiting_receive_task" targetRef="receive_task_end" />
+    <bpmn:endEvent id="receive_task_end">
+      <bpmn:incoming>flow_from_receive_task</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="flow_to_event_gateway" sourceRef="fork" targetRef="event_gateway" />
+    <bpmn:eventBasedGateway id="event_gateway">
+      <bpmn:incoming>flow_to_event_gateway</bpmn:incoming>
+      <bpmn:outgoing>flow_to_gateway_message_catch</bpmn:outgoing>
+      <bpmn:outgoing>flow_to_gateway_timer_catch</bpmn:outgoing>
+    </bpmn:eventBasedGateway>
+    <bpmn:sequenceFlow id="flow_to_gateway_message_catch" sourceRef="event_gateway" targetRef="gateway_message_catch" />
+    <bpmn:intermediateCatchEvent id="gateway_message_catch">
+      <bpmn:incoming>flow_to_gateway_message_catch</bpmn:incoming>
+      <bpmn:outgoing>flow_from_gateway_message_catch</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="gateway_message_catch_definition" messageRef="terminate_gateway_message" />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:sequenceFlow id="flow_from_gateway_message_catch" sourceRef="gateway_message_catch" targetRef="gateway_message_end" />
+    <bpmn:endEvent id="gateway_message_end">
+      <bpmn:incoming>flow_from_gateway_message_catch</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="flow_to_gateway_timer_catch" sourceRef="event_gateway" targetRef="gateway_timer_catch" />
+    <bpmn:intermediateCatchEvent id="gateway_timer_catch">
+      <bpmn:incoming>flow_to_gateway_timer_catch</bpmn:incoming>
+      <bpmn:outgoing>flow_from_gateway_timer_catch</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="gateway_timer_catch_definition">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT1H</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:sequenceFlow id="flow_from_gateway_timer_catch" sourceRef="gateway_timer_catch" targetRef="gateway_timer_end" />
+    <bpmn:endEvent id="gateway_timer_end">
+      <bpmn:incoming>flow_from_gateway_timer_catch</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="flow_to_message_end" sourceRef="fork" targetRef="waiting_message_end" />
+    <bpmn:endEvent id="waiting_message_end">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="terminate-end-event-e2e-message-end" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_message_end</bpmn:incoming>
+      <bpmn:messageEventDefinition id="waiting_message_end_definition" />
+    </bpmn:endEvent>
+
     <bpmn:sequenceFlow id="flow_to_trigger_terminate" sourceRef="fork" targetRef="trigger_terminate" />
     <bpmn:serviceTask id="trigger_terminate">
       <bpmn:extensionElements>
@@ -143,6 +194,29 @@
       <bpmn:incoming>flow_to_terminate_end</bpmn:incoming>
       <bpmn:terminateEventDefinition id="terminate_end_definition" />
     </bpmn:endEvent>
+
+    <bpmn:subProcess id="message_event_sub_process" triggeredByEvent="true">
+      <bpmn:startEvent id="message_event_sub_process_start" isInterrupting="false">
+        <bpmn:outgoing>flow_to_message_event_sub_process_end</bpmn:outgoing>
+        <bpmn:messageEventDefinition id="message_event_sub_process_definition" messageRef="terminate_event_sub_process_message" />
+      </bpmn:startEvent>
+      <bpmn:sequenceFlow id="flow_to_message_event_sub_process_end" sourceRef="message_event_sub_process_start" targetRef="message_event_sub_process_end" />
+      <bpmn:endEvent id="message_event_sub_process_end">
+        <bpmn:incoming>flow_to_message_event_sub_process_end</bpmn:incoming>
+      </bpmn:endEvent>
+    </bpmn:subProcess>
+    <bpmn:subProcess id="timer_event_sub_process" triggeredByEvent="true">
+      <bpmn:startEvent id="timer_event_sub_process_start" isInterrupting="false">
+        <bpmn:outgoing>flow_to_timer_event_sub_process_end</bpmn:outgoing>
+        <bpmn:timerEventDefinition id="timer_event_sub_process_definition">
+          <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT1H</bpmn:timeDuration>
+        </bpmn:timerEventDefinition>
+      </bpmn:startEvent>
+      <bpmn:sequenceFlow id="flow_to_timer_event_sub_process_end" sourceRef="timer_event_sub_process_start" targetRef="timer_event_sub_process_end" />
+      <bpmn:endEvent id="timer_event_sub_process_end">
+        <bpmn:incoming>flow_to_timer_event_sub_process_end</bpmn:incoming>
+      </bpmn:endEvent>
+    </bpmn:subProcess>
   </bpmn:process>
   <bpmn:message id="terminate_boundary_message" name="terminate-end-event-e2e-boundary">
     <bpmn:extensionElements>
@@ -150,6 +224,21 @@
     </bpmn:extensionElements>
   </bpmn:message>
   <bpmn:message id="terminate_catch_message" name="terminate-end-event-e2e-catch">
+    <bpmn:extensionElements>
+      <zenbpm:subscription correlationKey="=correlationKey" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+  <bpmn:message id="terminate_receive_message" name="terminate-end-event-e2e-receive">
+    <bpmn:extensionElements>
+      <zenbpm:subscription correlationKey="=correlationKey" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+  <bpmn:message id="terminate_gateway_message" name="terminate-end-event-e2e-gateway">
+    <bpmn:extensionElements>
+      <zenbpm:subscription correlationKey="=correlationKey" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+  <bpmn:message id="terminate_event_sub_process_message" name="terminate-end-event-e2e-event-sub-process">
     <bpmn:extensionElements>
       <zenbpm:subscription correlationKey="=correlationKey" />
     </bpmn:extensionElements>

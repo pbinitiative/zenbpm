@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_terminate_end_event_child_instances" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="terminate_end_event_child_instances" isExecutable="true">
+    <bpmn:startEvent id="start_event">
+      <bpmn:outgoing>flow_to_fork</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="flow_to_fork" sourceRef="start_event" targetRef="fork" />
+    <bpmn:parallelGateway id="fork">
+      <bpmn:incoming>flow_to_fork</bpmn:incoming>
+      <bpmn:outgoing>flow_to_call_activity</bpmn:outgoing>
+      <bpmn:outgoing>flow_to_multi_instance_sub_process</bpmn:outgoing>
+      <bpmn:outgoing>flow_to_trigger_terminate</bpmn:outgoing>
+    </bpmn:parallelGateway>
+
+    <bpmn:sequenceFlow id="flow_to_call_activity" sourceRef="fork" targetRef="call_activity" />
+    <bpmn:callActivity id="call_activity">
+      <bpmn:extensionElements>
+        <zenbpm:calledElement processId="terminate_end_event_called_process" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_call_activity</bpmn:incoming>
+      <bpmn:outgoing>flow_from_call_activity</bpmn:outgoing>
+    </bpmn:callActivity>
+    <bpmn:sequenceFlow id="flow_from_call_activity" sourceRef="call_activity" targetRef="call_activity_end" />
+    <bpmn:endEvent id="call_activity_end">
+      <bpmn:incoming>flow_from_call_activity</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="flow_to_multi_instance_sub_process" sourceRef="fork" targetRef="multi_instance_sub_process" />
+    <bpmn:subProcess id="multi_instance_sub_process">
+      <bpmn:incoming>flow_to_multi_instance_sub_process</bpmn:incoming>
+      <bpmn:outgoing>flow_from_multi_instance_sub_process</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics isSequential="false">
+        <bpmn:extensionElements>
+          <zenbpm:loopCharacteristics inputCollection="=items" inputElement="item" />
+        </bpmn:extensionElements>
+      </bpmn:multiInstanceLoopCharacteristics>
+      <bpmn:startEvent id="iteration_start">
+        <bpmn:outgoing>flow_to_iteration_task</bpmn:outgoing>
+      </bpmn:startEvent>
+      <bpmn:sequenceFlow id="flow_to_iteration_task" sourceRef="iteration_start" targetRef="iteration_task" />
+      <bpmn:serviceTask id="iteration_task">
+        <bpmn:extensionElements>
+          <zenbpm:taskDefinition type="terminate-end-event-e2e-iteration" />
+        </bpmn:extensionElements>
+        <bpmn:incoming>flow_to_iteration_task</bpmn:incoming>
+        <bpmn:outgoing>flow_from_iteration_task</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:sequenceFlow id="flow_from_iteration_task" sourceRef="iteration_task" targetRef="iteration_end" />
+      <bpmn:endEvent id="iteration_end">
+        <bpmn:incoming>flow_from_iteration_task</bpmn:incoming>
+      </bpmn:endEvent>
+    </bpmn:subProcess>
+    <bpmn:sequenceFlow id="flow_from_multi_instance_sub_process" sourceRef="multi_instance_sub_process" targetRef="multi_instance_end" />
+    <bpmn:endEvent id="multi_instance_end">
+      <bpmn:incoming>flow_from_multi_instance_sub_process</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="flow_to_trigger_terminate" sourceRef="fork" targetRef="trigger_terminate" />
+    <bpmn:serviceTask id="trigger_terminate">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="terminate-end-event-e2e-trigger" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_trigger_terminate</bpmn:incoming>
+      <bpmn:outgoing>flow_to_terminate_end</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="flow_to_terminate_end" sourceRef="trigger_terminate" targetRef="terminate_end" />
+    <bpmn:endEvent id="terminate_end">
+      <bpmn:incoming>flow_to_terminate_end</bpmn:incoming>
+      <bpmn:terminateEventDefinition id="terminate_end_definition" />
+    </bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>

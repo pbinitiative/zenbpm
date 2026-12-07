@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_terminate_end_event_call_activity_parent" targetNamespace="http://bpmn.io/schema/bpmn" exporter="ZenBPM Modeler" exporterVersion="1.0.0">
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_terminate_end_event_call_activity_parent" targetNamespace="http://bpmn.io/schema/bpmn">
   <bpmn:process id="terminate_end_event_call_activity_parent" isExecutable="true">
     <bpmn:startEvent id="start_event">
       <bpmn:outgoing>flow_to_fork</bpmn:outgoing>

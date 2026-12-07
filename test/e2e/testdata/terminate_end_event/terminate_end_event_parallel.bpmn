@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_terminate_end_event_parallel" targetNamespace="http://bpmn.io/schema/bpmn" exporter="ZenBPM Modeler" exporterVersion="1.0.0">
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_terminate_end_event_parallel" targetNamespace="http://bpmn.io/schema/bpmn">
   <bpmn:process id="terminate_end_event_parallel" isExecutable="true">
     <bpmn:startEvent id="start_event">
       <bpmn:outgoing>flow_to_fork</bpmn:outgoing>
@@ -7,11 +7,11 @@
     <bpmn:sequenceFlow id="flow_to_fork" sourceRef="start_event" targetRef="fork" />
     <bpmn:parallelGateway id="fork">
       <bpmn:incoming>flow_to_fork</bpmn:incoming>
-      <bpmn:outgoing>flow_to_waiting_task</bpmn:outgoing>
       <bpmn:outgoing>flow_to_terminate_end</bpmn:outgoing>
+      <bpmn:outgoing>flow_to_waiting_task</bpmn:outgoing>
     </bpmn:parallelGateway>
-    <bpmn:sequenceFlow id="flow_to_waiting_task" sourceRef="fork" targetRef="waiting_task" />
     <bpmn:sequenceFlow id="flow_to_terminate_end" sourceRef="fork" targetRef="terminate_end" />
+    <bpmn:sequenceFlow id="flow_to_waiting_task" sourceRef="fork" targetRef="waiting_task" />
     <bpmn:serviceTask id="waiting_task">
       <bpmn:extensionElements>
         <zenbpm:taskDefinition type="terminate-end-event-e2e-waiting" />

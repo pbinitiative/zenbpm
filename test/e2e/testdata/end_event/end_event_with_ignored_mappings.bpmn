@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_end_event_with_ignored_mappings" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="end_event_with_ignored_mappings" isExecutable="true">
+    <bpmn:startEvent id="start_event">
+      <bpmn:outgoing>flow_to_fork</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="flow_to_fork" sourceRef="start_event" targetRef="fork" />
+    <bpmn:parallelGateway id="fork">
+      <bpmn:incoming>flow_to_fork</bpmn:incoming>
+      <bpmn:outgoing>flow_to_none_end</bpmn:outgoing>
+      <bpmn:outgoing>flow_to_trigger_terminate</bpmn:outgoing>
+    </bpmn:parallelGateway>
+    <bpmn:sequenceFlow id="flow_to_none_end" sourceRef="fork" targetRef="none_end" />
+    <bpmn:endEvent id="none_end">
+      <bpmn:extensionElements>
+        <zenbpm:ioMapping>
+          <zenbpm:input source="=&#34;none-input&#34;" target="noneEndInput" />
+          <zenbpm:output source="=&#34;none-output&#34;" target="noneEndOutput" />
+          <zenbpm:output source="=&#34;overwritten&#34;" target="orderId" />
+          <zenbpm:output source="=undefinedFunction(orderId)" target="noneEndBroken" />
+        </zenbpm:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_none_end</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="flow_to_trigger_terminate" sourceRef="fork" targetRef="trigger_terminate" />
+    <bpmn:serviceTask id="trigger_terminate">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="end-event-e2e-ignored-mappings" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_trigger_terminate</bpmn:incoming>
+      <bpmn:outgoing>flow_to_terminate_end</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="flow_to_terminate_end" sourceRef="trigger_terminate" targetRef="terminate_end" />
+    <bpmn:endEvent id="terminate_end">
+      <bpmn:extensionElements>
+        <zenbpm:ioMapping>
+          <zenbpm:input source="=&#34;terminate-input&#34;" target="terminateEndInput" />
+          <zenbpm:output source="=&#34;terminate-output&#34;" target="terminateEndOutput" />
+          <zenbpm:output source="=undefinedFunction(orderId)" target="terminateEndBroken" />
+        </zenbpm:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_terminate_end</bpmn:incoming>
+      <bpmn:terminateEventDefinition id="terminate_end_definition" />
+    </bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>

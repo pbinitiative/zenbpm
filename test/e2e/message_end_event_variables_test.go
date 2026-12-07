@@ -145,8 +145,13 @@ func TestMessageEndEventVariables(t *testing.T) {
 	})
 
 	t.Run("Without output mappings the worker result is not propagated", func(t *testing.T) {
-		definitionKey := deployTestDataProcessDefinitionKey(t, messageEndEventPayloadPath)
+		// A job type of its own, so that no gRPC worker of another test can complete the job first.
 		businessKey := uniqueMessageEndEventBusinessKey("no-output")
+		definition, err := deployTestDataDefinitionWithJobType(t, messageEndEventPayloadPath, businessKey, map[string]string{
+			messageEndEventPublicationJob: businessKey,
+		})
+		require.NoError(t, err)
+		definitionKey := definition.ProcessDefinitionKey
 		variables := messageEndEventPayloadVariables(
 			businessKey,
 			"0e6b0e5f-62c1-4c3a-9a0a-8b8f3c0d9a11",

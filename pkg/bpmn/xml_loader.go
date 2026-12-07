@@ -82,7 +82,7 @@ func (engine *Engine) loadLocked(ctx context.Context, processInfo runtime.Proces
 		}
 		if sameContent {
 			if latest.ArchivedAt != nil {
-				if err := engine.restoreArchivedProcessDefinition(ctx, latest); err != nil {
+				if err := engine.restoreArchivedProcessDefinition(ctx, latest, processes, true); err != nil {
 					return nil, false, err
 				}
 			}
@@ -191,7 +191,7 @@ func (engine *Engine) deployLocked(ctx context.Context, processInfo runtime.Proc
 	for i := range processes {
 		if processes[i].Key == processInfo.Key {
 			if processes[i].ArchivedAt != nil {
-				if err := engine.restoreArchivedProcessDefinition(ctx, &processes[i]); err != nil {
+				if err := engine.restoreArchivedProcessDefinition(ctx, &processes[i], processes, retirePrevious); err != nil {
 					return nil, false, err
 				}
 			}

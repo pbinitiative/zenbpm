@@ -62,7 +62,9 @@ func (engine *Engine) handOverToLatestProcessDefinitionLocked(ctx context.Contex
 		return fmt.Errorf("failed to find the latest version of process %s after definition %d: %w", definition.BpmnProcessId, definition.Key, err)
 	}
 	if err := engine.registerProcessDefinitionSubscriptionsLocked(ctx, latest.Key, nil); err != nil {
-		return fmt.Errorf("the subscriptions of definition %d, now the latest version of process %s, are not registered: %w", latest.Key, definition.BpmnProcessId, err)
+		// the definition is gone, so a repeated request does not get here: a
+		// deployment of the content of the latest version registers them
+		return fmt.Errorf("the subscriptions of definition %d, now the latest version of process %s, are not registered; deploy its content again to register them: %w", latest.Key, definition.BpmnProcessId, err)
 	}
 	return nil
 }

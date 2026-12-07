@@ -97,7 +97,9 @@ func (engine *Engine) writeProcessDefinitionArchival(ctx context.Context, proces
 }
 
 // cancelProcessDefinitionInstances cancels the active and failed root
-// instances of the definition, skipping an instance which ends meanwhile.
+// instances of the definition, skipping an instance which ends meanwhile. It
+// stops once the definition is restored meanwhile (a deployment of its
+// content): the instances left then may have started from it since.
 func (engine *Engine) cancelProcessDefinitionInstances(ctx context.Context, processDefinitionKey int64) error {
 	afterKey := int64(0)
 	for {
@@ -109,12 +111,25 @@ func (engine *Engine) cancelProcessDefinitionInstances(ctx context.Context, proc
 			return nil
 		}
 		for _, key := range keys {
-			if err := engine.CancelInstanceByKey(ctx, key); err != nil && !errors.Is(err, InvalidStateError) {
+			definition, err := engine.persistence.FindProcessDefinitionByKey(ctx, processDefinitionKey)
+			if err != nil {
+				return fmt.Errorf("failed to find archived process definition %d to cancel its instances: %w", processDefinitionKey, err)
+			}
+			if definition.ArchivedAt == nil {
+				return nil
+			}
+			if err := engine.CancelInstanceByKey(ctx, key); err != nil && !instanceEnded(err) {
 				return fmt.Errorf("failed to cancel instance %d of archived process definition %d: %w", key, processDefinitionKey, err)
 			}
 		}
 		afterKey = keys[len(keys)-1]
 	}
+}
+
+// instanceEnded tells whether a request to cancel an instance failed because
+// the instance ended before.
+func instanceEnded(cancelErr error) bool {
+	return errors.Is(cancelErr, InvalidStateError) || errors.Is(cancelErr, ErrInstanceAlreadyTerminal)
 }
 
 // cancelIfProcessDefinitionArchived cancels the root instance just started and
@@ -129,14 +144,16 @@ func (engine *Engine) cancelIfProcessDefinitionArchived(ctx context.Context, ins
 	data := instance.ProcessInstance()
 	definition, err := engine.persistence.FindProcessDefinitionByKey(ctx, data.Definition.Key)
 	if err != nil {
-		engine.logger.Warn("failed to check the archival of the process definition of a started instance", "processInstance", data.Key, "processDefinition", data.Definition.Key, "err", err)
+		// the instance started, and is reported so; an archival which missed it
+		// cancels it when it is sent again
+		engine.logger.Error("failed to check the archival of the process definition of a started instance; if the definition is archived, archive it again to cancel the instance", "processInstance", data.Key, "processDefinition", data.Definition.Key, "err", err)
 		return nil
 	}
 	if definition.ArchivedAt == nil {
 		return nil
 	}
 	if err := engine.CancelInstanceByKey(ctx, data.Key); err != nil {
-		if errors.Is(err, InvalidStateError) {
+		if instanceEnded(err) {
 			// the instance ended already
 			return nil
 		}
@@ -151,8 +168,27 @@ func (engine *Engine) cancelIfProcessDefinitionArchived(ctx context.Context, ins
 // very definition (see DeployProcessDefinition), which is restored under its
 // key and version. The callers hold definitionMu and register the
 // subscriptions of the definition as for any deployment.
-func (engine *Engine) restoreArchivedProcessDefinition(ctx context.Context, definition *runtime.ProcessDefinition) error {
+//
+// The restoration removes what definition-level subscriptions of the
+// definition a start event which fired while it was archived wrote back, so
+// that the registration creates them all again. Where retirePrevious is set
+// and the definition is the newest version of its process (versions), the
+// subscriptions which its archival handed over to the older versions are
+// retired with it, as a deployment of a new version retires them
+// (storeProcessDefinitionVersion).
+func (engine *Engine) restoreArchivedProcessDefinition(ctx context.Context, definition *runtime.ProcessDefinition, versions []runtime.ProcessDefinition, retirePrevious bool) error {
+	retiredKeys := []int64{definition.Key}
+	if latest := latestProcessDefinition(versions); retirePrevious && latest != nil && latest.Key == definition.Key {
+		for i := range versions {
+			if versions[i].Version < definition.Version {
+				retiredKeys = append(retiredKeys, versions[i].Key)
+			}
+		}
+	}
 	batch := engine.persistence.NewBatch()
+	if err := queueProcessDefinitionSubscriptionsRetirement(ctx, batch, retiredKeys...); err != nil {
+		return fmt.Errorf("failed to restore archived process definition %d: %w", definition.Key, err)
+	}
 	if err := batch.UpdateProcessDefinitionArchivedAt(ctx, definition.Key, nil); err != nil {
 		return fmt.Errorf("failed to restore archived process definition %d: %w", definition.Key, err)
 	}

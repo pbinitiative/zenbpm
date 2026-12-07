@@ -609,7 +609,7 @@ func (engine *Engine) CreateInstanceById(ctx context.Context, processId string, 
 		return nil, errors.Join(newEngineErrorf("no process definition with id=%s was found (prior loaded into the engine)", processId), err)
 	}
 
-	instance, err := engine.CreateInstance(ctx, &processDefinition, variableContext)
+	instance, err := engine.createAndRunInstance(ctx, &processDefinition, variableContext)
 	if err != nil {
 		return instance, errors.Join(newEngineErrorf("failed to create process instance: %s", processId), err)
 	}
@@ -625,7 +625,7 @@ func (engine *Engine) CreateInstanceByKey(ctx context.Context, definitionKey int
 		return nil, errors.Join(newEngineErrorf("no process definition with key %d was found (prior loaded into the engine)", definitionKey), err)
 	}
 
-	instance, err := engine.CreateInstance(ctx, &processDefinition, variableContext)
+	instance, err := engine.createAndRunInstance(ctx, &processDefinition, variableContext)
 	if err != nil {
 		return instance, errors.Join(newEngineErrorf("failed to create process instance with definition key: %d", definitionKey), err)
 	}
@@ -634,8 +634,26 @@ func (engine *Engine) CreateInstanceByKey(ctx context.Context, definitionKey int
 }
 
 // CreateInstance creates and runs the new process instance for a given process definition
-// Might return BpmnEngineError, if process key was not found
+// Might return BpmnEngineError, if process key was not found. The stored definition
+// decides whether it is archived (ErrProcessDefinitionArchived), not the copy passed in,
+// which may have been read before its archival.
 func (engine *Engine) CreateInstance(ctx context.Context, process *runtime.ProcessDefinition, variableContext map[string]interface{}) (runtime.ProcessInstance, error) {
+	stored, err := engine.persistence.FindProcessDefinitionByKey(ctx, process.Key)
+	if err != nil {
+		return nil, errors.Join(newEngineErrorf("no process definition with key %d was found (prior loaded into the engine)", process.Key), err)
+	}
+	if stored.ArchivedAt != nil {
+		return nil, archivedProcessDefinitionError(stored)
+	}
+	return engine.createAndRunInstance(ctx, process, variableContext)
+}
+
+// createAndRunInstance is CreateInstance for a definition just read from the storage.
+func (engine *Engine) createAndRunInstance(ctx context.Context, process *runtime.ProcessDefinition, variableContext map[string]interface{}) (runtime.ProcessInstance, error) {
+	// an archived definition is refused as such, whatever its start elements
+	if process.ArchivedAt != nil {
+		return nil, archivedProcessDefinitionError(*process)
+	}
 	// Process definitions with an instantiating receive task (instantiate="true") cannot be started
 	// manually if they do not also expose a plain start event: a new instance is only created when the
 	// receive task's message is published. Mixed models with a plain start event remain manually startable.

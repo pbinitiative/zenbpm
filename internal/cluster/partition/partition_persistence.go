@@ -320,12 +320,11 @@ func (rq *DB) DeleteProcessDefinition(ctx context.Context, processDefinitionKey 
 	if err != nil {
 		return false, fmt.Errorf("failed to queue deletes of process definition %d: %w", processDefinitionKey, err)
 	}
-	evict := func() { rq.pdCache.Remove(processDefinitionKey) }
 	batch.AddPreFlushAction(ctx, func() error {
-		evict()
+		rq.pdCache.Remove(processDefinitionKey)
 		return nil
 	})
-	batch.AddPostFlushAction(ctx, evict)
+	batch.changedProcessDefinitions = append(batch.changedProcessDefinitions, processDefinitionKey)
 	if err := batch.Flush(ctx); err != nil {
 		if hasInstances, checkErr := rq.Queries.HasProcessInstancesOfDefinition(ctx, processDefinitionKey); checkErr == nil && hasInstances != 0 {
 			// the foreign keys refused the delete: an instance was started meanwhile
@@ -3458,6 +3457,11 @@ type DBBatch struct {
 	preFlushActions         []func() error
 	logger                  hclog.Logger
 	flowNodeCountOperations []flowNodeCountOperation
+	// changedProcessDefinitions are the keys of the process definitions the
+	// batch changes. Their cached copies are dropped once the batch was sent,
+	// also where the storage reports an error: the write may be made all the
+	// same, after a read which cached the copy it changes.
+	changedProcessDefinitions []int64
 }
 
 func (b *DBBatch) getQueries() *sql.Queries {
@@ -3530,7 +3534,9 @@ func (b *DBBatch) Flush(ctx context.Context) error {
 		execSpan.End()
 	}()
 	resp, err := b.db.ExecuteStatements(ctx, b.stmtToRun)
-	_ = resp
+	for _, key := range b.changedProcessDefinitions {
+		b.db.pdCache.Remove(key)
+	}
 	if err != nil {
 		b.logger.Error(fmt.Sprintf("failed to flush statements: %s", err))
 		return err
@@ -3566,9 +3572,7 @@ func (b *DBBatch) UpdateProcessDefinitionArchivedAt(ctx context.Context, process
 		b.db.pdCache.Remove(processDefinitionKey)
 		return nil
 	})
-	b.postFlushActions = append(b.postFlushActions, func() {
-		b.db.pdCache.Remove(processDefinitionKey)
-	})
+	b.changedProcessDefinitions = append(b.changedProcessDefinitions, processDefinitionKey)
 	return UpdateProcessDefinitionArchivedAtWith(ctx, b.queries, processDefinitionKey, archivedAt)
 }
 

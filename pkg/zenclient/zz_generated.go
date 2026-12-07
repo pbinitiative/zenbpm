@@ -1540,7 +1540,7 @@ type GetProcessDefinitionsParams struct {
 	// Size Number of items per page (max 100)
 	Size *int32 `form:"size,omitempty" json:"size,omitempty"`
 
-	// OnlyLatest If true, returns only the latest version of each process definition grouped by bpmnProcessId
+	// OnlyLatest If true, returns only the latest version of each process definition grouped by bpmnProcessId, archived or not (see `archivedAt`)
 	OnlyLatest *bool `form:"onlyLatest,omitempty" json:"onlyLatest,omitempty"`
 
 	// SortBy Sort field. When omitted, the newest key comes first.

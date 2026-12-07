@@ -716,7 +716,7 @@ paths:
           schema:
             type: boolean
             default: false
-          description: If true, returns only the latest version of each process definition grouped by bpmnProcessId
+          description: If true, returns only the latest version of each process definition grouped by bpmnProcessId, archived or not (see `archivedAt`)
         - name: sortBy
           in: query
           schema:
@@ -852,17 +852,23 @@ paths:
       summary: Delete process definition
       description: >
         Deletes a process definition none of whose process instances is left in the engine storage,
-        whatever their state: a completed, terminated or failed process instance counts as well,
-        until the history TTL deletes it (without a TTL it is kept). A definition which has process
+        whatever their state: a completed or terminated process instance counts as well, until the
+        history TTL deletes it (without a TTL it is kept), and a failed one, which the TTL does not
+        delete, until its incident is resolved or it is cancelled. A definition which has process
         instances is not deleted
         and the request is answered with `409`. To stop a definition which still has process
         instances, archive it (`POST /process-definitions/{processDefinitionKey}/archive`).
 
+        A process instance of the definition which starts while the request runs can leave the
+        definition deleted on some partitions of the cluster only; the request is then answered with
+        `409` and can be sent again once that process instance is gone. An archived definition starts
+        no process instance, so archiving it first rules this out.
+
         Reporting built from the change data capture of the storage keeps the definition.
 
-        Where the definition was the latest version of its process, the version before becomes the
-        latest one, which a process instance started by the BPMN process ID or a call activity takes,
-        and its message and timer start events take over.
+        Where the definition was the latest version of its process, the newest version which is not
+        archived takes its place: a process instance started by the BPMN process ID or a call
+        activity takes it, and its message and timer start events take over.
 
         A request answered with `502` or `503`, or not answered at all, can be sent again; once the
         definition is deleted, its key is not found.

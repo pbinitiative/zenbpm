@@ -54,8 +54,8 @@ LIMIT @limit;
 -- name: FindCancellableRootProcessInstanceKeysByDefinitionKey :many
 -- Root instances (process_type 1: not started by a call activity, a sub process
 -- or a multi instance activity) of the definition which a cancellation ends:
--- active ones and failed ones, which an unresolved incident holds; by key after
--- @after_key.
+-- active ones, failed ones, which an unresolved incident holds, and ready ones,
+-- which started but have not run yet; by key after @after_key.
 SELECT
     key
 FROM
@@ -63,7 +63,7 @@ FROM
 WHERE
     process_definition_key = @process_definition_key
     AND process_type = 1
-    AND state IN (1, 6)
+    AND state IN (1, 6, 8)
     AND key > @after_key
 ORDER BY key
 LIMIT @limit;

@@ -276,8 +276,9 @@ func (st *StorageTester) TestProcessDefinitionVersionTagLookup(s storage.Storage
 	}
 }
 
-// TestFindCancellableRootProcessInstanceKeys verifies that the active and the
-// failed root instances of a definition are found by key, page by page. It
+// TestFindCancellableRootProcessInstanceKeys verifies that the active, the
+// failed and the ready root instances of a definition are found by key, page by
+// page. It
 // stores process instances, so it is not one of GetTests, which are run on
 // shared data, but is run after them, as TestHasActiveSubProcessInstance is.
 func (st *StorageTester) TestFindCancellableRootProcessInstanceKeys(s storage.Storage, _ *testing.T) func(t *testing.T) {
@@ -289,7 +290,7 @@ func (st *StorageTester) TestFindCancellableRootProcessInstanceKeys(s storage.St
 		require.NoError(t, s.SaveProcessDefinition(ctx, other))
 
 		var cancellable []int64
-		for _, state := range []bpmnruntime.ActivityState{bpmnruntime.ActivityStateActive, bpmnruntime.ActivityStateFailed, bpmnruntime.ActivityStateActive} {
+		for _, state := range []bpmnruntime.ActivityState{bpmnruntime.ActivityStateActive, bpmnruntime.ActivityStateFailed, bpmnruntime.ActivityStateReady} {
 			instance := getProcessInstance(s.GenerateId(), definition)
 			instance.ProcessInstance().State = state
 			require.NoError(t, s.SaveProcessInstance(ctx, instance))

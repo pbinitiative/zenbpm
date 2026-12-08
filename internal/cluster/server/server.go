@@ -871,6 +871,7 @@ func (s *Server) GetProcessDefinitionVersions(ctx context.Context, req *proto.Ge
 			Checksum:   version.Checksum,
 			VersionTag: new(version.VersionTag),
 			Data:       version.Data,
+			ArchivedAt: archivedAtUnixMilli(version.ArchivedAt),
 		})
 	}
 	return resp, nil
@@ -984,13 +985,31 @@ func (s *Server) DeleteProcessDefinition(ctx context.Context, req *proto.DeleteP
 // (see bpmn.Engine.ArchiveProcessDefinition). A partition this node does not
 // lead is unavailable, which the caller retries against the current leader.
 func (s *Server) ArchiveProcessDefinition(ctx context.Context, req *proto.ArchiveProcessDefinitionRequest) (*proto.ArchiveProcessDefinitionResponse, error) {
-	err := s.runOnLedDefinitionPartition(ctx, req.GetPartitionId(), req.GetKey(), func(engine *bpmn.Engine, _ *partition.DB, definition runtime.ProcessDefinition, ownsSubscriptions bool) error {
-		return engine.ArchiveProcessDefinition(ctx, definition.Key, time.UnixMilli(req.GetArchivedAt()), ownsSubscriptions)
+	var keptAt *int64
+	err := s.runOnLedDefinitionPartition(ctx, req.GetPartitionId(), req.GetKey(), func(engine *bpmn.Engine, db *partition.DB, definition runtime.ProcessDefinition, ownsSubscriptions bool) error {
+		if err := engine.ArchiveProcessDefinition(ctx, definition.Key, time.UnixMilli(req.GetArchivedAt()), ownsSubscriptions); err != nil {
+			return err
+		}
+		archived, err := db.FindProcessDefinitionByKey(ctx, definition.Key)
+		if err != nil {
+			return fmt.Errorf("failed to read the archival of process definition %d: %w", definition.Key, err)
+		}
+		keptAt = archivedAtUnixMilli(archived.ArchivedAt)
+		return nil
 	})
 	if err != nil {
 		return &proto.ArchiveProcessDefinitionResponse{Error: err.ToProtoError()}, nil
 	}
-	return &proto.ArchiveProcessDefinitionResponse{}, nil
+	return &proto.ArchiveProcessDefinitionResponse{ArchivedAt: keptAt}, nil
+}
+
+// archivedAtUnixMilli is the archival of a process definition as the cluster
+// API carries it: unset while the definition is not archived.
+func archivedAtUnixMilli(archivedAt *time.Time) *int64 {
+	if archivedAt == nil {
+		return nil
+	}
+	return new(archivedAt.UnixMilli())
 }
 
 // runOnLedDefinitionPartition runs change on the definition with the key on

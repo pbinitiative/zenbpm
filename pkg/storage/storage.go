@@ -164,7 +164,8 @@ type ProcessInstanceStorageReader interface {
 	// limit keys greater than afterKey of the root process instances (not
 	// started by a call activity, a sub process or a multi instance activity)
 	// of the given process definition which a cancellation ends: the active
-	// ones and the failed ones.
+	// ones, the failed ones and the ready ones, which started but have not run
+	// yet.
 	FindCancellableRootProcessInstanceKeys(ctx context.Context, processDefinitionKey int64, afterKey int64, limit int) ([]int64, error)
 	RefreshProcessInstance(ctx context.Context, processInstance bpmnruntime.ProcessInstance) (err error)
 }

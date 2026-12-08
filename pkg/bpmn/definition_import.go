@@ -3,6 +3,7 @@ package bpmn
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
 	"github.com/pbinitiative/zenbpm/pkg/storage"
@@ -29,6 +30,19 @@ import (
 // the definition is stored. A historical version never touches
 // subscriptions.
 func (engine *Engine) ImportProcessDefinition(ctx context.Context, xmlData []byte, key int64, version int32, registerSubscriptions bool) (*runtime.ProcessDefinition, error) {
+	return engine.importProcessDefinition(ctx, xmlData, key, version, registerSubscriptions, nil)
+}
+
+// ImportArchivedProcessDefinition is ImportProcessDefinition for a definition
+// which is archived where it is copied from: it is stored archived at
+// archivedAt. It neither takes definition-level subscriptions nor retires those
+// of the older versions. A partition which already holds the definition keeps
+// it as it is.
+func (engine *Engine) ImportArchivedProcessDefinition(ctx context.Context, xmlData []byte, key int64, version int32, archivedAt time.Time) (*runtime.ProcessDefinition, error) {
+	return engine.importProcessDefinition(ctx, xmlData, key, version, false, &archivedAt)
+}
+
+func (engine *Engine) importProcessDefinition(ctx context.Context, xmlData []byte, key int64, version int32, registerSubscriptions bool, archivedAt *time.Time) (*runtime.ProcessDefinition, error) {
 	if version < 1 {
 		return nil, fmt.Errorf("failed to import process definition %d: version must be positive, got %d", key, version)
 	}
@@ -37,6 +51,7 @@ func (engine *Engine) ImportProcessDefinition(ctx context.Context, xmlData []byt
 		return nil, fmt.Errorf("failed to import process definition %d: %w", key, err)
 	}
 	definition.Version = version
+	definition.ArchivedAt = archivedAt
 
 	engine.definitionMu.Lock()
 	defer engine.definitionMu.Unlock()
@@ -64,10 +79,12 @@ func (engine *Engine) ImportProcessDefinition(ctx context.Context, xmlData []byt
 		}
 	}
 	previousLatest := latestProcessDefinition(existing)
-	latest := previousLatest == nil || previousLatest.Version < version
+	latest := archivedAt == nil && (previousLatest == nil || previousLatest.Version < version)
 	// where the subscriptions are registered below, the registration retires
-	// those of the older versions, in the batch which writes the new ones
-	if _, err := engine.storeProcessDefinitionVersion(ctx, definition, existing, !registerSubscriptions || !latest); err != nil {
+	// those of the older versions, in the batch which writes the new ones; an
+	// archived definition leaves them to the older versions
+	retirePrevious := archivedAt == nil && (!registerSubscriptions || !latest)
+	if _, err := engine.storeProcessDefinitionVersion(ctx, definition, existing, retirePrevious); err != nil {
 		return nil, fmt.Errorf("failed to import process definition %d: %w", key, err)
 	}
 	if definition.Definitions.RunsExecutionListeners() {

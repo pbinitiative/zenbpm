@@ -16,9 +16,10 @@ import (
 // the timers and message subscriptions of its start events and instantiating receive tasks, which
 // fire the creation of process instances.
 //
-// Only the latest version of a process owns those subscriptions: a
-// definition that is not the latest version of its process (an allocation
-// delivered after a newer one) is left without any, and the subscriptions
+// Only the latest version of a process which is not archived owns those
+// subscriptions: an archived definition, or one that is not the latest version
+// of its process (an allocation delivered after a newer one), is left without
+// any, and the subscriptions
 // older versions still hold are retired in the batch which writes those of
 // this one (handOverProcessDefinitionSubscriptions). The registration is
 // idempotent: a start element that already has a subscription, in whatever
@@ -45,6 +46,10 @@ func (engine *Engine) registerProcessDefinitionSubscriptionsLocked(ctx context.C
 	processDefinition, err := engine.persistence.FindProcessDefinitionByKey(ctx, processDefinitionKey)
 	if err != nil {
 		return errors.Join(newEngineErrorf("no process definition with key %d was found (prior loaded into the engine)", processDefinitionKey), err)
+	}
+	if processDefinition.ArchivedAt != nil {
+		// an archived definition starts no instance
+		return nil
 	}
 	latest, err := engine.persistence.FindLatestProcessDefinitionById(ctx, processDefinition.BpmnProcessId)
 	if err != nil {

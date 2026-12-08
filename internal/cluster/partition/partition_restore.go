@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/pbinitiative/zenbpm/pkg/bpmn"
 	"github.com/rqlite/rqlite/v10/command/proto"
@@ -272,8 +273,17 @@ func (zpn *ZenPartitionNode) NewDefinitionImporter() *DefinitionImporter {
 // A partition that already holds a different definition at the same version
 // cannot take the copy without changing which definition is the latest; the
 // import is refused with storage.ErrUniqueConstraint and nothing is written.
-func (i *DefinitionImporter) ImportProcessDefinition(ctx context.Context, key int64, version int32, data []byte, registerSubscriptions bool) error {
-	if _, err := i.engine.ImportProcessDefinition(ctx, data, key, version, registerSubscriptions); err != nil {
+//
+// A definition with archivedAt, which a partition holds archived, is stored
+// archived and takes no subscriptions (bpmn.Engine.ImportArchivedProcessDefinition).
+func (i *DefinitionImporter) ImportProcessDefinition(ctx context.Context, key int64, version int32, data []byte, registerSubscriptions bool, archivedAt *time.Time) error {
+	var err error
+	if archivedAt != nil {
+		_, err = i.engine.ImportArchivedProcessDefinition(ctx, data, key, version, *archivedAt)
+	} else {
+		_, err = i.engine.ImportProcessDefinition(ctx, data, key, version, registerSubscriptions)
+	}
+	if err != nil {
 		return fmt.Errorf("failed to import process definition %d: %w", key, err)
 	}
 	return nil

@@ -298,6 +298,7 @@ SELECT
     d.bpmn_process_id,
     d.bpmn_checksum,
     d.version_tag,
+    d.archived_at,
     CASE WHEN @latest_data <> 0 AND d.version = latest.version THEN d.bpmn_data ELSE '' END AS bpmn_data
 FROM
     process_definition AS d

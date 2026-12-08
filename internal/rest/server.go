@@ -642,7 +642,8 @@ func (s *Server) CreateProcessDefinition(ctx context.Context, request public.Cre
 }
 
 // createProcessDefinitionErrorResponse answers a deployment which failed. A
-// resource the node refuses is a bad request. A deployment which cannot be
+// resource the node refuses is a bad request, and one which would be an
+// archived definition again a conflict. A deployment which cannot be
 // taken at the moment (zenerr.UnavailableCode) answers 503: the same request
 // is accepted later. A partition which cannot serve it, as one which had no
 // leader for as long as the deployment is retried, is an expected condition
@@ -659,6 +660,8 @@ func createProcessDefinitionErrorResponse(ctx context.Context, err error) public
 	switch zerr.Code {
 	case zenerr.BadRequestCode:
 		return public.CreateProcessDefinition400JSONResponse(zerr.ToApiError())
+	case zenerr.ConflictCode:
+		return public.CreateProcessDefinition409JSONResponse(zerr.ToApiError())
 	case zenerr.ClusterErrorCode:
 		return public.CreateProcessDefinition502JSONResponse(zerr.ToApiError())
 	case zenerr.UnavailableCode:

@@ -119,6 +119,40 @@ func TestDeployingTheContentOfADeletedProcessDefinitionStoresItAgain(t *testing.
 	assert.Len(t, definitionMessageSubscriptionsOf(t, store, 100), 1, "the definition is started by its message again")
 }
 
+// A deletion whose start events cannot be handed over to the version before
+// keeps the definition, with its start events, so that it can be sent again,
+// which deletes it then.
+func TestADeletionWhoseHandOverFailsKeepsTheDefinition(t *testing.T) {
+	store := &refusingSubscriptionWrites{Storage: inmemory.NewStorage()}
+	engine := NewEngine(EngineWithStorage(store))
+	defer engine.Stop()
+	ctx := t.Context()
+
+	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, messageStartXML("kept-deletion-process"), 100, 1)
+	require.NoError(t, err)
+	_, err = engine.DeployProcessDefinitionWithSubscriptions(ctx, messageStartsXML("kept-deletion-process", "latest-start"), 200, 2)
+	require.NoError(t, err)
+	require.Len(t, definitionMessageSubscriptionsOf(t, store.Storage, 200), 1)
+
+	store.refuse(100)
+	err = engine.DeleteProcessDefinition(ctx, 200, true)
+	require.ErrorIs(t, err, errRefusedWrite)
+	kept, err := store.FindProcessDefinitionByKey(ctx, 200)
+	require.NoError(t, err, "the definition is kept")
+	assert.Equal(t, int32(2), kept.Version)
+	latest, err := store.FindLatestProcessDefinitionById(ctx, "kept-deletion-process")
+	require.NoError(t, err)
+	assert.Equal(t, int64(200), latest.Key)
+	assert.Len(t, definitionMessageSubscriptionsOf(t, store.Storage, 200), 1, "the kept definition is started by its message")
+	assert.Empty(t, definitionMessageSubscriptionsOf(t, store.Storage, 100))
+
+	store.refuse()
+	require.NoError(t, engine.DeleteProcessDefinition(ctx, 200, true), "the deletion sent again deletes it")
+	_, err = store.FindProcessDefinitionByKey(ctx, 200)
+	assert.ErrorIs(t, err, storage.ErrNotFound)
+	assert.Len(t, definitionMessageSubscriptionsOf(t, store.Storage, 100), 1)
+}
+
 // waitForCalledInstanceJob waits until the instance of the definition, which a
 // call activity starts asynchronously, waits for the job of its service task,
 // and returns its key.

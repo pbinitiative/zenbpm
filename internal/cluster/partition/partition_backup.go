@@ -2,6 +2,7 @@ package partition
 
 import (
 	"context"
+	ssql "database/sql"
 	"fmt"
 
 	zenproto "github.com/pbinitiative/zenbpm/internal/cluster/proto"
@@ -21,17 +22,22 @@ func (rq *DB) ListDefinitionRefs(ctx context.Context) ([]*zenproto.DefinitionRef
 		defer zenerr.CloseJoin(rows, &err, "definition rows")
 		for rows.Next() {
 			var key int64
-			if err := rows.Scan(&key); err != nil {
+			var archivedAt ssql.NullInt64
+			if err := rows.Scan(&key, &archivedAt); err != nil {
 				return err
 			}
-			out = append(out, &zenproto.DefinitionRef{Key: new(key), Type: typ.Enum()})
+			ref := &zenproto.DefinitionRef{Key: new(key), Type: typ.Enum()}
+			if archivedAt.Valid {
+				ref.ArchivedAt = new(archivedAt.Int64)
+			}
+			out = append(out, ref)
 		}
 		return rows.Err()
 	}
-	if err := collect("SELECT key FROM process_definition", zenproto.DefinitionType_DEFINITION_TYPE_PROCESS); err != nil {
+	if err := collect("SELECT key, archived_at FROM process_definition", zenproto.DefinitionType_DEFINITION_TYPE_PROCESS); err != nil {
 		return nil, fmt.Errorf("failed to list process definitions: %w", err)
 	}
-	if err := collect("SELECT key FROM dmn_resource_definition", zenproto.DefinitionType_DEFINITION_TYPE_DMN_RESOURCE); err != nil {
+	if err := collect("SELECT key, NULL FROM dmn_resource_definition", zenproto.DefinitionType_DEFINITION_TYPE_DMN_RESOURCE); err != nil {
 		return nil, fmt.Errorf("failed to list dmn resource definitions: %w", err)
 	}
 	return out, nil

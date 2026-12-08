@@ -480,6 +480,9 @@ message ProcessDefinitionVersion {
   string version_tag = 5;
   // data carries the BPMN bytes of the latest version when they were asked for.
   bytes data = 6;
+  // archived_at is the unix millis of the archival of the definition; unset
+  // while it is not archived.
+  int64 archived_at = 7;
 }
 
 message GetProcessDefinitionVersionsResponse {
@@ -1086,6 +1089,9 @@ enum DefinitionType {
 message DefinitionRef {
   int64 key = 1;
   DefinitionType type = 2;
+  // archived_at is the unix millis of the archival of a process definition;
+  // unset while it is not archived.
+  int64 archived_at = 3;
 }
 message ListDefinitionsRequest { uint32 partition_id = 1; }
 message ListDefinitionsResponse {
@@ -1148,6 +1154,10 @@ message ImportDefinitionRequest {
   int32 version = 9;
   // decisions carries the decision definition versions of a DMN resource.
   repeated DecisionDefinitionRef decisions = 10;
+  // archived_at is the unix millis of the archival of a process definition
+  // which a partition holding it archived; unset where none does. The copy is
+  // stored archived then.
+  int64 archived_at = 11;
 }
 message ImportDefinitionResponse { ErrorResult error = 1; }
 
@@ -1268,11 +1278,14 @@ message ArchiveProcessDefinitionRequest {
   // receiving node must lead.
   uint32 partition_id = 1;
   int64 key = 2;
-  // archived_at is the unix millis of the archival, the same on every
-  // partition.
+  // archived_at is the unix millis of the archival. A partition which keeps
+  // a later one takes this one: every partition ends with the earliest one.
   int64 archived_at = 3;
 }
 
 message ArchiveProcessDefinitionResponse {
   ErrorResult error = 1;
+  // archived_at is the unix millis of the archival the partition keeps: the
+  // earliest one it was sent.
+  int64 archived_at = 2;
 }

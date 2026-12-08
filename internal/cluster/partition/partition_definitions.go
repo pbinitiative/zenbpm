@@ -3,6 +3,7 @@ package partition
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/pbinitiative/zenbpm/internal/sql"
 )
@@ -17,6 +18,9 @@ type ProcessDefinitionVersion struct {
 	// Data holds the BPMN bytes when they were asked for; only the latest
 	// version of a process carries them.
 	Data []byte
+	// ArchivedAt is the moment the definition was archived, nil while it is
+	// not archived.
+	ArchivedAt *time.Time
 }
 
 // ProcessDefinitionVersionsQuery selects what ListProcessDefinitionVersions answers.
@@ -56,6 +60,7 @@ func (rq *DB) ListProcessDefinitionVersions(ctx context.Context, q ProcessDefini
 			Version:    int32(row.Version), // #nosec G115 -- definition versions are small counters
 			Checksum:   row.BpmnChecksum,
 			VersionTag: row.VersionTag,
+			ArchivedAt: processDefinitionArchivedAt(row.ArchivedAt),
 		}
 		if row.BpmnData != "" {
 			version.Data = []byte(row.BpmnData)

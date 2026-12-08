@@ -50,8 +50,8 @@ type Querier interface {
 	FindAllProcessDefinitions(ctx context.Context) ([]ProcessDefinition, error)
 	// Root instances (process_type 1: not started by a call activity, a sub process
 	// or a multi instance activity) of the definition which a cancellation ends:
-	// active ones and failed ones, which an unresolved incident holds; by key after
-	// @after_key.
+	// active ones, failed ones, which an unresolved incident holds, and ready ones,
+	// which started but have not run yet; by key after @after_key.
 	FindCancellableRootProcessInstanceKeysByDefinitionKey(ctx context.Context, arg FindCancellableRootProcessInstanceKeysByDefinitionKeyParams) ([]int64, error)
 	FindChildProcessInstancesPage(ctx context.Context, arg FindChildProcessInstancesPageParams) ([]FindChildProcessInstancesPageRow, error)
 	FindDecisionDefinitionByIdAndDmnResourceDefinitionKey(ctx context.Context, arg FindDecisionDefinitionByIdAndDmnResourceDefinitionKeyParams) (DecisionDefinition, error)

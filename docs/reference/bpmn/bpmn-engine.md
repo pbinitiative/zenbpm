@@ -100,29 +100,28 @@ For the correlation of process instances to external business entities `business
 
 For usage please see [OpenAPI](pathname:///redocusaurus/api.yaml).
 
-### Archiving and deleting process definitions
+### Archiving and deleting processes
 
-A deployed process definition can be archived, which stops it, and deleted once none of its process instances is left.
+A deployed process can be archived, which stops it, and deleted once none of its process instances is left. Both act on the whole process: the request names the key of any of its process definitions, and every version of the process, that is every process definition with its `bpmnProcessId`, is archived or deleted. The versions are handled one after another, the oldest first; a version deployed while the request runs is not included.
 
-**Archiving** a process definition stops it:
+**Archiving** a process stops it:
 
-- No new process instance starts from it. A request to start one by its key is answered with `409 Conflict`, a call activity bound to its version or version tag cannot start one either, and its message and timer start events and instantiating receive tasks are retired.
-- Its running process instances, active ones and those an unresolved incident holds, are cancelled together with the process instances they started. A process instance of it which a call activity of another process definition started keeps running, as part of the instance which called it.
-- The newest version of the process which is not archived takes its place for new process instances: a process instance started by the `bpmnProcessId`, or by a call activity bound to the latest version, takes it, and its message and timer start events take over. The listing of the latest versions (`onlyLatest`) still shows the archived definition where it is the newest version of its process.
-- The process definition keeps its process instances and their history, and is still listed, with the moment it was archived in `archivedAt`.
-- Deploying the same content again, while the archived definition is the latest version of its process, restores it.
+- No new process instance starts from it. A request to start one, by the key of a version or by the `bpmnProcessId`, is answered with `409 Conflict`. A call activity cannot start one either, whatever its binding, and gets an incident. The message and timer start events and instantiating receive tasks of the process are retired.
+- The running process instances of its versions, active ones, those an unresolved incident holds and those which started but have not run yet, are cancelled together with the process instances they started. A process instance of it which a call activity of another process started keeps running, as part of the instance which called it.
+- The versions keep their process instances and their history, and are still listed, each with the moment it was archived in `archivedAt`.
+- Archiving cannot be undone. Deploying the content of an archived version again, as the latest version of the process with the same content or with the version tag an archived version carries, is answered with `409 Conflict`. Changed content or a new version tag is deployed as a new version, which is not archived and starts process instances again; archive the process again to stop it too.
 
-Archiving is idempotent: sent again, the request keeps the moment of the first archival and cancels the process instances the request before did not, for instance when it timed out.
+Archiving is idempotent: sent again, the request keeps the moment each version was first archived and cancels the process instances the request before did not, for instance when it timed out.
 
 <ApiOperation id="api" pointer="#/paths/~1process-definitions~1{processDefinitionKey}~1archive/post" example={true} />
 
-**Deleting** a process definition removes it from the engine storage, with its message and timer start events. Only a process definition none of whose process instances is left, in whatever state, is deleted; otherwise the request is answered with `409 Conflict`. A completed or terminated process instance counts as well until the history TTL deletes it (`instanceHistoryTTL` in the [persistence configuration](../configuration.md#persistence-configuration-persistence), or the `historyTimeToLive` of the process instance); without a TTL it is kept, and so is the definition. A failed process instance, which an unresolved incident holds, is not deleted by the TTL at all: resolve its incident or cancel it first, as archiving does. Where the deleted definition was the latest version of its process, the newest version which is not archived takes its place, as it does on archiving. Reporting keeps the deleted definition.
+**Deleting** a process removes all its versions from the engine storage, with their message and timer start events. Only a process none of whose versions has a process instance left, in whatever state, is deleted; otherwise the request is answered with `409 Conflict` and nothing is deleted. A completed or terminated process instance counts as well until the history TTL deletes it (`instanceHistoryTTL` in the [persistence configuration](../configuration.md#persistence-configuration-persistence), or the `historyTimeToLive` of the process instance); without a TTL it is kept, and so is the process. A failed process instance, which an unresolved incident holds, is not deleted by the TTL at all: resolve its incident or cancel it first, as archiving does. Reporting keeps the deleted process definitions.
 
-The process definition is deleted on every partition of the cluster. A process instance of it which starts while the request runs can leave it deleted on some partitions only, and the request is then answered with `409 Conflict`; send it again once that process instance is gone. Archiving the definition first rules this out, as no process instance starts from it any more.
+The process is deleted on every partition of the cluster. A process instance of it which starts while the request runs can leave some versions deleted, or a version deleted on some partitions only, and the request is then answered with `409 Conflict`; send it again, with the key of a version which is left, once that process instance is gone. Archiving the process first rules this out, as no process instance starts from it any more.
 
 <ApiOperation id="api" pointer="#/paths/~1process-definitions~1{processDefinitionKey}/delete" example={true} />
 
-To retire a process definition which has process instances, archive it, and delete it once the history TTL deleted its process instances.
+To retire a process which has process instances, archive it, and delete it once the history TTL deleted its process instances.
 
 ## Workers
 

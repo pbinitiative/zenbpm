@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"testing"
@@ -11,72 +12,98 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A process definition which has a process instance is not deleted through
-// the API. Archived, it cancels its running instance and starts no new one,
-// while the version before becomes the latest version of the process; a
-// process definition without instances is deleted.
+// A process which has a process instance is not deleted through the API.
+// Archived through the key of any of its versions, every version of it
+// cancels its running instance and starts no new one, and the content of an
+// archived version is not deployed again, while changed content is deployed
+// as a new version which starts instances. A process without instances is
+// deleted with all its versions.
 func TestRestApiArchiveAndDeleteProcessDefinition(t *testing.T) {
-	processID := fmt.Sprintf("archived-process-definition-%d", time.Now().UnixNano())
+	processID := fmt.Sprintf("archived-process-%d", time.Now().UnixNano())
 	firstKey := deployDefinitionFromBytesExpectingStatus(t, deletableProcessDefinition(processID, "version 1"), http.StatusCreated)
 	secondKey := deployDefinitionFromBytesExpectingStatus(t, deletableProcessDefinition(processID, "version 2"), http.StatusCreated)
-	running := createProcessInstanceWithVariables(t, secondKey, map[string]any{})
+	runningFirst := createProcessInstanceWithVariables(t, firstKey, map[string]any{})
 
 	refused, err := app.restClient.DeleteProcessDefinitionWithResponse(t.Context(), secondKey)
 	require.NoError(t, err)
-	require.Equal(t, http.StatusConflict, refused.StatusCode(), string(refused.Body))
+	require.Equal(t, http.StatusConflict, refused.StatusCode(), "the instance of another version keeps the process: %s", string(refused.Body))
 	require.NotNil(t, refused.JSON409)
 	assert.Equal(t, "CONFLICT", refused.JSON409.Code)
+	assert.Len(t, getProcessDefinitionVersions(t, processID, false), 2, "no version of a process which has instances is deleted")
+	runningSecond := createProcessInstanceWithVariables(t, secondKey, map[string]any{})
 
-	archived, err := app.restClient.ArchiveProcessDefinitionWithResponse(t.Context(), secondKey)
+	archived, err := app.restClient.ArchiveProcessDefinitionWithResponse(t.Context(), firstKey)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusNoContent, archived.StatusCode(), string(archived.Body))
 
-	instance, err := app.restClient.GetProcessInstanceWithResponse(t.Context(), running.Key)
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, instance.StatusCode(), string(instance.Body))
-	assert.Equal(t, zenclient.ProcessInstanceStateTerminated, instance.JSON200.State, "the running instance of an archived definition is cancelled")
+	for _, running := range []int64{runningFirst.Key, runningSecond.Key} {
+		instance, err := app.restClient.GetProcessInstanceWithResponse(t.Context(), running)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, instance.StatusCode(), string(instance.Body))
+		assert.Equal(t, zenclient.ProcessInstanceStateTerminated, instance.JSON200.State, "the running instance of every version is cancelled")
+	}
 	archivedAt := processDefinitionArchivedAt(t, secondKey)
-	require.NotNil(t, archivedAt, "an archived definition carries the moment it was archived")
-	assert.Nil(t, processDefinitionArchivedAt(t, firstKey))
+	require.NotNil(t, archivedAt, "every version carries the moment it was archived")
+	require.NotNil(t, processDefinitionArchivedAt(t, firstKey))
 	versions := getProcessDefinitionVersions(t, processID, false)
-	require.Len(t, versions, 2, "an archived definition is still listed")
-	assert.Nil(t, versions[0].ArchivedAt)
+	require.Len(t, versions, 2, "archived versions are still listed")
+	assert.NotNil(t, versions[0].ArchivedAt)
 	assert.NotNil(t, versions[1].ArchivedAt)
 
-	byKey, err := app.restClient.CreateProcessInstanceWithResponse(t.Context(), zenclient.CreateProcessInstanceJSONRequestBody{
-		ProcessDefinitionKey: &secondKey,
-	})
-	require.NoError(t, err)
-	require.Equal(t, http.StatusConflict, byKey.StatusCode(), "no new instance starts from an archived definition: %s", string(byKey.Body))
-	require.NotNil(t, byKey.JSON409)
-	assert.Equal(t, "CONFLICT", byKey.JSON409.Code)
+	for _, key := range []int64{firstKey, secondKey} {
+		byKey, err := app.restClient.CreateProcessInstanceWithResponse(t.Context(), zenclient.CreateProcessInstanceJSONRequestBody{
+			ProcessDefinitionKey: &key,
+		})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusConflict, byKey.StatusCode(), "no new instance starts from an archived version: %s", string(byKey.Body))
+		require.NotNil(t, byKey.JSON409)
+		assert.Equal(t, "CONFLICT", byKey.JSON409.Code)
+	}
 	byProcessID, err := app.restClient.CreateProcessInstanceWithResponse(t.Context(), zenclient.CreateProcessInstanceJSONRequestBody{
 		BpmnProcessId: &processID,
 	})
 	require.NoError(t, err)
-	require.Equal(t, http.StatusCreated, byProcessID.StatusCode(), string(byProcessID.Body))
-	require.NotNil(t, byProcessID.JSON201)
-	assert.Equal(t, firstKey, byProcessID.JSON201.ProcessDefinitionKey, "the version before is the latest version")
-	cancelled, err := app.restClient.CancelProcessInstanceWithResponse(t.Context(), byProcessID.JSON201.Key)
-	require.NoError(t, err)
-	assert.Equal(t, http.StatusNoContent, cancelled.StatusCode(), string(cancelled.Body))
+	require.Equal(t, http.StatusConflict, byProcessID.StatusCode(), "no new instance starts from an archived process: %s", string(byProcessID.Body))
 
 	again, err := app.restClient.ArchiveProcessDefinitionWithResponse(t.Context(), secondKey)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusNoContent, again.StatusCode(), string(again.Body))
 	assert.True(t, archivedAt.Equal(*processDefinitionArchivedAt(t, secondKey)), "archiving again keeps the moment of the first archival")
 
-	unusedKey := deployDefinitionFromBytesExpectingStatus(t, deletableProcessDefinition(processID, "version 3"), http.StatusCreated)
-	deleted, err := app.restClient.DeleteProcessDefinitionWithResponse(t.Context(), unusedKey)
+	redeployed, err := app.restClient.CreateProcessDefinitionWithBodyWithResponse(t.Context(), "application/octet-stream", bytes.NewReader(deletableProcessDefinition(processID, "version 2")))
+	require.NoError(t, err)
+	require.Equal(t, http.StatusConflict, redeployed.StatusCode(), "the content of an archived version is not deployed again: %s", string(redeployed.Body))
+	require.NotNil(t, redeployed.JSON409)
+	assert.Equal(t, "CONFLICT", redeployed.JSON409.Code)
+	assert.NotNil(t, processDefinitionArchivedAt(t, secondKey), "archiving cannot be undone")
+
+	thirdKey := deployDefinitionFromBytesExpectingStatus(t, deletableProcessDefinition(processID, "version 3"), http.StatusCreated)
+	assert.Nil(t, processDefinitionArchivedAt(t, thirdKey), "changed content is a new version, which is not archived")
+	newVersion, err := app.restClient.CreateProcessInstanceWithResponse(t.Context(), zenclient.CreateProcessInstanceJSONRequestBody{
+		BpmnProcessId: &processID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusCreated, newVersion.StatusCode(), string(newVersion.Body))
+	assert.Equal(t, thirdKey, newVersion.JSON201.ProcessDefinitionKey, "the new version starts instances")
+
+	unusedProcessID := processID + "-unused"
+	unusedKeys := []int64{
+		deployDefinitionFromBytesExpectingStatus(t, deletableProcessDefinition(unusedProcessID, "version 1"), http.StatusCreated),
+		deployDefinitionFromBytesExpectingStatus(t, deletableProcessDefinition(unusedProcessID, "version 2"), http.StatusCreated),
+	}
+	deleted, err := app.restClient.DeleteProcessDefinitionWithResponse(t.Context(), unusedKeys[1])
 	require.NoError(t, err)
 	require.Equal(t, http.StatusNoContent, deleted.StatusCode(), string(deleted.Body))
-	detail, err := app.restClient.GetProcessDefinitionWithResponse(t.Context(), unusedKey)
+	for _, key := range unusedKeys {
+		detail, err := app.restClient.GetProcessDefinitionWithResponse(t.Context(), key)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusNotFound, detail.StatusCode(), "every version of a deleted process is deleted")
+	}
+	assert.Empty(t, getProcessDefinitionVersions(t, unusedProcessID, false))
+	deletedAgain, err := app.restClient.DeleteProcessDefinitionWithResponse(t.Context(), unusedKeys[0])
 	require.NoError(t, err)
-	assert.Equal(t, http.StatusNotFound, detail.StatusCode(), "a deleted definition is not found")
-	deletedAgain, err := app.restClient.DeleteProcessDefinitionWithResponse(t.Context(), unusedKey)
-	require.NoError(t, err)
-	assert.Equal(t, http.StatusNotFound, deletedAgain.StatusCode(), "a deleted definition is not found any more")
-	assert.Len(t, getProcessDefinitionVersions(t, processID, false), 2)
+	assert.Equal(t, http.StatusNotFound, deletedAgain.StatusCode(), "a deleted process is not found any more")
+	assert.Len(t, getProcessDefinitionVersions(t, processID, false), 3, "another process is kept")
 
 	for _, key := range []int64{999999999, 0} {
 		t.Run(fmt.Sprintf("unknown key %d", key), func(t *testing.T) {

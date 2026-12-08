@@ -537,7 +537,8 @@ func (mem *Storage) FindCancellableRootProcessInstanceKeys(_ context.Context, pr
 		if processInstance.Type() != bpmnruntime.ProcessTypeDefault {
 			continue
 		}
-		if state := piData.GetState(); state == bpmnruntime.ActivityStateActive || state == bpmnruntime.ActivityStateFailed {
+		switch piData.GetState() {
+		case bpmnruntime.ActivityStateActive, bpmnruntime.ActivityStateFailed, bpmnruntime.ActivityStateReady:
 			keys = append(keys, key)
 		}
 	}

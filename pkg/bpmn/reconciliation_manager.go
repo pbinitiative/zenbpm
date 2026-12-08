@@ -493,6 +493,16 @@ func (engine *Engine) resumeProcessInstanceLockedByKey(ctx context.Context, proc
 	if state != runtime.ActivityStateReady && state != runtime.ActivityStateActive {
 		return nil
 	}
+	if state == runtime.ActivityStateReady {
+		cancelled, err := engine.cancelReadyInstanceOfArchivedDefinitionLocked(ctx, instance)
+		if err != nil {
+			outcome.recordTechnicalFailure()
+			return err
+		}
+		if cancelled {
+			return nil
+		}
+	}
 
 	activeTokens, err := engine.persistence.GetActiveTokensForProcessInstance(ctx, processInstanceKey)
 	if err != nil {

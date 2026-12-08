@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
+	"github.com/pbinitiative/zenbpm/pkg/storage"
 )
 
 // ErrProcessDefinitionArchived refuses a new instance of an archived process
@@ -18,7 +19,8 @@ var ErrProcessDefinitionArchived = errors.New("process definition is archived")
 const processDefinitionArchiveBatchSize = 100
 
 // ArchiveProcessDefinition archives the process definition: no new instance
-// starts from it any more, and the instances it runs are cancelled.
+// starts from it any more, and the instances it runs are cancelled. The
+// archival cannot be undone.
 //
 // It marks the definition archived (ProcessDefinition.ArchivedAt) at
 // archivedAt, and retires its definition-level subscriptions with the mark, so
@@ -27,65 +29,70 @@ const processDefinitionArchiveBatchSize = 100
 // its version, is refused with ErrProcessDefinitionArchived; an instance
 // started by the process id, or by a call activity bound to the latest version,
 // takes the newest version of the process which is not archived. Then it
-// cancels the active and failed root instances of the definition, as a request
-// to cancel each would, together with the instances they started. An instance
-// of the definition which a call activity of another definition started is not
-// cancelled: it is part of an instance of that definition.
+// cancels the root instances of the definition which have not ended, as a
+// request to cancel each would, together with the instances they started. An
+// instance of the definition which a call activity of another definition
+// started is not cancelled: it is part of an instance of that definition.
 //
 // ownsSubscriptions is set on the partition which owns the definition-level
 // subscriptions of the process. There an archived definition which was the
 // latest version of its process hands them over to the version which is the
-// latest now.
+// latest now. The instances are cancelled even where the hand-over fails.
 //
 // The definition keeps its instances and their history, and can be deleted
-// (DeleteProcessDefinition) once none is left. A deployment of its content
-// while it is the latest version of its process restores it.
+// (DeleteProcessDefinition) once none is left.
 //
-// The call is idempotent; repeated, it keeps the moment of the first archival
-// and cancels what the call before did not. A key no definition has is
-// reported with storage.ErrNotFound.
+// The call is idempotent; repeated, it hands over and cancels what the call
+// before did not. The definition keeps the earliest archivedAt it was sent, so
+// that every partition ends with the same moment however the calls reach
+// them. A key no definition has is reported with storage.ErrNotFound.
 func (engine *Engine) ArchiveProcessDefinition(ctx context.Context, processDefinitionKey int64, archivedAt time.Time, ownsSubscriptions bool) error {
-	if err := engine.markProcessDefinitionArchived(ctx, processDefinitionKey, archivedAt, ownsSubscriptions); err != nil {
+	definition, err := engine.markProcessDefinitionArchived(ctx, processDefinitionKey, archivedAt)
+	if err != nil {
 		return err
 	}
-	return engine.cancelProcessDefinitionInstances(ctx, processDefinitionKey)
+	var handOverErr error
+	if ownsSubscriptions {
+		handOverErr = engine.handOverToLatestProcessDefinition(ctx, definition)
+	}
+	return errors.Join(handOverErr, engine.cancelProcessDefinitionInstances(ctx, processDefinitionKey))
 }
 
 // markProcessDefinitionArchived writes the archival mark of the definition and
 // retires its definition-level subscriptions, in one batch, unless the
-// definition is archived already, and hands its subscriptions over to the
-// latest version where it owns them.
+// definition is archived already; then it only moves the mark to an earlier
+// archivedAt.
 //
 // It holds definitionMu, which deployments hold, and instantiatingRearmMu, so
 // that an instance which ends meanwhile does not arm an instantiating receive
 // task of the definition again (queueInstantiatingReceiveTaskRearm).
-func (engine *Engine) markProcessDefinitionArchived(ctx context.Context, processDefinitionKey int64, archivedAt time.Time, ownsSubscriptions bool) error {
+func (engine *Engine) markProcessDefinitionArchived(ctx context.Context, processDefinitionKey int64, archivedAt time.Time) (runtime.ProcessDefinition, error) {
 	engine.definitionMu.Lock()
 	defer engine.definitionMu.Unlock()
 	definition, err := engine.persistence.FindProcessDefinitionByKey(ctx, processDefinitionKey)
 	if err != nil {
-		return fmt.Errorf("failed to find process definition %d to archive: %w", processDefinitionKey, err)
+		return runtime.ProcessDefinition{}, fmt.Errorf("failed to find process definition %d to archive: %w", processDefinitionKey, err)
 	}
-	if definition.ArchivedAt == nil {
-		if err := engine.writeProcessDefinitionArchival(ctx, processDefinitionKey, archivedAt); err != nil {
-			return err
-		}
+	if definition.ArchivedAt != nil && !archivedAt.Before(*definition.ArchivedAt) {
+		return definition, nil
 	}
-	if !ownsSubscriptions {
-		return nil
+	if err := engine.writeProcessDefinitionArchival(ctx, processDefinitionKey, archivedAt, definition.ArchivedAt == nil); err != nil {
+		return runtime.ProcessDefinition{}, err
 	}
-	if err := engine.handOverToLatestProcessDefinitionLocked(ctx, definition); err != nil {
-		return fmt.Errorf("process definition %d is archived, but %w", processDefinitionKey, err)
-	}
-	return nil
+	definition.ArchivedAt = &archivedAt
+	return definition, nil
 }
 
-func (engine *Engine) writeProcessDefinitionArchival(ctx context.Context, processDefinitionKey int64, archivedAt time.Time) error {
+// writeProcessDefinitionArchival writes the archival mark, with the retirement
+// of the definition-level subscriptions where retire is set.
+func (engine *Engine) writeProcessDefinitionArchival(ctx context.Context, processDefinitionKey int64, archivedAt time.Time, retire bool) error {
 	engine.instantiatingRearmMu.Lock()
 	defer engine.instantiatingRearmMu.Unlock()
 	batch := engine.persistence.NewBatch()
-	if err := queueProcessDefinitionSubscriptionsRetirement(ctx, batch, processDefinitionKey); err != nil {
-		return err
+	if retire {
+		if err := queueProcessDefinitionSubscriptionsRetirement(ctx, batch, processDefinitionKey); err != nil {
+			return err
+		}
 	}
 	if err := batch.UpdateProcessDefinitionArchivedAt(ctx, processDefinitionKey, &archivedAt); err != nil {
 		return fmt.Errorf("failed to mark process definition %d archived: %w", processDefinitionKey, err)
@@ -96,10 +103,19 @@ func (engine *Engine) writeProcessDefinitionArchival(ctx context.Context, proces
 	return nil
 }
 
-// cancelProcessDefinitionInstances cancels the active and failed root
-// instances of the definition, skipping an instance which ends meanwhile. It
-// stops once the definition is restored meanwhile (a deployment of its
-// content): the instances left then may have started from it since.
+// handOverToLatestProcessDefinition hands the definition-level subscriptions of
+// the archived definition over to the version which is the latest now.
+func (engine *Engine) handOverToLatestProcessDefinition(ctx context.Context, archived runtime.ProcessDefinition) error {
+	engine.definitionMu.Lock()
+	defer engine.definitionMu.Unlock()
+	if err := engine.handOverToLatestProcessDefinitionLocked(ctx, archived); err != nil {
+		return fmt.Errorf("process definition %d is archived, but %w; archive it again to register them", archived.Key, err)
+	}
+	return nil
+}
+
+// cancelProcessDefinitionInstances cancels the root instances of the definition
+// which have not ended, skipping an instance which ends meanwhile.
 func (engine *Engine) cancelProcessDefinitionInstances(ctx context.Context, processDefinitionKey int64) error {
 	afterKey := int64(0)
 	for {
@@ -111,19 +127,46 @@ func (engine *Engine) cancelProcessDefinitionInstances(ctx context.Context, proc
 			return nil
 		}
 		for _, key := range keys {
-			definition, err := engine.persistence.FindProcessDefinitionByKey(ctx, processDefinitionKey)
-			if err != nil {
-				return fmt.Errorf("failed to find archived process definition %d to cancel its instances: %w", processDefinitionKey, err)
-			}
-			if definition.ArchivedAt == nil {
-				return nil
-			}
 			if err := engine.CancelInstanceByKey(ctx, key); err != nil && !instanceEnded(err) {
 				return fmt.Errorf("failed to cancel instance %d of archived process definition %d: %w", key, processDefinitionKey, err)
 			}
 		}
 		afterKey = keys[len(keys)-1]
 	}
+}
+
+// cancelReadyInstanceOfArchivedDefinitionLocked cancels a root instance which
+// started, but has not run yet, where its definition is archived. The archival
+// cancels such an instance it finds; this cancels one which was saved after
+// the archival looked for the instances to cancel, and which its start did not
+// run, as when the node stopped in between. The caller holds the lock of the
+// instance.
+func (engine *Engine) cancelReadyInstanceOfArchivedDefinitionLocked(ctx context.Context, instance runtime.ProcessInstance) (bool, error) {
+	data := instance.ProcessInstance()
+	if instance.Type() != runtime.ProcessTypeDefault {
+		// part of an instance of another definition, see ArchiveProcessDefinition
+		return false, nil
+	}
+	definition, err := engine.persistence.FindProcessDefinitionByKey(ctx, data.Definition.Key)
+	if err != nil {
+		return false, fmt.Errorf("failed to check the archival of process definition %d of instance %d: %w", data.Definition.Key, data.Key, err)
+	}
+	if definition.ArchivedAt == nil {
+		return false, nil
+	}
+	batch, err := engine.NewEngineBatchClean()
+	if err != nil {
+		return false, err
+	}
+	if err := engine.cancelInstance(ctx, instance, &batch); err != nil {
+		batch.Clear(ctx)
+		return false, fmt.Errorf("failed to cancel instance %d of archived process definition %d: %w", data.Key, definition.Key, err)
+	}
+	if err := batch.Flush(ctx); err != nil {
+		return false, fmt.Errorf("failed to cancel instance %d of archived process definition %d: %w", data.Key, definition.Key, err)
+	}
+	engine.logger.Info("cancelled an instance which had not run yet, as its process definition is archived", "processInstance", data.Key, "processDefinition", definition.Key)
+	return true, nil
 }
 
 // instanceEnded tells whether a request to cancel an instance failed because
@@ -162,45 +205,32 @@ func (engine *Engine) cancelIfProcessDefinitionArchived(ctx context.Context, ins
 	return errors.Join(newEngineErrorf("process definition %d (%s) was archived while instance %d started: the instance is cancelled", definition.Key, definition.BpmnProcessId, data.Key), ErrProcessDefinitionArchived)
 }
 
-// restoreArchivedProcessDefinition takes the archival mark of the definition
-// back. A deployment of the content of an archived definition, while it is
-// still the latest version the cluster allocated for its process, deploys that
-// very definition (see DeployProcessDefinition), which is restored under its
-// key and version. The callers hold definitionMu and register the
-// subscriptions of the definition as for any deployment.
-//
-// The restoration removes what definition-level subscriptions of the
-// definition a start event which fired while it was archived wrote back, so
-// that the registration creates them all again. Where retirePrevious is set
-// and the definition is the newest version of its process (versions), the
-// subscriptions which its archival handed over to the older versions are
-// retired with it, as a deployment of a new version retires them
-// (storeProcessDefinitionVersion).
-func (engine *Engine) restoreArchivedProcessDefinition(ctx context.Context, definition *runtime.ProcessDefinition, versions []runtime.ProcessDefinition, retirePrevious bool) error {
-	retiredKeys := []int64{definition.Key}
-	if latest := latestProcessDefinition(versions); retirePrevious && latest != nil && latest.Key == definition.Key {
-		for i := range versions {
-			if versions[i].Version < definition.Version {
-				retiredKeys = append(retiredKeys, versions[i].Key)
-			}
-		}
-	}
-	batch := engine.persistence.NewBatch()
-	if err := queueProcessDefinitionSubscriptionsRetirement(ctx, batch, retiredKeys...); err != nil {
-		return fmt.Errorf("failed to restore archived process definition %d: %w", definition.Key, err)
-	}
-	if err := batch.UpdateProcessDefinitionArchivedAt(ctx, definition.Key, nil); err != nil {
-		return fmt.Errorf("failed to restore archived process definition %d: %w", definition.Key, err)
-	}
-	if err := batch.Flush(ctx); err != nil {
-		return fmt.Errorf("failed to restore archived process definition %d: %w", definition.Key, err)
-	}
-	definition.ArchivedAt = nil
-	return nil
-}
-
 // archivedProcessDefinitionError refuses a new instance of an archived
 // definition.
 func archivedProcessDefinitionError(definition runtime.ProcessDefinition) error {
 	return errors.Join(newEngineErrorf("process definition %d (%s, version %d) is archived: no new instance starts from it", definition.Key, definition.BpmnProcessId, definition.Version), ErrProcessDefinitionArchived)
+}
+
+// findLatestProcessDefinitionToStart returns the newest version of the process
+// which is not archived, as an instance started by the process id takes it.
+// Where every version of the process is archived, the error wraps
+// ErrProcessDefinitionArchived rather than storage.ErrNotFound, so that the
+// caller learns why no instance starts.
+func (engine *Engine) findLatestProcessDefinitionToStart(ctx context.Context, processID string) (runtime.ProcessDefinition, error) {
+	latest, err := engine.persistence.FindLatestProcessDefinitionById(ctx, processID)
+	if !errors.Is(err, storage.ErrNotFound) {
+		return latest, err
+	}
+	versions, findErr := engine.persistence.FindProcessDefinitionsById(ctx, processID)
+	if findErr != nil || len(versions) == 0 {
+		return latest, err
+	}
+	return runtime.ProcessDefinition{}, errors.Join(newEngineErrorf("every version of process %s is archived: no new instance starts from it", processID), ErrProcessDefinitionArchived)
+}
+
+// archivedContentError refuses the deployment of the content of an archived
+// definition, which deploys that very definition again: the archival cannot be
+// undone.
+func archivedContentError(definition runtime.ProcessDefinition) error {
+	return errors.Join(newEngineErrorf("process definition %d (%s, version %d) of this content is archived: change the content or the version tag to deploy it as a new version", definition.Key, definition.BpmnProcessId, definition.Version), ErrProcessDefinitionArchived)
 }

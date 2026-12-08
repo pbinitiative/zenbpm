@@ -60,8 +60,8 @@ func (engine *Engine) load(ctx context.Context, xmlData []byte, key int64) (*run
 
 // loadLocked stores the parsed definition as the next version of its process
 // unless the latest version already has the same content, which is returned
-// with existing=true, restored if it was archived. It holds definitionMu for
-// the read-check-save.
+// with existing=true; one which is archived is refused with
+// ErrProcessDefinitionArchived. It holds definitionMu for the read-check-save.
 func (engine *Engine) loadLocked(ctx context.Context, processInfo runtime.ProcessDefinition, xmlData []byte) (*runtime.ProcessDefinition, bool, error) {
 	engine.definitionMu.Lock()
 	defer engine.definitionMu.Unlock()
@@ -82,9 +82,7 @@ func (engine *Engine) loadLocked(ctx context.Context, processInfo runtime.Proces
 		}
 		if sameContent {
 			if latest.ArchivedAt != nil {
-				if err := engine.restoreArchivedProcessDefinition(ctx, latest, processes, true); err != nil {
-					return nil, false, err
-				}
+				return nil, false, archivedContentError(*latest)
 			}
 			return latest, true, nil
 		}
@@ -104,8 +102,9 @@ func (engine *Engine) loadLocked(ctx context.Context, processInfo runtime.Proces
 // → definition mapping regardless of the order deployments arrive in. The
 // call is idempotent: a definition already stored under key is returned as is,
 // which makes retries after partial failures and leader changes safe. One which
-// was archived (ArchiveProcessDefinition) is restored: its content is deployed
-// again.
+// was archived (ArchiveProcessDefinition) stays archived: the cluster refuses to
+// deploy the content of an archived definition, and one archived since the
+// cluster checked is archived after the deployment.
 //
 // A different definition of the same process that already holds the version
 // (or the version tag) means the partition diverged from the cluster
@@ -190,11 +189,6 @@ func (engine *Engine) deployLocked(ctx context.Context, processInfo runtime.Proc
 	}
 	for i := range processes {
 		if processes[i].Key == processInfo.Key {
-			if processes[i].ArchivedAt != nil {
-				if err := engine.restoreArchivedProcessDefinition(ctx, &processes[i], processes, retirePrevious); err != nil {
-					return nil, false, err
-				}
-			}
 			return &processes[i], true, nil
 		}
 	}
@@ -206,7 +200,8 @@ func (engine *Engine) deployLocked(ctx context.Context, processInfo runtime.Proc
 }
 
 // storeProcessDefinitionVersion saves definition under the key and version it
-// carries, next to the existing definitions of the same process. Another
+// carries, archived where it carries ArchivedAt, next to the existing
+// definitions of the same process. Another
 // definition holding the same version or version tag is refused with
 // storage.ErrUniqueConstraint before anything is written. When the definition
 // becomes the newest version of its process the definition-level
@@ -246,6 +241,11 @@ func (engine *Engine) storeProcessDefinitionVersion(ctx context.Context, definit
 	}
 	if err := batch.SaveProcessDefinition(ctx, definition); err != nil {
 		return nil, fmt.Errorf("failed to save process definition: %w", err)
+	}
+	if definition.ArchivedAt != nil {
+		if err := batch.UpdateProcessDefinitionArchivedAt(ctx, definition.Key, definition.ArchivedAt); err != nil {
+			return nil, fmt.Errorf("failed to save process definition: %w", err)
+		}
 	}
 	if err := batch.Flush(ctx); err != nil {
 		return nil, fmt.Errorf("failed to save process definition: %w", err)

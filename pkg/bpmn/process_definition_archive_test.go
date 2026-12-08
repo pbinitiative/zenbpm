@@ -3,6 +3,7 @@ package bpmn
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,6 +61,11 @@ func TestArchivingAProcessDefinitionCancelsItsInstancesAndStartsNoNewOne(t *test
 	archived, err = store.FindProcessDefinitionByKey(ctx, 200)
 	require.NoError(t, err)
 	assert.True(t, archivedAt.Equal(*archived.ArchivedAt), "the moment of the first archival is kept")
+	earlier := archivedAt.Add(-time.Hour)
+	require.NoError(t, engine.ArchiveProcessDefinition(ctx, 200, earlier, true))
+	archived, err = store.FindProcessDefinitionByKey(ctx, 200)
+	require.NoError(t, err)
+	assert.True(t, earlier.Equal(*archived.ArchivedAt), "an earlier archival, which another partition keeps, is taken")
 	assert.ErrorIs(t, engine.DeleteProcessDefinition(ctx, 200, true), ErrProcessDefinitionInUse, "an archived definition keeps its instances")
 	assert.ErrorIs(t, engine.ArchiveProcessDefinition(ctx, 999, archivedAt, true), storage.ErrNotFound)
 }
@@ -92,6 +98,9 @@ func TestArchivingTheLatestVersionHandsItsStartEventsToTheVersionBefore(t *testi
 	assert.Empty(t, definitionMessageSubscriptionsOf(t, store, 100))
 	_, err = store.FindLatestProcessDefinitionById(ctx, "archived-start-process")
 	assert.ErrorIs(t, err, storage.ErrNotFound, "a process whose versions are all archived has no latest version")
+	_, err = engine.CreateInstanceById(ctx, "archived-start-process", nil)
+	require.ErrorIs(t, err, ErrProcessDefinitionArchived, "a process whose versions are all archived starts no instance")
+	assert.NotContains(t, err.Error(), "was found", "the process is archived, not missing")
 }
 
 // A partition which does not own the definition-level subscriptions of the
@@ -111,28 +120,44 @@ func TestArchivingAProcessDefinitionWithoutItsSubscriptions(t *testing.T) {
 }
 
 // Deploying the content of an archived definition again, under the key and
-// version the cluster allocated for it, restores it with its start events.
-func TestDeployingTheContentOfAnArchivedProcessDefinitionRestoresIt(t *testing.T) {
+// version the cluster allocated for it, leaves it archived, whether it is the
+// latest version of its process or an older one; the content of the latest
+// version is refused where the engine allocates the version itself.
+func TestDeployingTheContentOfAnArchivedProcessDefinitionLeavesItArchived(t *testing.T) {
 	store := inmemory.NewStorage()
 	engine := NewEngine(EngineWithStorage(store))
 	defer engine.Stop()
 	ctx := t.Context()
-	xmlData := messageStartXML("restored-process")
+	olderXML := messageStartXML("archived-for-good-process")
+	latestXML := serviceTaskProcessXML("archived-for-good-process", "latest")
 
-	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, xmlData, 100, 1)
+	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, olderXML, 100, 1)
+	require.NoError(t, err)
+	_, err = engine.DeployProcessDefinitionWithSubscriptions(ctx, latestXML, 200, 2)
 	require.NoError(t, err)
 	require.NoError(t, engine.ArchiveProcessDefinition(ctx, 100, time.Now(), true))
-	require.Empty(t, definitionMessageSubscriptionsOf(t, store, 100))
+	require.NoError(t, engine.ArchiveProcessDefinition(ctx, 200, time.Now(), true))
 
-	restored, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, xmlData, 100, 1)
+	for key, xmlData := range map[int64][]byte{100: olderXML, 200: latestXML} {
+		deployed, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, xmlData, key, int32(key/100))
+		require.NoError(t, err)
+		assert.NotNil(t, deployed.ArchivedAt)
+		stored, err := store.FindProcessDefinitionByKey(ctx, key)
+		require.NoError(t, err)
+		assert.NotNil(t, stored.ArchivedAt, "definition %d stays archived", key)
+		_, err = engine.CreateInstanceByKey(ctx, key, nil)
+		assert.ErrorIs(t, err, ErrProcessDefinitionArchived)
+	}
+	assert.Empty(t, definitionMessageSubscriptionsOf(t, store, 100), "an archived definition is not started by its message")
+
+	_, err = engine.LoadFromBytes(ctx, latestXML, 300)
+	assert.ErrorIs(t, err, ErrProcessDefinitionArchived)
+	changed, err := engine.LoadFromBytes(ctx, serviceTaskProcessXML("archived-for-good-process", "changed"), 300)
 	require.NoError(t, err)
-	assert.Nil(t, restored.ArchivedAt)
-	stored, err := store.FindProcessDefinitionByKey(ctx, 100)
+	assert.Equal(t, int32(3), changed.Version, "changed content is deployed as a new version")
+	byProcessID, err := engine.CreateInstanceById(ctx, "archived-for-good-process", nil)
 	require.NoError(t, err)
-	assert.Nil(t, stored.ArchivedAt)
-	assert.Len(t, definitionMessageSubscriptionsOf(t, store, 100), 1, "the definition is started by its message again")
-	_, err = engine.CreateInstanceByKey(ctx, 100, nil)
-	assert.NoError(t, err)
+	assert.Equal(t, changed.Key, byProcessID.ProcessInstance().Definition.Key, "the new version starts instances")
 }
 
 // An instance of an archived definition which a call activity of another
@@ -247,90 +272,173 @@ func TestACopyOfAProcessDefinitionReadBeforeItsArchivalStartsNoInstance(t *testi
 	assert.Nil(t, instance)
 }
 
-// The cancellation of the instances of an archived definition stops once the
-// definition is restored meanwhile: an instance left may have started from it
-// since.
-func TestTheArchivalCancelsNoInstanceOnceItsDefinitionIsRestored(t *testing.T) {
-	store := inmemory.NewStorage()
+// The archival cancels the instances of the definition even where its start
+// events cannot be handed over to the version before; sent again, it hands
+// them over.
+func TestTheArchivalCancelsTheInstancesWhereTheHandOverFails(t *testing.T) {
+	store := &refusingSubscriptionWrites{Storage: inmemory.NewStorage()}
 	engine := NewEngine(EngineWithStorage(store))
 	defer engine.Stop()
 	ctx := t.Context()
 
-	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, serviceTaskProcessXML("restored-meanwhile-process", "only"), 100, 1)
+	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, messageStartXML("failed-hand-over-process"), 100, 1)
 	require.NoError(t, err)
-	instance, err := engine.CreateInstanceByKey(ctx, 100, nil)
+	_, err = engine.DeployProcessDefinitionWithSubscriptions(ctx, serviceTaskProcessXML("failed-hand-over-process", "latest"), 200, 2)
+	require.NoError(t, err)
+	instance, err := engine.CreateInstanceByKey(ctx, 200, nil)
 	require.NoError(t, err)
 
-	// the definition was archived, and is restored before the instances are cancelled
-	require.NoError(t, engine.cancelProcessDefinitionInstances(ctx, 100))
-	assert.Equal(t, runtime.ActivityStateActive, instanceState(t, store, instance.ProcessInstance().Key))
-}
+	store.refuse(100)
+	err = engine.ArchiveProcessDefinition(ctx, 200, time.Now(), true)
+	require.ErrorIs(t, err, errRefusedWrite)
+	assert.Equal(t, runtime.ActivityStateTerminated, instanceState(t, store, instance.ProcessInstance().Key), "the instance is cancelled although the hand-over failed")
+	assert.Empty(t, definitionMessageSubscriptionsOf(t, store.Storage, 100))
 
-// The restoration of an archived definition which is the newest version of its
-// process retires the start events its archival handed over to the version
-// before, as the deployment of a new version does.
-func TestRestoringTheLatestVersionRetiresTheStartEventsOfTheVersionBefore(t *testing.T) {
-	store := inmemory.NewStorage()
-	engine := NewEngine(EngineWithStorage(store))
-	defer engine.Stop()
-	ctx := t.Context()
-	startAt := time.Now().Add(time.Hour)
-	latestXML := dateAndMessageStartXML("restored-latest-process", startAt.Add(time.Hour).UTC().Format(time.RFC3339))
-
-	_, err := engine.LoadFromBytes(ctx, dateAndMessageStartXML("restored-latest-process", startAt.UTC().Format(time.RFC3339)), 100)
-	require.NoError(t, err)
-	require.NoError(t, engine.RegisterProcessDefinitionSubscriptions(ctx, 100))
-	_, err = engine.LoadFromBytes(ctx, latestXML, 200)
-	require.NoError(t, err)
-	require.NoError(t, engine.RegisterProcessDefinitionSubscriptions(ctx, 200))
+	store.refuse()
 	require.NoError(t, engine.ArchiveProcessDefinition(ctx, 200, time.Now(), true))
-	require.Len(t, definitionMessageSubscriptionsOf(t, store, 100), 1)
-
-	restored, err := engine.LoadFromBytes(ctx, latestXML, 300)
-	require.NoError(t, err)
-	assert.Equal(t, int64(200), restored.Key)
-	assert.Nil(t, restored.ArchivedAt)
-	assert.Empty(t, timersOf(t, store, 100), "the version before starts no instance once the latest version is restored")
-	assert.Empty(t, definitionMessageSubscriptionsOf(t, store, 100))
-
-	require.NoError(t, engine.RegisterProcessDefinitionSubscriptions(ctx, 200))
-	assert.Len(t, timersOf(t, store, 200), 1)
-	assert.Len(t, definitionMessageSubscriptionsOf(t, store, 200), 1)
+	assert.Len(t, definitionMessageSubscriptionsOf(t, store.Storage, 100), 1, "the archival sent again hands the start event over")
 }
 
-// A start event which fired while its definition was archived, and wrote its
-// consumed subscription back, does not keep the restored definition from
-// subscribing to its message again.
-func TestRestoringAProcessDefinitionSubscribesAStartEventWhichFiredWhileItWasArchived(t *testing.T) {
+// An instance which started, but has not run yet, as one whose start was cut
+// short by a stop of the node, is cancelled by the archival of its definition,
+// and its recovery runs nothing.
+func TestTheArchivalCancelsAnInstanceWhichHasNotRunYet(t *testing.T) {
 	store := inmemory.NewStorage()
 	engine := NewEngine(EngineWithStorage(store))
 	defer engine.Stop()
 	ctx := t.Context()
-	xmlData := messageStartXML("fired-while-archived-process")
 
-	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, xmlData, 100, 1)
+	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, serviceTaskProcessXML("not-run-process", "only"), 100, 1)
 	require.NoError(t, err)
+	instance := startWithoutRunning(t, &engine, store, 100)
+
 	require.NoError(t, engine.ArchiveProcessDefinition(ctx, 100, time.Now(), true))
-	require.NoError(t, store.SaveMessageSubscription(ctx, &runtime.DefinitionMessageSubscription{
-		MessageSubscriptionData: runtime.MessageSubscriptionData{
-			Key:                  store.GenerateId(),
-			ElementId:            "start",
-			ProcessDefinitionKey: 100,
-			Name:                 "start-fired-while-archived-process",
-			State:                runtime.ActivityStateCompleted,
-			CreatedAt:            time.Now(),
-		},
-	}))
-
-	_, err = engine.DeployProcessDefinitionWithSubscriptions(ctx, xmlData, 100, 1)
+	assert.Equal(t, runtime.ActivityStateTerminated, instanceState(t, store, instance))
+	require.NoError(t, engine.resumeProcessInstanceByKey(ctx, instance, &runProcessInstanceOutcome{}))
+	jobs, err := store.FindPendingProcessInstanceJobs(ctx, instance)
 	require.NoError(t, err)
-	subscriptions := definitionMessageSubscriptionsOf(t, store, 100)
-	require.Len(t, subscriptions, 1)
-	assert.Equal(t, runtime.ActivityStateActive, subscriptions[0].MessageSubscription().State)
+	assert.Empty(t, jobs)
+}
+
+// An instance which started before its definition was archived, was saved
+// after the archival looked for the instances to cancel, and has not run, as
+// its start was cut short by a stop of the node, is cancelled by its recovery
+// instead of run.
+func TestTheRecoveryCancelsAnInstanceWhichHasNotRunOfAnArchivedDefinition(t *testing.T) {
+	store := inmemory.NewStorage()
+	engine := NewEngine(EngineWithStorage(store))
+	defer engine.Stop()
+	ctx := t.Context()
+
+	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, serviceTaskProcessXML("recovered-not-run-process", "only"), 100, 1)
+	require.NoError(t, err)
+	instance := startWithoutRunning(t, &engine, store, 100)
+	// the archival wrote its mark, and missed the instance
+	require.NoError(t, store.UpdateProcessDefinitionArchivedAt(ctx, 100, new(time.Now())))
+
+	require.NoError(t, engine.resumeProcessInstanceByKey(ctx, instance, &runProcessInstanceOutcome{}))
+	assert.Equal(t, runtime.ActivityStateTerminated, instanceState(t, store, instance))
+	jobs, err := store.FindPendingProcessInstanceJobs(ctx, instance)
+	require.NoError(t, err)
+	assert.Empty(t, jobs, "the instance runs nothing")
+}
+
+// startWithoutRunning saves an instance of the definition with the token of
+// its start event, as a start does before it runs the instance, and returns
+// its key.
+func startWithoutRunning(t *testing.T, engine *Engine, store storage.Storage, processDefinitionKey int64) int64 {
+	t.Helper()
+	definition, err := store.FindProcessDefinitionByKey(t.Context(), processDefinitionKey)
+	require.NoError(t, err)
+	batch := store.NewBatch()
+	instance, _, err := engine.createInstance(t.Context(), batch, &definition, runtime.NewVariableHolder(nil, nil), &runtime.DefaultProcessInstance{})
+	require.NoError(t, err)
+	require.NoError(t, batch.Flush(t.Context()))
+	require.Equal(t, runtime.ActivityStateReady, instanceState(t, store, instance.ProcessInstance().Key))
+	return instance.ProcessInstance().Key
+}
+
+// The stored definition decides whether an instance starts, not the copy
+// passed in.
+func TestACopyOfAProcessDefinitionMarkedArchivedStartsAnInstanceOfOneWhichIsNot(t *testing.T) {
+	store := inmemory.NewStorage()
+	engine := NewEngine(EngineWithStorage(store))
+	defer engine.Stop()
+	ctx := t.Context()
+
+	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, serviceTaskProcessXML("marked-copy-process", "only"), 100, 1)
+	require.NoError(t, err)
+	copied, err := store.FindProcessDefinitionByKey(ctx, 100)
+	require.NoError(t, err)
+	copied.ArchivedAt = new(time.Now())
+
+	instance, err := engine.CreateInstance(ctx, &copied, nil)
+	require.NoError(t, err)
+	assert.Equal(t, runtime.ActivityStateActive, instanceState(t, store, instance.ProcessInstance().Key))
 }
 
 func TestACancellationOfAnInstanceWhichEndedIsNoFailure(t *testing.T) {
 	assert.True(t, instanceEnded(fmt.Errorf("cancel: %w", InvalidStateError)))
 	assert.True(t, instanceEnded(fmt.Errorf("failed to create engine batch: %w", ErrInstanceAlreadyTerminal)))
 	assert.False(t, instanceEnded(errors.New("storage unavailable")))
+}
+
+// A call activity bound to the version or the version tag of an archived
+// definition starts no instance of it: the calling instance fails with an
+// incident on the call activity. One bound to the latest version takes the
+// newest version which is not archived, and fails where every version is
+// archived.
+func TestACallActivityStartsNoInstanceOfAnArchivedProcessDefinition(t *testing.T) {
+	store := inmemory.NewStorage()
+	engine := NewEngine(EngineWithStorage(store))
+	defer engine.Stop()
+	ctx := t.Context()
+	childID := "archived-called-child"
+
+	first, err := engine.LoadFromBytes(ctx, []byte(callActivityVersionChildBPMN(childID, "first-task")), 100)
+	require.NoError(t, err)
+	second, err := engine.LoadFromBytes(ctx, []byte(callActivityVersionChildBPMN(childID, "second-task")), 200)
+	require.NoError(t, err)
+	require.NoError(t, engine.ArchiveProcessDefinition(ctx, second.Key, time.Now(), true))
+
+	call := func(t *testing.T, parentID string, versionAttribute string) (runtime.ProcessInstance, error) {
+		parent, err := engine.LoadFromBytes(ctx, []byte(callActivityVersionParentBPMN(parentID, childID, versionAttribute)), store.GenerateId())
+		require.NoError(t, err)
+		return engine.CreateInstanceByKey(ctx, parent.Key, nil)
+	}
+	for name, versionAttribute := range map[string]string{
+		"version":     ` version="2"`,
+		"version tag": ` bindingType="versionTag" versionTag="VersionTag-second-task"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			parent, err := call(t, "archived-caller-"+strings.ReplaceAll(name, " ", "-"), versionAttribute)
+			require.ErrorIs(t, err, ErrProcessDefinitionArchived)
+			assert.Equal(t, runtime.ActivityStateFailed, instanceState(t, store, parent.ProcessInstance().Key))
+			incidents, err := store.FindIncidentsByProcessInstanceKey(ctx, parent.ProcessInstance().Key)
+			require.NoError(t, err)
+			require.Len(t, incidents, 1)
+			assert.Contains(t, incidents[0].Message, "is archived")
+			children, err := store.FindProcessInstancesByParentExecutionTokenKey(ctx, incidents[0].Token.Key)
+			require.NoError(t, err)
+			assert.Empty(t, children)
+		})
+	}
+
+	t.Run("latest", func(t *testing.T) {
+		parent, err := call(t, "latest-caller", "")
+		require.NoError(t, err)
+		child := waitForCalledInstanceJob(t, store, first.Key)
+		assert.NotZero(t, child, "the newest version which is not archived is called")
+		assert.Equal(t, runtime.ActivityStateActive, instanceState(t, store, parent.ProcessInstance().Key))
+
+		require.NoError(t, engine.ArchiveProcessDefinition(ctx, first.Key, time.Now(), true))
+		parent, err = call(t, "latest-caller-of-archived", "")
+		require.ErrorIs(t, err, ErrProcessDefinitionArchived, "no version of the process is left to call")
+		assert.Equal(t, runtime.ActivityStateFailed, instanceState(t, store, parent.ProcessInstance().Key))
+		incidents, err := store.FindIncidentsByProcessInstanceKey(ctx, parent.ProcessInstance().Key)
+		require.NoError(t, err)
+		require.Len(t, incidents, 1)
+		assert.Contains(t, incidents[0].Message, "every version of process "+childID+" is archived")
+		assert.NotContains(t, incidents[0].Message, "failed to resolve", "the incident tells why, not a failure")
+	})
 }

@@ -180,6 +180,45 @@ func TestRedeployingOlderContentAfterAnotherRevisionMakesItTheLatestVersion(t *t
 	}
 }
 
+// TestDeployingAnArchivedDefinitionAgainIsRefused verifies that a deployment
+// which would be an archived definition again, as the latest version with the
+// same content or as a version with the same version tag, is refused as a
+// conflict before anything is sent to the partitions, while changed content is
+// deployed as a new version.
+func TestDeployingAnArchivedDefinitionAgainIsRefused(t *testing.T) {
+	for _, archivedVersion := range []string{"latest", "tagged"} {
+		t.Run(archivedVersion, func(t *testing.T) {
+			ctx := context.Background()
+			fc := newFakeDeployCluster(t, 2)
+			archivedContent := deployTestBPMN("archived-again-process", "revision A")
+			if archivedVersion == "tagged" {
+				archivedContent = deployTestBPMNWithTag("archived-again-process", "revision A", "stable")
+			}
+			archivedKey, _, err := fc.deployer().Deploy(ctx, archivedContent, "process.bpmn")
+			require.NoError(t, err)
+			if archivedVersion == "tagged" {
+				_, _, err = fc.deployer().Deploy(ctx, deployTestBPMN("archived-again-process", "revision B"), "process.bpmn")
+				require.NoError(t, err)
+			}
+			// archived on one partition only, as an archival which did not reach the other yet
+			require.NoError(t, fc.engines[1].ArchiveProcessDefinition(ctx, archivedKey, time.Now(), false))
+			sent := len(fc.requests())
+
+			_, _, err = fc.deployer().Deploy(ctx, archivedContent, "process.bpmn")
+			var zerr *zenerr.ZenError
+			require.ErrorAs(t, err, &zerr)
+			assert.Equal(t, zenerr.ConflictCode, zerr.Code)
+			assert.ErrorIs(t, err, bpmn.ErrProcessDefinitionArchived)
+			assert.Len(t, fc.requests(), sent, "nothing is sent to the partitions")
+
+			changedKey, alreadyExisted, err := fc.deployer().Deploy(ctx, deployTestBPMN("archived-again-process", "revision C"), "process.bpmn")
+			require.NoError(t, err)
+			assert.False(t, alreadyExisted)
+			assert.NotEqual(t, archivedKey, changedKey)
+		})
+	}
+}
+
 // TestTaggedRetryAfterAnotherRevisionCompletesTheOriginalAllocation verifies
 // that a tagged deployment which failed on one partition is completed by a
 // retry with its original key and version even though another revision was
@@ -325,6 +364,19 @@ func TestMergeObservedProcessDefinitionsUnitesPartitionsByKey(t *testing.T) {
 	sameVersion := latestObservedProcessDefinition([]observedProcessDefinition{{key: 3, version: 1}, {key: 9, version: 1}})
 	require.NotNil(t, sameVersion)
 	assert.Equal(t, int64(9), sameVersion.key)
+}
+
+// The versions of a process are archived and deleted oldest first, so that
+// none takes over the start events of a newer one handled before it.
+func TestVersionKeysOldestFirst(t *testing.T) {
+	keys := versionKeysOldestFirst([]observedProcessDefinition{
+		{key: 30, version: 3},
+		{key: 12, version: 1},
+		{key: 25, version: 2},
+		{key: 11, version: 1},
+	})
+	assert.Equal(t, []int64{11, 12, 25, 30}, keys)
+	assert.Empty(t, versionKeysOldestFirst(nil))
 }
 
 func TestDeployRejectsResourcesWithoutProcessId(t *testing.T) {
@@ -614,6 +666,7 @@ func (fc *fakeDeployCluster) observe(ctx context.Context, processId string) (pro
 				version:    definition.Version,
 				checksum:   definition.BpmnChecksum[:],
 				versionTag: definition.VersionTag,
+				archived:   definition.ArchivedAt != nil,
 			}
 			if definition == latest {
 				entry.data = []byte(definition.BpmnData)

@@ -22,7 +22,9 @@ var ErrProcessDefinitionInUse = errors.New("process definition has process insta
 // ownsSubscriptions is set on the partition which owns the definition-level
 // subscriptions of the process. There a deleted definition which was the latest
 // version of its process hands them over to the version which is the latest
-// now (handOverToLatestProcessDefinitionLocked).
+// now (handOverToLatestProcessDefinitionLocked). Where the hand-over fails, the
+// definition is stored again, with its subscriptions, so that the deletion can
+// be sent again.
 //
 // A key no definition has is reported with storage.ErrNotFound.
 func (engine *Engine) DeleteProcessDefinition(ctx context.Context, processDefinitionKey int64, ownsSubscriptions bool) error {
@@ -42,7 +44,32 @@ func (engine *Engine) DeleteProcessDefinition(ctx context.Context, processDefini
 	if !ownsSubscriptions {
 		return nil
 	}
-	return engine.handOverToLatestProcessDefinitionLocked(ctx, definition)
+	if handOverErr := engine.handOverToLatestProcessDefinitionLocked(ctx, definition); handOverErr != nil {
+		if putBackErr := engine.putBackDeletedProcessDefinitionLocked(ctx, definition); putBackErr != nil {
+			return fmt.Errorf("process definition %d is deleted, but %w; putting it back failed: %w", processDefinitionKey, handOverErr, putBackErr)
+		}
+		return fmt.Errorf("process definition %d is not deleted: %w; delete it again", processDefinitionKey, handOverErr)
+	}
+	return nil
+}
+
+// putBackDeletedProcessDefinitionLocked stores the deleted definition again,
+// under its key and version and with its archival, and registers its
+// definition-level subscriptions where it is the latest version of its process
+// again. The caller holds definitionMu.
+func (engine *Engine) putBackDeletedProcessDefinitionLocked(ctx context.Context, definition runtime.ProcessDefinition) error {
+	others, err := engine.persistence.FindProcessDefinitionsById(ctx, definition.BpmnProcessId)
+	if err != nil {
+		return fmt.Errorf("failed to load processes by id %s: %w", definition.BpmnProcessId, err)
+	}
+	// the registration below retires the subscriptions of the older versions
+	if _, err := engine.storeProcessDefinitionVersion(ctx, definition, others, false); err != nil {
+		return fmt.Errorf("failed to store it again: %w", err)
+	}
+	if err := engine.registerProcessDefinitionSubscriptionsLocked(ctx, definition.Key, nil); err != nil {
+		return fmt.Errorf("it is stored again without its subscriptions, delete it again: %w", err)
+	}
+	return nil
 }
 
 // handOverToLatestProcessDefinitionLocked registers the definition-level
@@ -62,9 +89,7 @@ func (engine *Engine) handOverToLatestProcessDefinitionLocked(ctx context.Contex
 		return fmt.Errorf("failed to find the latest version of process %s after definition %d: %w", definition.BpmnProcessId, definition.Key, err)
 	}
 	if err := engine.registerProcessDefinitionSubscriptionsLocked(ctx, latest.Key, nil); err != nil {
-		// the definition is gone, so a repeated request does not get here: a
-		// deployment of the content of the latest version registers them
-		return fmt.Errorf("the subscriptions of definition %d, now the latest version of process %s, are not registered; deploy its content again to register them: %w", latest.Key, definition.BpmnProcessId, err)
+		return fmt.Errorf("the subscriptions of definition %d, which takes the place of definition %d as the latest version of process %s, are not registered: %w", latest.Key, definition.Key, definition.BpmnProcessId, err)
 	}
 	return nil
 }

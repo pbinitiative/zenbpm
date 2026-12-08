@@ -672,6 +672,7 @@ SELECT
     d.bpmn_process_id,
     d.bpmn_checksum,
     d.version_tag,
+    d.archived_at,
     CASE WHEN ?1 <> 0 AND d.version = latest.version THEN d.bpmn_data ELSE '' END AS bpmn_data
 FROM
     process_definition AS d
@@ -702,12 +703,13 @@ type ListProcessDefinitionVersionsParams struct {
 }
 
 type ListProcessDefinitionVersionsRow struct {
-	Key           int64  `json:"key"`
-	Version       int64  `json:"version"`
-	BpmnProcessID string `json:"bpmn_process_id"`
-	BpmnChecksum  []byte `json:"bpmn_checksum"`
-	VersionTag    string `json:"version_tag"`
-	BpmnData      string `json:"bpmn_data"`
+	Key           int64         `json:"key"`
+	Version       int64         `json:"version"`
+	BpmnProcessID string        `json:"bpmn_process_id"`
+	BpmnChecksum  []byte        `json:"bpmn_checksum"`
+	VersionTag    string        `json:"version_tag"`
+	ArchivedAt    sql.NullInt64 `json:"archived_at"`
+	BpmnData      string        `json:"bpmn_data"`
 }
 
 // Lists the versions of process definitions, ordered by process id and
@@ -731,6 +733,7 @@ func (q *Queries) ListProcessDefinitionVersions(ctx context.Context, arg ListPro
 			&i.BpmnProcessID,
 			&i.BpmnChecksum,
 			&i.VersionTag,
+			&i.ArchivedAt,
 			&i.BpmnData,
 		); err != nil {
 			return nil, err

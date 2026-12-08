@@ -602,9 +602,13 @@ func endErrorSpan(tokenSpan trace.Span, err error) {
 }
 
 // CreateInstanceById creates a new instance for a process with given process ID and uses latest version (if available)
-// Might return BpmnEngineError, when no process with given ID was found
+// Might return BpmnEngineError, when no process with given ID was found, and ErrProcessDefinitionArchived when every
+// version of it is archived
 func (engine *Engine) CreateInstanceById(ctx context.Context, processId string, variableContext map[string]interface{}) (runtime.ProcessInstance, error) {
-	processDefinition, err := engine.persistence.FindLatestProcessDefinitionById(ctx, processId)
+	processDefinition, err := engine.findLatestProcessDefinitionToStart(ctx, processId)
+	if errors.Is(err, ErrProcessDefinitionArchived) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, errors.Join(newEngineErrorf("no process definition with id=%s was found (prior loaded into the engine)", processId), err)
 	}
@@ -645,7 +649,11 @@ func (engine *Engine) CreateInstance(ctx context.Context, process *runtime.Proce
 	if stored.ArchivedAt != nil {
 		return nil, archivedProcessDefinitionError(stored)
 	}
-	return engine.createAndRunInstance(ctx, process, variableContext)
+	// process may be a copy read before an archival which the definition does
+	// not carry any more
+	current := *process
+	current.ArchivedAt = nil
+	return engine.createAndRunInstance(ctx, &current, variableContext)
 }
 
 // createAndRunInstance is CreateInstance for a definition just read from the storage.
@@ -754,7 +762,10 @@ func (engine *Engine) CancelInstanceByKey(ctx context.Context, instanceKey int64
 		// Cancel all child process instances
 		return fmt.Errorf("cannot cancel process instance %d, it is not a root process", instance.ProcessInstance().Key)
 	}
-	if instance.ProcessInstance().GetState() != runtime.ActivityStateActive && instance.ProcessInstance().GetState() != runtime.ActivityStateFailed {
+	// a ready instance has started, but has not run yet
+	switch instance.ProcessInstance().GetState() {
+	case runtime.ActivityStateActive, runtime.ActivityStateFailed, runtime.ActivityStateReady:
+	default:
 		return fmt.Errorf("cannot cancel process instance %d, it is not in correct state, expected=%v, actual=%v. %w",
 			instance.ProcessInstance().Key, runtime.ActivityStateActive, instance.ProcessInstance().State, InvalidStateError)
 	}

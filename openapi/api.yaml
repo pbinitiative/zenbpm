@@ -605,8 +605,11 @@ paths:
         carries a version tag at any time, creates no new version (see `200`), so a request answered
         with `502` or `503`, or not answered at all, can be sent again. A definition without a version
         tag is different once another version of the process was deployed meanwhile: sent again then,
-        it becomes the latest version once more. Besides a partition which cannot serve at the moment,
-        a `503` is also the answer of a node which cannot check the timer expressions of the
+        it becomes the latest version once more. A definition which would be an archived one again,
+        the latest version of its process with the same content or a version carrying the same
+        version tag, is refused with `409`, as archiving cannot be undone: change the content or
+        the version tag to deploy it as a new version. Besides a partition which cannot serve at the
+        moment, a `503` is also the answer of a node which cannot check the timer expressions of the
         definition while those of an earlier deployment are still being evaluated; nothing was
         deployed then.
       tags:
@@ -660,6 +663,15 @@ paths:
               example:
                 code: "BAD_REQUEST"
                 message: "The provided BPMN file is invalid: missing required 'process' element"
+        409:
+          description: Conflict (the definition would be an archived one again)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "CONFLICT"
+                message: "process definition 4503599627370498 of this content is archived: change the content or the version tag to deploy it as a new version"
         500:
           description: Internal server error
           content:
@@ -849,29 +861,28 @@ paths:
           $ref: "#/components/responses/MethodNotAllowed"
     delete:
       operationId: deleteProcessDefinition
-      summary: Delete process definition
+      summary: Delete process
       description: >
-        Deletes a process definition none of whose process instances is left in the engine storage,
-        whatever their state: a completed or terminated process instance counts as well, until the
-        history TTL deletes it (without a TTL it is kept), and a failed one, which the TTL does not
-        delete, until its incident is resolved or it is cancelled. A definition which has process
-        instances is not deleted
-        and the request is answered with `409`. To stop a definition which still has process
+        Deletes the process the definition belongs to: every version of it, that is every process
+        definition with its BPMN process ID. Only a process none of whose versions has a process
+        instance left in the engine storage is deleted, whatever the state of the process instance:
+        a completed or terminated process instance counts as well, until the history TTL deletes it
+        (without a TTL it is kept), and a failed one, which the TTL does not delete, until its
+        incident is resolved or it is cancelled. A process which has process instances is not
+        deleted and the request is answered with `409`. To stop a process which still has process
         instances, archive it (`POST /process-definitions/{processDefinitionKey}/archive`).
 
-        A process instance of the definition which starts while the request runs can leave the
-        definition deleted on some partitions of the cluster only; the request is then answered with
-        `409` and can be sent again once that process instance is gone. An archived definition starts
-        no process instance, so archiving it first rules this out.
+        The versions are deleted one after another, the oldest first; a version deployed while the
+        request runs is not deleted. A process instance which starts while the request runs can
+        leave some versions deleted, or a version deleted on some partitions of the cluster only;
+        the request is then answered with `409` and can be sent again, with the key of a version
+        which is left, once that process instance is gone. An archived process starts no process
+        instance, so archiving it first rules this out.
 
-        Reporting built from the change data capture of the storage keeps the definition.
+        Reporting built from the change data capture of the storage keeps the definitions.
 
-        Where the definition was the latest version of its process, the newest version which is not
-        archived takes its place: a process instance started by the BPMN process ID or a call
-        activity takes it, and its message and timer start events take over.
-
-        A request answered with `502` or `503`, or not answered at all, can be sent again; once the
-        definition is deleted, its key is not found.
+        A request answered with `500`, `502` or `503`, or not answered at all, can be sent again;
+        once the process is deleted, the keys of its versions are not found.
       tags:
         - process-definition
       parameters:
@@ -884,7 +895,7 @@ paths:
           example: 4503599627370498
       responses:
         204:
-          description: Process definition deleted
+          description: Process deleted
         400:
           description: Bad request
           content:
@@ -904,7 +915,7 @@ paths:
                 code: "NOT_FOUND"
                 message: "No process definition found for the given key"
         409:
-          description: Conflict (the process definition has process instances)
+          description: Conflict (a version of the process has process instances)
           content:
             application/json:
               schema:
@@ -938,28 +949,30 @@ paths:
   /process-definitions/{processDefinitionKey}/archive:
     post:
       operationId: archiveProcessDefinition
-      summary: Archive process definition
+      summary: Archive process
       description: >
-        Archives the process definition: no new process instance starts from it any more, and its
-        running process instances are cancelled, with the process instances they started. Its
-        message and timer start events stop, a request to start a process instance of it by its key
-        is answered with `409`, and a call activity bound to its version or version tag cannot start
-        one either. A process instance
-        started by the BPMN process ID, or by a call activity bound to the latest version, takes the
-        newest version of the process which is not archived, whose message and timer start events
-        take over.
+        Archives the process the definition belongs to: every version of it, that is every process
+        definition with its BPMN process ID. No new process instance starts from the process any
+        more, and the running process instances of its versions are cancelled, with the process
+        instances they started. Its message and timer start events stop, a request to start a
+        process instance of it, by the key of a version or by the BPMN process ID, is answered with
+        `409`, and a call activity cannot start one either, whatever its binding: it gets an
+        incident.
 
-        A process instance of the definition which a call activity of another definition started is
-        not cancelled, as it is part of that process instance.
+        A process instance of the process which a call activity of another process started is not
+        cancelled, as it is part of that process instance.
 
-        The definition keeps its process instances and their history and is still listed, with
-        `archivedAt`. Once none of its process instances is left, it can be deleted. Deploying its
-        content again, while it is the latest version of its process, restores it.
+        The versions keep their process instances and their history and are still listed, with
+        `archivedAt`. Once none of its process instances is left, the process can be deleted.
+        Archiving cannot be undone: deploying the content of an archived version again is refused
+        with `409`. Changed content or a new version tag is deployed as a new version, which is not
+        archived and starts process instances; archive the process again to stop it too.
 
-        The request is idempotent: sent again, it keeps the moment of the first archival and cancels
-        the process instances which the request before did not. A request answered with `502` or
-        `503`, or not answered at all, for instance as the definition has many running process
-        instances, can be sent again.
+        The versions are archived one after another, the oldest first; a version deployed while the
+        request runs is not archived. The request is idempotent: sent again, it keeps the moment
+        each version was first archived and cancels the process instances which the request before
+        did not. A request answered with `500`, `502` or `503`, or not answered at all, for instance
+        as the process has many running process instances, can be sent again.
       tags:
         - process-definition
       parameters:
@@ -972,7 +985,7 @@ paths:
           example: 4503599627370498
       responses:
         204:
-          description: Process definition archived
+          description: Process archived
         400:
           description: Bad request
           content:
@@ -1298,7 +1311,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         409:
-          description: Conflict (the process definition is archived)
+          description: Conflict (the process definition is archived; started by the BPMN process ID, every version of the process is)
           content:
             application/json:
               schema:

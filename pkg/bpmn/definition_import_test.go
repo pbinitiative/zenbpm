@@ -3,6 +3,7 @@ package bpmn
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
 	"github.com/pbinitiative/zenbpm/pkg/storage"
@@ -191,4 +192,29 @@ func timersOf(t *testing.T, store *inmemory.Storage, definitionKey int64) []runt
 	timers, err := store.FindProcessDefinitionTimers(t.Context(), definitionKey, runtime.TimerStateCreated)
 	require.NoError(t, err)
 	return timers
+}
+
+// A definition which a partition holds archived is imported archived: it takes
+// no subscriptions, and the version before keeps its own.
+func TestAnArchivedProcessDefinitionIsImportedArchived(t *testing.T) {
+	store := inmemory.NewStorage()
+	engine := NewEngine(EngineWithStorage(store))
+	defer engine.Stop()
+	ctx := t.Context()
+
+	_, err := engine.ImportProcessDefinition(ctx, timerStartXML("imported-archived-process", "PT1H"), 100, 1, true)
+	require.NoError(t, err)
+	archivedAt := time.UnixMilli(time.Now().UnixMilli())
+	imported, err := engine.ImportArchivedProcessDefinition(ctx, timerStartXML("imported-archived-process", "PT2H"), 200, 2, archivedAt)
+	require.NoError(t, err)
+	require.NotNil(t, imported.ArchivedAt)
+
+	stored, err := store.FindProcessDefinitionByKey(ctx, 200)
+	require.NoError(t, err)
+	require.NotNil(t, stored.ArchivedAt)
+	assert.True(t, archivedAt.Equal(*stored.ArchivedAt))
+	assert.Empty(t, timersOf(t, store, 200), "an archived definition takes no subscriptions")
+	assert.Len(t, timersOf(t, store, 100), 1, "the version before keeps its subscriptions")
+	_, err = engine.CreateInstanceByKey(ctx, 200, nil)
+	assert.ErrorIs(t, err, ErrProcessDefinitionArchived)
 }

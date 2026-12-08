@@ -6191,6 +6191,7 @@ type CreateProcessDefinitionResponse struct {
 	}
 	JSON400 *Error
 	JSON405 *MethodNotAllowed
+	JSON409 *Error
 	JSON413 *PayloadTooLarge
 	JSON415 *UnsupportedMediaType
 	JSON500 *Error
@@ -8878,6 +8879,13 @@ func ParseCreateProcessDefinitionResponse(rsp *http.Response) (*CreateProcessDef
 			return nil, err
 		}
 		response.JSON405 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
 		var dest PayloadTooLarge

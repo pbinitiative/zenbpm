@@ -873,8 +873,9 @@ paths:
         deleted and the request is answered with `409`. To stop a process which still has process
         instances, archive it (`POST /process-definitions/{processDefinitionKey}/archive`).
 
-        The versions are deleted one after another, the oldest first; a version deployed while the
-        request runs is not deleted. A process instance which starts while the request runs can
+        The request first reads the versions of the process from the partitions, and deletes those it
+        finds one after another, the oldest first. A version deployed after that read is not
+        deleted, even while the request still runs. A process instance which starts while the request runs can
         leave some versions deleted, or a version deleted on some partitions of the cluster only;
         the request is then answered with `409` and can be sent again, with the key of a version
         which is left, once that process instance is gone. An archived process starts no process
@@ -974,8 +975,9 @@ paths:
         archived, returns that version with `200`, and changed content with a version tag already in
         use, by an archived version or not, is refused with `400`.
 
-        The versions are archived one after another, the oldest first; a version deployed while the
-        request runs is not archived. The request is idempotent: sent again, it keeps the moment
+        The request first reads the versions of the process from the partitions, and archives those
+        it finds one after another, the oldest first. A version deployed after that read is not
+        archived, even while the request still runs. The request is idempotent: sent again, it keeps the moment
         each version was first archived and cancels the process instances which the request before
         did not. A request answered with `500`, `502` or `503`, or not answered at all, for instance
         as the process has many running process instances, can be sent again.

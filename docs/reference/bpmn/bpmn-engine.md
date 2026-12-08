@@ -102,7 +102,7 @@ For usage please see [OpenAPI](pathname:///redocusaurus/api.yaml).
 
 ### Archiving and deleting processes
 
-A deployed process can be archived, which stops it, and deleted once none of its process instances is left. Both act on the whole process: the request names the key of any of its process definitions, and every version of the process, that is every process definition with its `bpmnProcessId`, is archived or deleted. The versions are handled one after another, the oldest first; a version deployed while the request runs is not included.
+A deployed process can be archived, which stops it, and deleted once none of its process instances is left. Both act on the whole process: the request names the key of any of its process definitions, and every version of the process, that is every process definition with its `bpmnProcessId`, is archived or deleted. The request first reads the versions of the process from the partitions, and handles those it finds one after another, the oldest first. A version deployed after that read is not included, even while the request still runs.
 
 **Archiving** a process stops it:
 

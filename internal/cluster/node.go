@@ -1436,9 +1436,10 @@ func archivedAtMillis(archived bool, millis int64) *int64 {
 // refused with a conflict if one has, so that the process is not deleted on
 // some partitions only.
 //
-// The versions are deleted one after another, oldest first, so that none of
+// It reads the versions of the process from the partitions first, and
+// deletes those it finds one after another, oldest first, so that none of
 // them takes over the start events of a newer version deleted before it. A
-// version deployed meanwhile is not deleted. A deletion whose outcome is
+// version deployed after that read is not deleted. A deletion whose outcome is
 // unknown can be sent again; a partition which does not hold a version any
 // more has nothing to delete, and a key no partition holds is not found.
 func (node *ZenNode) DeleteProcessDefinition(ctx context.Context, key int64) error {
@@ -1469,9 +1470,10 @@ func (node *ZenNode) DeleteProcessDefinition(ctx context.Context, key int64) err
 // (see bpmn.Engine.ArchiveProcessDefinition). No new instance starts from the
 // process any more, and the instances of its versions are cancelled.
 //
-// The versions are archived one after another, oldest first, so that none of
+// It reads the versions of the process from the partitions first, and
+// archives those it finds one after another, oldest first, so that none of
 // them takes over the start events of a newer version archived before it. A
-// version deployed meanwhile is not archived. An archival whose outcome is
+// version deployed after that read is not archived. An archival whose outcome is
 // unknown can be sent again, and a key no partition holds is not found.
 func (node *ZenNode) ArchiveProcessDefinition(ctx context.Context, key int64) error {
 	versionKeys, err := node.processVersionKeys(ctx, key)

@@ -332,7 +332,7 @@ type terminateCleanupInstance struct {
 // startTerminateCleanupInstance starts an instance of the cleanup fixture and waits until every kind of wait
 // runs in its own branch: service, user and message end event jobs, a failed job with its incident, message
 // and timer catch and boundary events, a receive task, an event-based gateway, armed event sub processes and
-// an embedded sub process. Only the trigger_terminate job is left to complete.
+// an embedded sub process. The test then reaches the terminate end event by completing the trigger_terminate job.
 func startTerminateCleanupInstance(t *testing.T) terminateCleanupInstance {
 	t.Helper()
 

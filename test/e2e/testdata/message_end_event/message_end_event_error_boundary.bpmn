@@ -14,7 +14,7 @@
       <bpmn:sequenceFlow id="flow_to_message_end" sourceRef="sub_process_start" targetRef="message_end_event" />
       <bpmn:endEvent id="message_end_event">
         <bpmn:extensionElements>
-          <zenbpm:taskDefinition type="message-end-event-e2e-error-boundary" />
+          <zenbpm:taskDefinition type="message-end-event-e2e-error-boundary" retries="3" />
         </bpmn:extensionElements>
         <bpmn:incoming>flow_to_message_end</bpmn:incoming>
         <bpmn:messageEventDefinition id="message_end_event_definition" />

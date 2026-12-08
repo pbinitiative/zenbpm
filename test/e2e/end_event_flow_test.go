@@ -155,7 +155,8 @@ func TestEndEventFlow(t *testing.T) {
 		assertProcessInstanceTokenState(t, instance.Key, "terminate_end", runtime.TokenStateCompleted)
 		assertProcessInstanceIncidentsLength(t, instance.Key, 0)
 		assertProcessInstanceVariables(t, instance.Key, variables)
-		// Input mappings would only create local variables of the end event, so they are checked on the event itself.
+		// End events record no input in their history. Applying the input mappings as activities do would record
+		// the scope there, and the broken input expressions would raise an incident.
 		for _, elementID := range []string{"none_end", "terminate_end"} {
 			flowElement := getFlowElementByElementId(t, instance.Key, elementID)
 			require.Emptyf(t, flowElement.InputVariables, "the input mappings of %s should be ignored", elementID)

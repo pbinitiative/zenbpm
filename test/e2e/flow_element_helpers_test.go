@@ -109,12 +109,15 @@ func completedFlowElementHistory(elementID string) flowElementHistoryExpectation
 	return flowElementHistoryExpectation{elementID: elementID, state: flowElementHistoryStateCompleted}
 }
 
-// getProcessInstanceHistory reads the whole history of a process instance, page by page.
+// getProcessInstanceHistory reads the whole history of a process instance, page by page. It returns an
+// error when the history changed between two pages, so that callers polling the history read it again.
 func getProcessInstanceHistory(t testing.TB, processInstanceKey int64) ([]zenclient.FlowElementHistory, error) {
 	t.Helper()
 
 	const pageSize int32 = 100
 	var history []zenclient.FlowElementHistory
+	seen := make(map[int64]struct{})
+	totalCount := -1
 	for page := int32(1); ; page++ {
 		response, err := app.restClient.GetHistoryWithResponse(t.Context(), processInstanceKey, &zenclient.GetHistoryParams{
 			Page: new(page),
@@ -126,7 +129,18 @@ func getProcessInstanceHistory(t testing.TB, processInstanceKey int64) ([]zencli
 		if response.StatusCode() != http.StatusOK || response.JSON200 == nil || response.JSON200.Items == nil {
 			return nil, fmt.Errorf("unexpected history response for process instance %d: %s", processInstanceKey, response.Status())
 		}
+		if totalCount == -1 {
+			totalCount = response.JSON200.TotalCount
+		} else if response.JSON200.TotalCount != totalCount {
+			return nil, fmt.Errorf("history of process instance %d changed while it was read: total count %d, then %d", processInstanceKey, totalCount, response.JSON200.TotalCount)
+		}
 		items := *response.JSON200.Items
+		for _, item := range items {
+			if _, duplicate := seen[item.Key]; duplicate {
+				return nil, fmt.Errorf("history of process instance %d changed while it was read: entry %d on more than one page", processInstanceKey, item.Key)
+			}
+			seen[item.Key] = struct{}{}
+		}
 		history = append(history, items...)
 		if len(history) > response.JSON200.TotalCount {
 			return nil, fmt.Errorf("history pages of process instance %d hold more entries than the reported total count %d", processInstanceKey, response.JSON200.TotalCount)

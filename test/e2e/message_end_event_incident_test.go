@@ -60,6 +60,8 @@ func TestMessageEndEventIncident(t *testing.T) {
 			{elementID: "send_failed_end", state: runtime.TokenStateCompleted},
 		})
 		waitForProcessInstanceState(t, child.Key, zenclient.ProcessInstanceStateTerminated)
+		waitForProcessInstanceJobByElementId(t, child.Key, messageEndEventElementID, public.JobStateTerminated)
+		assertJobCompletionRefused(t, job.Key, "already terminated")
 		assertProcessInstanceErrorSubscriptionCount(t, processInstance.Key, 0, 1)
 		assertProcessInstanceIncidentsLength(t, processInstance.Key, 0)
 		assertProcessInstanceIncidentsLength(t, child.Key, 0)
@@ -76,9 +78,18 @@ func TestMessageEndEventIncident(t *testing.T) {
 		child := waitForChildProcessInstance(t, processInstance.Key, 0)
 		job := waitForProcessInstanceActiveJobByElementId(t, child.Key, messageEndEventElementID)
 
+		// The job has retries left, so only the uncaught error code, not a spent attempt, raises the incident.
 		failJob(t, job.Key, new("UNKNOWN_ERROR"), nil)
 
+		waitForProcessInstanceJobByElementId(t, child.Key, messageEndEventElementID, public.JobStateFailed)
 		assertProcessInstanceIncidentsLength(t, child.Key, 1)
+		incidents, err := getProcessInstanceIncidents(t, child.Key)
+		require.NoError(t, err)
+		require.Len(t, incidents, 1)
+		require.Equal(t, messageEndEventElementID, incidents[0].ElementId)
+		require.NotNil(t, incidents[0].JobKey)
+		require.Equal(t, job.Key, *incidents[0].JobKey)
+		require.Contains(t, incidents[0].Message, "UNKNOWN_ERROR")
 		waitForProcessInstanceState(t, processInstance.Key, zenclient.ProcessInstanceStateActive)
 		assertProcessInstanceTokenState(t, child.Key, messageEndEventElementID, runtime.TokenStateWaiting)
 		assertProcessInstanceErrorSubscriptionCount(t, processInstance.Key, 1, 0)

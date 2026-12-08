@@ -46,6 +46,11 @@ CREATE TABLE IF NOT EXISTS reporting.process_definition (
     archived_at BIGINT
 );
 
+CREATE TABLE IF NOT EXISTS reporting.process_definition_deletion (
+    key BIGINT PRIMARY KEY,
+    deleted_at BIGINT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS reporting.process_instance (
     key BIGINT PRIMARY KEY,
     process_definition_key BIGINT NOT NULL,
@@ -379,6 +384,7 @@ DECLARE
         'decision_definition',
         'message_subscription_pointer',
         'process_definition',
+        'process_definition_deletion',
         'process_instance',
         'decision_instance',
         'element_scope',

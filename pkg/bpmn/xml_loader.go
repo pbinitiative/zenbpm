@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/md5" // #nosec G501 -- MD5 is a content fingerprint for change detection, not a security primitive
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"os"
 
@@ -117,6 +118,11 @@ func (engine *Engine) loadLocked(ctx context.Context, processInfo runtime.Proces
 // only one partition owns them, which deploys with
 // DeployProcessDefinitionWithSubscriptions instead.
 //
+// A key whose definition was deleted (DeleteProcessDefinition) and not stored
+// again is refused with ErrProcessDefinitionDeleted and nothing is written: the
+// cluster allocated the deployment before it deleted the process, and forgot
+// the key since, so the deployment allocated again is a new version.
+//
 // The timer expressions of the definition are not checked again: the cluster
 // checked them before it allocated the key and version (see
 // parseProcessDefinitionForAllocatedDeployment).
@@ -179,7 +185,9 @@ func (engine *Engine) deployAllocated(ctx context.Context, xmlData []byte, key i
 
 // deployLocked stores the definition under the key and version it carries,
 // or returns the definition already stored under its key with existing=true.
-// It holds definitionMu for the read-check-save.
+// A key whose definition was deleted is refused with
+// ErrProcessDefinitionDeleted. It holds definitionMu for the read-check-save,
+// which DeleteProcessDefinition holds as well.
 func (engine *Engine) deployLocked(ctx context.Context, processInfo runtime.ProcessDefinition, retirePrevious bool) (*runtime.ProcessDefinition, bool, error) {
 	engine.definitionMu.Lock()
 	defer engine.definitionMu.Unlock()
@@ -191,6 +199,15 @@ func (engine *Engine) deployLocked(ctx context.Context, processInfo runtime.Proc
 		if processes[i].Key == processInfo.Key {
 			return &processes[i], true, nil
 		}
+	}
+	// read after the definitions: a storage which no longer holds the key
+	// deleted it in the transaction which recorded the deletion
+	deleted, err := engine.persistence.IsProcessDefinitionDeleted(ctx, processInfo.Key)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to find the deletion of process definition %d: %w", processInfo.Key, err)
+	}
+	if deleted {
+		return nil, false, errors.Join(newEngineErrorf("process definition %d (%s, version %d) is deleted: deploy the process again, which deploys it as a new version", processInfo.Key, processInfo.BpmnProcessId, processInfo.Version), ErrProcessDefinitionDeleted)
 	}
 	stored, err := engine.storeProcessDefinitionVersion(ctx, processInfo, processes, retirePrevious)
 	if err != nil {

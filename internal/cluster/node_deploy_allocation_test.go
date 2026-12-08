@@ -219,6 +219,46 @@ func TestDeployingAnArchivedDefinitionAgainIsRefused(t *testing.T) {
 	}
 }
 
+// A deployment which the cluster allocated before it deleted the process, and
+// whose fan-out reaches the partitions only after the deletion, does not deploy
+// the deleted definition again: the partitions refuse it, and the deployment
+// is allocated again, as a new version of the process.
+func TestADeploymentAllocatedBeforeTheProcessWasDeletedDeploysANewVersion(t *testing.T) {
+	ctx := context.Background()
+	fc := newFakeDeployCluster(t, 2)
+	content := deployTestBPMN("deleted-meanwhile-process", "revision A")
+	deletedKey, _, err := fc.deployer().Deploy(ctx, content, "process.bpmn")
+	require.NoError(t, err)
+
+	deleted := false
+	fc.beforeDeploy = func(uint32, *proto.DeployProcessDefinitionRequest) {
+		fc.mu.Lock()
+		defer fc.mu.Unlock()
+		if deleted {
+			return
+		}
+		deleted = true
+		// the deletion runs between the allocation and the fan-out
+		require.NoError(t, fc.cluster.ForgetProcessDefinitionVersions(state.ProcessDefinitionForgetRequest{
+			ProcessID:            "deleted-meanwhile-process",
+			DeletedKeys:          []int64{deletedKey},
+			LatestDeletedVersion: 1,
+		}))
+		for _, engine := range fc.engines {
+			require.NoError(t, engine.DeleteProcessDefinition(ctx, deletedKey, false))
+		}
+	}
+
+	key, alreadyExisted, err := fc.deployer().Deploy(ctx, content, "process.bpmn")
+	require.NoError(t, err)
+	assert.False(t, alreadyExisted, "the content is deployed as a new version")
+	assert.NotEqual(t, deletedKey, key)
+	for partitionID, mapping := range fc.definitionMappings(t, "deleted-meanwhile-process") {
+		assert.Equal(t, versionMapping{2: {key: key, checksum: md5.Sum(content)}}, mapping, "partition %d", partitionID)
+	}
+	assert.Equal(t, key, fc.clusterState().ProcessDefinitions["deleted-meanwhile-process"].Latest.Key)
+}
+
 // A deployment repeated after a restore refused its fan-out is refused with a
 // conflict where its content was archived meanwhile, as a deployment which
 // observes the archival at once is.
@@ -775,8 +815,9 @@ func (fc *fakeDeployCluster) deploy(ctx context.Context, partitionId uint32, req
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, partition.ErrDeploymentGenerationChanged) {
+		if errors.Is(err, partition.ErrDeploymentGenerationChanged) || errors.Is(err, bpmn.ErrProcessDefinitionDeleted) {
 			// what the server answers for a fan-out that predates a restore
+			// or the deletion of the process (deployError)
 			return zenerr.Conflict(err)
 		}
 		return err

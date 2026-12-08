@@ -13,11 +13,19 @@ import (
 // instance of which is left.
 var ErrProcessDefinitionInUse = errors.New("process definition has process instances")
 
+// ErrProcessDefinitionDeleted refuses a deployment under the key of a deleted
+// process definition (DeployProcessDefinition).
+var ErrProcessDefinitionDeleted = errors.New("process definition is deleted")
+
 // DeleteProcessDefinition deletes the process definition with its
 // definition-level timers and message subscriptions. Only a definition none of
 // whose instances, in whatever state, is left is deleted; otherwise nothing is
 // and ErrProcessDefinitionInUse is reported. ArchiveProcessDefinition stops a
 // definition which still has instances.
+//
+// The storage records that the key is deleted, so that a deployment which the
+// cluster allocated before the deletion does not store the definition again
+// (see DeployProcessDefinition).
 //
 // ownsSubscriptions is set on the partition which owns the definition-level
 // subscriptions of the process. There a deleted definition which was the latest

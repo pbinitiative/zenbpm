@@ -183,9 +183,10 @@ type forgetVersions func(ctx context.Context, process processVersionsRead) error
 //     it.
 //
 // A deployment of the process which runs during the deletion, and was
-// allocated a version before step 2, can still deploy it again on a partition
-// after step 3, under its key: only the registry knows the version is
-// deleted. Sending the deletion again deletes it.
+// allocated a version before step 2, does not deploy it again after step 3: a
+// partition refuses the key of a definition it deleted
+// (bpmn.ErrProcessDefinitionDeleted), and the deployment is allocated again,
+// as a new version of the process.
 func deleteProcessVersions(ctx context.Context, process processVersionsRead, deleteVersion deleteVersion, forget forgetVersions) error {
 	for _, checkOnly := range []bool{true, false} {
 		if !checkOnly {

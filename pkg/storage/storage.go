@@ -146,10 +146,14 @@ type ProcessDefinitionStorageWriter interface {
 // instances is left.
 type ProcessDefinitionDeleter interface {
 	// DeleteProcessDefinition deletes the process definition with its
-	// definition-level timers and message subscriptions. It deletes nothing and
-	// reports false while an instance of the definition, in whatever state, is
-	// left.
+	// definition-level timers and message subscriptions, and records that its
+	// key is deleted. It deletes nothing and reports false while an instance of
+	// the definition, in whatever state, is left.
 	DeleteProcessDefinition(ctx context.Context, processDefinitionKey int64) (bool, error)
+	// IsProcessDefinitionDeleted tells whether the process definition with the
+	// key was deleted and not stored again since: storing a definition
+	// (SaveProcessDefinition) forgets the deletion of its key.
+	IsProcessDefinitionDeleted(ctx context.Context, processDefinitionKey int64) (bool, error)
 }
 
 type ProcessInstanceStorageReader interface {

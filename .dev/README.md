@@ -40,6 +40,14 @@ engine:
 | `timer.resolved_cycle` (timer expressions) | `ALTER TABLE reporting.timer ADD COLUMN IF NOT EXISTS resolved_cycle TEXT;` |
 | `process_definition.archived_at` (archiving process definitions) | `ALTER TABLE reporting.process_definition ADD COLUMN IF NOT EXISTS archived_at BIGINT;` |
 
+The function skips the rows of a table it does not know. To report a table an
+upgrade adds, create it and run the definition of `reporting.apply_cdc_event`
+from `postgres-init.sql` again:
+
+| Since | Statement |
+| --- | --- |
+| `process_definition_deletion` (deleting process definitions) | `CREATE TABLE IF NOT EXISTS reporting.process_definition_deletion (key BIGINT PRIMARY KEY, deleted_at BIGINT NOT NULL);` |
+
 Configure the development CDC output in `conf/zenbpm/conf-dev.yaml` as follows:
 
 ```yaml

@@ -27,6 +27,8 @@ type Querier interface {
 	// The foreign keys refuse the delete while an instance, a timer or a message
 	// subscription of the definition is left.
 	DeleteProcessDefinition(ctx context.Context, key int64) error
+	// Forgets the deletion of the process definition, which is stored again.
+	DeleteProcessDefinitionDeletion(ctx context.Context, key int64) error
 	DeleteProcessDefinitionsMessageSubscriptionPointers(ctx context.Context, processdefinitionkeys []int64) error
 	// Deletes only definition-level rows (type 3 == runtime.MessageSubscriptionTypeDefinition).
 	// See pkg/bpmn/runtime/types.go for the discriminator constants.
@@ -182,6 +184,7 @@ type Querier interface {
 	HasJobFailureOfDelivery(ctx context.Context, arg HasJobFailureOfDeliveryParams) (int64, error)
 	HasProcessInstancesOfDefinition(ctx context.Context, key int64) (int64, error)
 	IncrementFlowNodeCount(ctx context.Context, processInstanceKey int64) error
+	IsProcessDefinitionDeleted(ctx context.Context, key int64) (int64, error)
 	// Lists the versions of process definitions, ordered by process id and
 	// version, as a deployment observes them. bpmn_process_id restricts the
 	// answer to one process (NULL lists every process), and so does
@@ -214,6 +217,9 @@ type Querier interface {
 	SaveMessageSubscriptionPointer(ctx context.Context, arg SaveMessageSubscriptionPointerParams) error
 	SaveMigration(ctx context.Context, arg SaveMigrationParams) error
 	SaveProcessDefinition(ctx context.Context, arg SaveProcessDefinitionParams) error
+	// Records the deletion of the process definition; a deletion recorded already
+	// keeps its moment.
+	SaveProcessDefinitionDeletion(ctx context.Context, arg SaveProcessDefinitionDeletionParams) error
 	SaveProcessInstance(ctx context.Context, arg SaveProcessInstanceParams) error
 	SaveTimer(ctx context.Context, arg SaveTimerParams) error
 	SaveToken(ctx context.Context, arg SaveTokenParams) error

@@ -1129,13 +1129,14 @@ func resolvedStartTimers(req *proto.DeployProcessDefinitionRequest) []bpmn.Resol
 }
 
 // deployError classifies a deploy failure: a deployment that observed the
-// partitions before a restore replaced them is a conflict the deployer
-// resolves by observing and allocating again, any other failure is one of the
-// partition. The caller may retry an unavailable partition against its current
-// leader: a deploy is idempotent on its key, also one which was applied after
-// all.
+// partitions before a restore replaced them, or that the cluster allocated
+// before it deleted the process (bpmn.ErrProcessDefinitionDeleted), is a
+// conflict the deployer resolves by observing and allocating again; any other
+// failure is one of the partition. The caller may retry an unavailable
+// partition against its current leader: a deploy is idempotent on its key,
+// also one which was applied after all.
 func deployError(err error) *zenerr.ZenError {
-	if errors.Is(err, partition.ErrDeploymentGenerationChanged) {
+	if errors.Is(err, partition.ErrDeploymentGenerationChanged) || errors.Is(err, bpmn.ErrProcessDefinitionDeleted) {
 		return zenerr.Conflict(err)
 	}
 	return partition.Failure(err)

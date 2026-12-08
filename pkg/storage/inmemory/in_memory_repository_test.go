@@ -44,6 +44,7 @@ func TestInMemoryStorage(t *testing.T) {
 	t.Run("TestHasActiveSubProcessInstance", tester.TestHasActiveSubProcessInstance(store, t))
 	t.Run("TestFindCancellableRootProcessInstanceKeys", tester.TestFindCancellableRootProcessInstanceKeys(store, t))
 	t.Run("TestProcessDefinitionDeletion", tester.TestProcessDefinitionDeletion(store, t))
+	t.Run("TestProcessDefinitionDeletionIsRecorded", tester.TestProcessDefinitionDeletionIsRecorded(store, t))
 }
 
 func TestBatchFlowNodeCountOperationsPreserveOrderAndPendingIncrement(t *testing.T) {

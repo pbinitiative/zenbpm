@@ -609,13 +609,14 @@ func (d *processDefinitionDeployer) Deploy(ctx context.Context, data []byte, res
 	if err == nil || !zenerr.IsConflict(err) || errors.Is(err, bpmn.ErrProcessDefinitionArchived) {
 		return key, existing, err
 	}
-	// A cluster restore replaced the partitions between the observation and
-	// the fan-out, and the partitions refused the allocation made from it.
-	// The request is still valid: observe and allocate again against the
-	// restored partitions.
+	// The partitions refused the allocation: a cluster restore replaced them
+	// between the observation and the fan-out, or the process was deleted
+	// after the allocation and the allocated definition with it. The request
+	// is still valid: observe and allocate again, against the restored
+	// partitions, or as a new version of the deleted process.
 	key, existing, err = d.deployOnce(ctx, identity, data, resourceName)
 	if err != nil && zenerr.IsConflict(err) && !errors.Is(err, bpmn.ErrProcessDefinitionArchived) {
-		return 0, false, zenerr.ClusterError(fmt.Errorf("the partitions were replaced by a cluster restore while process %s was being deployed; deploy again: %w", identity.ProcessId, err))
+		return 0, false, zenerr.ClusterError(fmt.Errorf("the partitions were replaced by a cluster restore, or the process deleted, while process %s was being deployed; deploy again: %w", identity.ProcessId, err))
 	}
 	return key, existing, err
 }
@@ -633,7 +634,8 @@ func refusedDeploymentError(err error) *zenerr.ZenError {
 
 // deployOnce runs one observation, allocation and fan-out. A fan-out refused
 // by a partition because a restore replaced the partitions since the
-// observation is reported as a zenerr.ConflictCode error, and so is a
+// observation, or because the partition deleted the allocated definition since
+// the allocation, is reported as a zenerr.ConflictCode error, and so is a
 // deployment which would be an archived definition again
 // (bpmn.ErrProcessDefinitionArchived), which nothing is sent for.
 func (d *processDefinitionDeployer) deployOnce(ctx context.Context, identity bpmn.ProcessDefinitionIdentity, data []byte, resourceName string) (int64, bool, error) {

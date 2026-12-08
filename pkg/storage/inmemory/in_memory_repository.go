@@ -41,6 +41,9 @@ type Storage struct {
 	JobFailures        map[int64]bpmnruntime.JobFailure
 	// ElementScopes is keyed by element instance key.
 	ElementScopes map[int64]bpmnruntime.ElementScope
+	// ProcessDefinitionDeletions holds the keys of the deleted process
+	// definitions (see storage.ProcessDefinitionDeleter).
+	ProcessDefinitionDeletions map[int64]struct{}
 }
 
 func (mem *Storage) GenerateId() int64 {
@@ -78,6 +81,8 @@ func NewStorage() *Storage {
 		ErrorSubscriptions:     make(map[int64]bpmnruntime.ErrorSubscription),
 		JobFailures:            make(map[int64]bpmnruntime.JobFailure),
 		ElementScopes:          make(map[int64]bpmnruntime.ElementScope),
+
+		ProcessDefinitionDeletions: make(map[int64]struct{}),
 	}
 }
 
@@ -100,6 +105,7 @@ func (mem *Storage) Copy() *Storage {
 	maps.Copy(c.JobFailures, mem.JobFailures)
 	maps.Copy(c.ElementScopes, mem.ElementScopes)
 	maps.Copy(c.ErrorSubscriptions, mem.ErrorSubscriptions)
+	maps.Copy(c.ProcessDefinitionDeletions, mem.ProcessDefinitionDeletions)
 	return c
 }
 
@@ -368,6 +374,7 @@ func (mem *Storage) SaveProcessDefinition(_ context.Context, definition bpmnrunt
 		}
 	}
 	mem.ProcessDefinitions[definition.Key] = definition
+	delete(mem.ProcessDefinitionDeletions, definition.Key)
 	return nil
 }
 
@@ -567,7 +574,15 @@ func (mem *Storage) DeleteProcessDefinition(_ context.Context, processDefinition
 	maps.DeleteFunc(mem.ErrorSubscriptions, func(_ int64, v bpmnruntime.ErrorSubscription) bool {
 		return v.ProcessDefinitionKey == processDefinitionKey
 	})
+	mem.ProcessDefinitionDeletions[processDefinitionKey] = struct{}{}
 	return true, nil
+}
+
+func (mem *Storage) IsProcessDefinitionDeleted(_ context.Context, processDefinitionKey int64) (bool, error) {
+	mem.mu.RLock()
+	defer mem.mu.RUnlock()
+	_, deleted := mem.ProcessDefinitionDeletions[processDefinitionKey]
+	return deleted, nil
 }
 
 var _ storage.ProcessInstanceStorageWriter = &Storage{}

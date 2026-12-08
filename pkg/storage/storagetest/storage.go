@@ -396,6 +396,48 @@ func (st *StorageTester) TestProcessDefinitionDeletion(s storage.Storage, _ *tes
 	}
 }
 
+// TestProcessDefinitionDeletionIsRecorded verifies that the storage records
+// the key of a deleted process definition, only of one it deleted, and forgets
+// it once a definition is stored under the key again.
+func (st *StorageTester) TestProcessDefinitionDeletionIsRecorded(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		ctx := t.Context()
+		definition := getProcessDefinition(s.GenerateId())
+		definition.BpmnProcessId = fmt.Sprintf("recorded-deletion-%d", s.GenerateId())
+		require.NoError(t, s.SaveProcessDefinition(ctx, definition))
+		inUse := getProcessDefinition(s.GenerateId())
+		inUse.BpmnProcessId = definition.BpmnProcessId
+		inUse.Version = 2
+		require.NoError(t, s.SaveProcessDefinition(ctx, inUse))
+		require.NoError(t, s.SaveProcessInstance(ctx, getProcessInstance(s.GenerateId(), inUse)))
+
+		deleted, err := s.IsProcessDefinitionDeleted(ctx, definition.Key)
+		require.NoError(t, err)
+		assert.False(t, deleted, "a stored definition is not deleted")
+
+		removed, err := s.DeleteProcessDefinition(ctx, inUse.Key)
+		require.NoError(t, err)
+		require.False(t, removed)
+		deleted, err = s.IsProcessDefinitionDeleted(ctx, inUse.Key)
+		require.NoError(t, err)
+		assert.False(t, deleted, "a definition the storage did not delete is not recorded")
+
+		removed, err = s.DeleteProcessDefinition(ctx, definition.Key)
+		require.NoError(t, err)
+		require.True(t, removed)
+		deleted, err = s.IsProcessDefinitionDeleted(ctx, definition.Key)
+		require.NoError(t, err)
+		assert.True(t, deleted)
+
+		batch := s.NewBatch()
+		require.NoError(t, batch.SaveProcessDefinition(ctx, definition))
+		require.NoError(t, batch.Flush(ctx))
+		deleted, err = s.IsProcessDefinitionDeleted(ctx, definition.Key)
+		require.NoError(t, err)
+		assert.False(t, deleted, "a definition stored again is not deleted")
+	}
+}
+
 func getProcessInstance(r int64, d bpmnruntime.ProcessDefinition, jobs ...bpmnruntime.Job) bpmnruntime.ProcessInstance {
 	return &bpmnruntime.DefaultProcessInstance{
 		ProcessInstanceData: bpmnruntime.ProcessInstanceData{

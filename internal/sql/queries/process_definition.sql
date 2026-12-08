@@ -350,3 +350,26 @@ WHERE key = @key;
 -- subscription of the definition is left.
 DELETE FROM process_definition
 WHERE key = @key;
+
+-- name: SaveProcessDefinitionDeletion :exec
+-- Records the deletion of the process definition; a deletion recorded already
+-- keeps its moment.
+INSERT INTO process_definition_deletion(key, deleted_at)
+    VALUES (@key, @deleted_at)
+ON CONFLICT (key)
+    DO NOTHING;
+
+-- name: DeleteProcessDefinitionDeletion :exec
+-- Forgets the deletion of the process definition, which is stored again.
+DELETE FROM process_definition_deletion
+WHERE key = @key;
+
+-- name: IsProcessDefinitionDeleted :one
+SELECT
+    EXISTS (
+        SELECT
+            1
+        FROM
+            process_definition_deletion
+        WHERE
+            key = @key);

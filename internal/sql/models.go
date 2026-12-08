@@ -169,6 +169,11 @@ type ProcessDefinition struct {
 	ArchivedAt      sql.NullInt64 `json:"archived_at"`
 }
 
+type ProcessDefinitionDeletion struct {
+	Key       int64 `json:"key"`
+	DeletedAt int64 `json:"deleted_at"`
+}
+
 type ProcessInstance struct {
 	Key                                   int64          `json:"key"`
 	ProcessDefinitionKey                  int64          `json:"process_definition_key"`

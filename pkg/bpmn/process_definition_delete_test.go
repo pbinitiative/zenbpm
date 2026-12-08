@@ -97,9 +97,11 @@ func TestDeletingAProcessDefinitionWithoutItsSubscriptions(t *testing.T) {
 	assert.ErrorIs(t, engine.DeleteProcessDefinition(ctx, 999, true), storage.ErrNotFound)
 }
 
-// Deploying the content of a deleted definition again, under the key and
-// version the cluster allocated for it, stores it again with its start events.
-func TestDeployingTheContentOfADeletedProcessDefinitionStoresItAgain(t *testing.T) {
+// A deployment under the key of a deleted definition, which the cluster
+// allocated before it deleted the process, does not store the definition
+// again; its content deployed as a new version is stored with its start
+// events.
+func TestADeploymentUnderTheKeyOfADeletedProcessDefinitionIsRefused(t *testing.T) {
 	store := inmemory.NewStorage()
 	engine := NewEngine(EngineWithStorage(store))
 	defer engine.Stop()
@@ -112,11 +114,42 @@ func TestDeployingTheContentOfADeletedProcessDefinitionStoresItAgain(t *testing.
 	require.Empty(t, definitionMessageSubscriptionsOf(t, store, 100))
 
 	_, err = engine.DeployProcessDefinitionWithSubscriptions(ctx, xmlData, 100, 1)
+	assert.ErrorIs(t, err, ErrProcessDefinitionDeleted)
+	_, err = engine.DeployProcessDefinition(ctx, xmlData, 100, 1)
+	assert.ErrorIs(t, err, ErrProcessDefinitionDeleted)
+	_, err = store.FindProcessDefinitionByKey(ctx, 100)
+	assert.ErrorIs(t, err, storage.ErrNotFound, "the deleted definition is not stored again")
+	assert.Empty(t, definitionMessageSubscriptionsOf(t, store, 100))
+
+	_, err = engine.DeployProcessDefinitionWithSubscriptions(ctx, xmlData, 200, 2)
 	require.NoError(t, err)
 	latest, err := store.FindLatestProcessDefinitionById(ctx, "redeployed-process")
 	require.NoError(t, err)
-	assert.Equal(t, int64(100), latest.Key)
-	assert.Len(t, definitionMessageSubscriptionsOf(t, store, 100), 1, "the definition is started by its message again")
+	assert.Equal(t, int64(200), latest.Key)
+	assert.Len(t, definitionMessageSubscriptionsOf(t, store, 200), 1, "the new version is started by the message")
+}
+
+// A restore which copies a deleted definition from another partition stores it
+// again, and the definition is no longer deleted.
+func TestAnImportedDefinitionIsNoLongerDeleted(t *testing.T) {
+	store := inmemory.NewStorage()
+	engine := NewEngine(EngineWithStorage(store))
+	defer engine.Stop()
+	ctx := t.Context()
+	xmlData := serviceTaskProcessXML("imported-process", "first")
+
+	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, xmlData, 100, 1)
+	require.NoError(t, err)
+	require.NoError(t, engine.DeleteProcessDefinition(ctx, 100, true))
+
+	_, err = engine.ImportProcessDefinition(ctx, xmlData, 100, 1, true)
+	require.NoError(t, err)
+	deleted, err := store.IsProcessDefinitionDeleted(ctx, 100)
+	require.NoError(t, err)
+	assert.False(t, deleted)
+	stored, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, xmlData, 100, 1)
+	require.NoError(t, err, "a deployment of the imported definition finds it")
+	assert.Equal(t, int64(100), stored.Key)
 }
 
 // A deletion whose start events cannot be handed over to the version before
@@ -145,6 +178,9 @@ func TestADeletionWhoseHandOverFailsKeepsTheDefinition(t *testing.T) {
 	assert.Equal(t, int64(200), latest.Key)
 	assert.Len(t, definitionMessageSubscriptionsOf(t, store.Storage, 200), 1, "the kept definition is started by its message")
 	assert.Empty(t, definitionMessageSubscriptionsOf(t, store.Storage, 100))
+	deleted, err := store.IsProcessDefinitionDeleted(ctx, 200)
+	require.NoError(t, err)
+	assert.False(t, deleted, "the kept definition is not deleted")
 
 	store.refuse()
 	require.NoError(t, engine.DeleteProcessDefinition(ctx, 200, true), "the deletion sent again deletes it")

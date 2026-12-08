@@ -888,8 +888,8 @@ paths:
         which cannot forget them, the request is answered with `502` (or `503` while the node is
         still starting) and nothing is deleted. A version which a request cut short leaves on some
         partitions stays there until the request is sent again. A deployment of the process which
-        runs while it is deleted can deploy a deleted version again under its key; do not deploy a
-        process while it is deleted, and delete it again where that happened.
+        runs while it is deleted does not deploy a deleted version again: a partition refuses the
+        key of a definition it deleted, and the deployment deploys its content as a new version.
 
         Reporting built from the change data capture of the storage keeps the definitions.
 

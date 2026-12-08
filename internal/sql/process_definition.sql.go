@@ -23,6 +23,17 @@ func (q *Queries) DeleteProcessDefinition(ctx context.Context, key int64) error 
 	return err
 }
 
+const deleteProcessDefinitionDeletion = `-- name: DeleteProcessDefinitionDeletion :exec
+DELETE FROM process_definition_deletion
+WHERE key = ?1
+`
+
+// Forgets the deletion of the process definition, which is stored again.
+func (q *Queries) DeleteProcessDefinitionDeletion(ctx context.Context, key int64) error {
+	_, err := q.db.ExecContext(ctx, deleteProcessDefinitionDeletion, key)
+	return err
+}
+
 const findAllProcessDefinitions = `-- name: FindAllProcessDefinitions :many
 SELECT
     "key", version, bpmn_process_id, bpmn_data, bpmn_checksum, bpmn_process_name, version_tag, archived_at
@@ -665,6 +676,24 @@ func (q *Queries) HasProcessInstancesOfDefinition(ctx context.Context, key int64
 	return column_1, err
 }
 
+const isProcessDefinitionDeleted = `-- name: IsProcessDefinitionDeleted :one
+SELECT
+    EXISTS (
+        SELECT
+            1
+        FROM
+            process_definition_deletion
+        WHERE
+            key = ?1)
+`
+
+func (q *Queries) IsProcessDefinitionDeleted(ctx context.Context, key int64) (int64, error) {
+	row := q.db.QueryRowContext(ctx, isProcessDefinitionDeleted, key)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const listProcessDefinitionVersions = `-- name: ListProcessDefinitionVersions :many
 SELECT
     d."key",
@@ -787,6 +816,25 @@ func (q *Queries) SaveProcessDefinition(ctx context.Context, arg SaveProcessDefi
 		arg.BpmnProcessName,
 		arg.VersionTag,
 	)
+	return err
+}
+
+const saveProcessDefinitionDeletion = `-- name: SaveProcessDefinitionDeletion :exec
+INSERT INTO process_definition_deletion(key, deleted_at)
+    VALUES (?1, ?2)
+ON CONFLICT (key)
+    DO NOTHING
+`
+
+type SaveProcessDefinitionDeletionParams struct {
+	Key       int64 `json:"key"`
+	DeletedAt int64 `json:"deleted_at"`
+}
+
+// Records the deletion of the process definition; a deletion recorded already
+// keeps its moment.
+func (q *Queries) SaveProcessDefinitionDeletion(ctx context.Context, arg SaveProcessDefinitionDeletionParams) error {
+	_, err := q.db.ExecContext(ctx, saveProcessDefinitionDeletion, arg.Key, arg.DeletedAt)
 	return err
 }
 

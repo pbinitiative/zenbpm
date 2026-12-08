@@ -389,6 +389,7 @@ func TestRqLiteStorage(t *testing.T) {
 	t.Run("TestHasActiveSubProcessInstance", tester.TestHasActiveSubProcessInstance(db, t))
 	t.Run("TestFindCancellableRootProcessInstanceKeys", tester.TestFindCancellableRootProcessInstanceKeys(db, t))
 	t.Run("TestProcessDefinitionDeletion", tester.TestProcessDefinitionDeletion(db, t))
+	t.Run("TestProcessDefinitionDeletionIsRecorded", tester.TestProcessDefinitionDeletionIsRecorded(db, t))
 }
 
 func TestAnElementScopeIsRefusedForAProcessInstanceWhichIsNotStored(t *testing.T) {

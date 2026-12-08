@@ -709,12 +709,22 @@ func (engine *Engine) admitInstance(ctx context.Context, definitionKey int64, sa
 // cancelled instead of run, by the archival or by the run itself
 // (cancelReadyInstanceOfArchivedDefinitionLocked), and its start is reported
 // as the start of an instance which was cancelled.
+//
+// The instance is returned in the state it is stored in. An instance which
+// is still Ready after the run did not run here: another lock owner, as the
+// archival which cancelled it, handled it first, and it is read again.
 func (engine *Engine) runAdmittedInstance(ctx context.Context, instance runtime.ProcessInstance, executionTokens []runtime.ExecutionToken) (runtime.ProcessInstance, error) {
 	engine.metrics.ProcessesStarted.Add(ctx, 1, metric.WithAttributes(
 		attribute.String("bpmn_process_id", instance.ProcessInstance().Definition.BpmnProcessId),
 	))
 	if err := engine.RunProcessInstance(ctx, instance, executionTokens); err != nil {
 		return instance, fmt.Errorf("failed to run process instance %d: %w", instance.ProcessInstance().Key, err)
+	}
+	if instance.ProcessInstance().State == runtime.ActivityStateReady {
+		if err := engine.persistence.RefreshProcessInstance(ctx, instance); err != nil {
+			// the instance started all the same
+			engine.logger.Warn("failed to read the state of a started instance which another lock owner handled first", "processInstance", instance.ProcessInstance().Key, "err", err)
+		}
 	}
 	return instance, nil
 }

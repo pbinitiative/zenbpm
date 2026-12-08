@@ -386,6 +386,72 @@ func TestAllocateProcessDefinitionIsFencedByRestores(t *testing.T) {
 	assert.Equal(t, int32(2), next.Version)
 }
 
+// A deleted process is forgotten: its content deployed again is a new version
+// under a new key, numbered after the deleted ones, and its version tags take
+// other content.
+func TestForgottenVersionsAreAllocatedAgainAsNewVersions(t *testing.T) {
+	var c Cluster
+	first, _, err := c.AllocateProcessDefinition(ProcessDefinitionAllocationRequest{ProcessID: "order", Checksum: "aaa", VersionTag: "1.0", Sequence: 100, NowMillis: 10})
+	require.NoError(t, err)
+	second, _, err := c.AllocateProcessDefinition(ProcessDefinitionAllocationRequest{ProcessID: "order", Checksum: "bbb", VersionTag: "2.0", Sequence: 200, NowMillis: 20})
+	require.NoError(t, err)
+	other, _, err := c.AllocateProcessDefinition(ProcessDefinitionAllocationRequest{ProcessID: "invoice", Checksum: "aaa", VersionTag: "1.0", Sequence: 300, NowMillis: 30})
+	require.NoError(t, err)
+
+	require.NoError(t, c.ForgetProcessDefinitionVersions("order", []int64{first.Key, second.Key}, "", 0))
+	assert.Equal(t, ProcessDefinitionVersions{Latest: ProcessDefinitionAllocation{Version: 2}, VersionTags: map[string]ProcessDefinitionAllocation{}}, c.ProcessDefinitions["order"])
+	assert.Equal(t, other, c.ProcessDefinitions["invoice"].Latest, "another process is not touched")
+
+	again, existing, err := c.AllocateProcessDefinition(ProcessDefinitionAllocationRequest{ProcessID: "order", Checksum: "bbb", VersionTag: "2.0", Sequence: 400, NowMillis: 40})
+	require.NoError(t, err)
+	assert.False(t, existing, "the content of the deleted latest version is a new version")
+	assert.Equal(t, int32(3), again.Version)
+	assert.NotEqual(t, second.Key, again.Key)
+
+	retagged, existing, err := c.AllocateProcessDefinition(ProcessDefinitionAllocationRequest{ProcessID: "order", Checksum: "ccc", VersionTag: "1.0", Sequence: 500, NowMillis: 50})
+	require.NoError(t, err, "the tag of a deleted version takes other content")
+	assert.False(t, existing)
+	assert.Equal(t, int32(4), retagged.Version)
+
+	require.NoError(t, c.ForgetProcessDefinitionVersions("unknown", []int64{1}, "", 0), "a process the registry does not record has nothing to forget")
+}
+
+// A version the partitions still hold, as a deletion cut short leaves it,
+// comes back with the next deployment, which observes it.
+func TestAForgottenVersionThePartitionsHoldComesBack(t *testing.T) {
+	var c Cluster
+	first, _, err := c.AllocateProcessDefinition(ProcessDefinitionAllocationRequest{ProcessID: "order", Checksum: "aaa", VersionTag: "1.0", Sequence: 100, NowMillis: 10})
+	require.NoError(t, err)
+	require.NoError(t, c.ForgetProcessDefinitionVersions("order", []int64{first.Key}, "", 0))
+
+	again, existing, err := c.AllocateProcessDefinition(ProcessDefinitionAllocationRequest{
+		ProcessID: "order", Checksum: "aaa", VersionTag: "1.0", Sequence: 200, NowMillis: 20, Observed: []ProcessDefinitionAllocation{first},
+	})
+	require.NoError(t, err)
+	assert.True(t, existing)
+	assert.Equal(t, first, again)
+	assert.Equal(t, first, c.ProcessDefinitions["order"].Latest)
+	assert.Equal(t, map[string]ProcessDefinitionAllocation{"1.0": first}, c.ProcessDefinitions["order"].VersionTags)
+}
+
+func TestForgetProcessDefinitionVersionsIsFencedByRestores(t *testing.T) {
+	var c Cluster
+	var restoreRejected *RestoreRejectedError
+	first, _, err := c.AllocateProcessDefinition(ProcessDefinitionAllocationRequest{ProcessID: "order", Checksum: "aaa", Sequence: 100, NowMillis: 10})
+	require.NoError(t, err)
+
+	c.Restore = RestoreOperation{ID: "restore-1", Epoch: 1, Status: RestoreStatusActive, Phase: RestorePhaseReconciling, DataModified: true}
+	require.ErrorAs(t, c.ForgetProcessDefinitionVersions("order", []int64{first.Key}, "restore-1", 1), &restoreRejected, "a restore gates the cluster")
+	c.Restore = RestoreOperation{ID: "restore-1", Epoch: 1, Status: RestoreStatusCompleted, Phase: RestorePhaseDone}
+	require.ErrorAs(t, c.ForgetProcessDefinitionVersions("order", []int64{first.Key}, "", 0), &restoreRejected, "read before the restore")
+	assert.Equal(t, first, c.ProcessDefinitions["order"].Latest, "a fenced command changes nothing")
+
+	var rejected *ProcessDefinitionAllocationRejectedError
+	require.ErrorAs(t, c.ForgetProcessDefinitionVersions("", []int64{first.Key}, "restore-1", 1), &rejected)
+	require.NoError(t, c.ForgetProcessDefinitionVersions("order", []int64{first.Key}, "restore-1", 1))
+	assert.Zero(t, c.ProcessDefinitions["order"].Latest.Key, "the deleted latest version is forgotten")
+}
+
 // TestAllocateProcessDefinitionRecoversFromAnAllocationNoPartitionHolds covers
 // a registry whose latest version was allocated from a wrong observation:
 // the partitions hold another definition at that version, so the recorded

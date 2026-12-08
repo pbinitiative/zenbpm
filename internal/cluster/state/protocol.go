@@ -20,8 +20,14 @@ const (
 	// protocol versions; binaries before it announce nothing.
 	ProtocolVersionProcessDefinitionAllocation int32 = 1
 
+	// ProtocolVersionProcessDefinitionDeletion introduced the ACTION_FORGET
+	// action of the ProcessDefinitionAllocation command, which drops deleted
+	// versions of a process from the allocation registry. A binary of version
+	// 1 refuses the action, and its replica would keep what the others forget.
+	ProtocolVersionProcessDefinitionDeletion int32 = 2
+
 	// CurrentProtocolVersion is the protocol version this binary implements.
-	CurrentProtocolVersion = ProtocolVersionProcessDefinitionAllocation
+	CurrentProtocolVersion = ProtocolVersionProcessDefinitionDeletion
 )
 
 // MemberProtocolVersionError reports that a cluster member has not announced

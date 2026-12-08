@@ -1,7 +1,6 @@
 package cluster
 
 import (
-	"cmp"
 	"context"
 	"crypto/md5" // #nosec G501 -- MD5 is a content fingerprint for change detection, not a security primitive
 	"encoding/hex"
@@ -570,6 +569,7 @@ type processObservation struct {
 // observedProcessDefinition is a definition of a process as a partition holds
 // it; data is only carried by the latest version.
 type observedProcessDefinition struct {
+	processID  string
 	key        int64
 	version    int32
 	checksum   []byte
@@ -577,6 +577,9 @@ type observedProcessDefinition struct {
 	data       []byte
 	// archived is set where a partition holds the definition archived
 	archived bool
+	// archivedAt is the earliest moment of archival (unix millis) a partition
+	// holds the definition archived at, zero where none does
+	archivedAt int64
 }
 
 // latestObservedProcessDefinition returns the newest observed definition, nil
@@ -812,12 +815,14 @@ func (node *ZenNode) observeProcessDefinitionOnPartition(ctx context.Context, pa
 		observed = observed[:0]
 		for _, version := range resp.GetVersions() {
 			observed = append(observed, observedProcessDefinition{
+				processID:  version.GetProcessId(),
 				key:        version.GetKey(),
 				version:    version.GetVersion(),
 				checksum:   version.GetChecksum(),
 				versionTag: version.GetVersionTag(),
 				data:       version.GetData(),
 				archived:   version.ArchivedAt != nil,
+				archivedAt: version.GetArchivedAt(),
 			})
 		}
 		return nil
@@ -830,7 +835,8 @@ func (node *ZenNode) observeProcessDefinitionOnPartition(ctx context.Context, pa
 
 // mergeObservedProcessDefinitions unites the observations of every partition
 // by definition key, keeping the BPMN bytes wherever a partition reported
-// them, and the archival wherever a partition holds the definition archived.
+// them, and the archival wherever a partition holds the definition archived,
+// at the earliest moment a partition holds.
 func mergeObservedProcessDefinitions(perPartition [][]observedProcessDefinition) []observedProcessDefinition {
 	var merged []observedProcessDefinition
 	byKey := map[int64]int{}
@@ -841,6 +847,9 @@ func mergeObservedProcessDefinitions(perPartition [][]observedProcessDefinition)
 					merged[i].data = definition.data
 				}
 				merged[i].archived = merged[i].archived || definition.archived
+				if definition.archivedAt != 0 && (merged[i].archivedAt == 0 || definition.archivedAt < merged[i].archivedAt) {
+					merged[i].archivedAt = definition.archivedAt
+				}
 				continue
 			}
 			byKey[definition.key] = len(merged)
@@ -1391,7 +1400,6 @@ func (node *ZenNode) GetLatestProcessDefinition(ctx context.Context, processId s
 		Definition:  []byte(def.BpmnData),
 		ProcessName: &def.BpmnProcessName,
 		VersionTag:  &def.VersionTag,
-		ArchivedAt:  archivedAtMillis(def.ArchivedAt.Valid, def.ArchivedAt.Int64),
 	}, nil
 }
 
@@ -1428,150 +1436,19 @@ func archivedAtMillis(archived bool, millis int64) *int64 {
 	return &millis
 }
 
-// DeleteProcessDefinition deletes the BPMN process the definition with the key
-// belongs to: every version of it a partition holds, on every partition (see
-// bpmn.Engine.DeleteProcessDefinition). Only a process none of whose versions
-// has a process instance left, in whatever state, is deleted. Every partition
-// is asked first whether it has an instance of a version, and the deletion is
-// refused with a conflict if one has, so that the process is not deleted on
-// some partitions only.
-//
-// It reads the versions of the process from the partitions first, and
-// deletes those it finds one after another, oldest first, so that none of
-// them takes over the start events of a newer version deleted before it. A
-// version deployed after that read is not deleted. A deletion whose outcome is
-// unknown can be sent again; a partition which does not hold a version any
-// more has nothing to delete, and a key no partition holds is not found.
-func (node *ZenNode) DeleteProcessDefinition(ctx context.Context, key int64) error {
-	versionKeys, err := node.processVersionKeys(ctx, key)
-	if err != nil {
-		return err
-	}
-	for _, checkOnly := range []bool{true, false} {
-		for _, versionKey := range versionKeys {
-			err := node.changeProcessDefinitionOnPartitions(ctx, versionKey, func(ctx context.Context, client proto.ZenServiceClient, partitionID uint32) (*proto.ErrorResult, error) {
-				resp, err := client.DeleteProcessDefinition(ctx, &proto.DeleteProcessDefinitionRequest{
-					PartitionId: new(partitionID),
-					Key:         new(versionKey),
-					CheckOnly:   new(checkOnly),
-				})
-				return resp.GetError(), err
-			})
-			if err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// ArchiveProcessDefinition archives the BPMN process the definition with the
-// key belongs to: every version of it a partition holds, on every partition
-// (see bpmn.Engine.ArchiveProcessDefinition). No new instance starts from the
-// process any more, and the instances of its versions are cancelled.
-//
-// It reads the versions of the process from the partitions first, and
-// archives those it finds one after another, oldest first, so that none of
-// them takes over the start events of a newer version archived before it. A
-// version deployed after that read is not archived. An archival whose outcome is
-// unknown can be sent again, and a key no partition holds is not found.
-func (node *ZenNode) ArchiveProcessDefinition(ctx context.Context, key int64) error {
-	versionKeys, err := node.processVersionKeys(ctx, key)
-	if err != nil {
-		return err
-	}
-	archivedAt := time.Now().UnixMilli()
-	for _, versionKey := range versionKeys {
-		if err := node.archiveProcessDefinitionVersion(ctx, versionKey, archivedAt); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// archiveProcessDefinitionVersion archives the definition with the key on
-// every partition at archivedAt.
-//
-// Every partition keeps the earliest moment of archival it is sent. Where one
-// answers that it keeps an earlier moment than this archival, as a partition
-// which an archival before reached, the earlier moment is sent to every
-// partition, so that they all keep the same one.
-func (node *ZenNode) archiveProcessDefinitionVersion(ctx context.Context, key int64, archivedAt int64) error {
-	for {
-		var mu sync.Mutex
-		earliest := archivedAt
-		err := node.changeProcessDefinitionOnPartitions(ctx, key, func(ctx context.Context, client proto.ZenServiceClient, partitionID uint32) (*proto.ErrorResult, error) {
-			resp, err := client.ArchiveProcessDefinition(ctx, &proto.ArchiveProcessDefinitionRequest{
-				PartitionId: new(partitionID),
-				Key:         new(key),
-				ArchivedAt:  new(archivedAt),
-			})
-			if err == nil && resp.GetError() == nil && resp.ArchivedAt != nil {
-				mu.Lock()
-				earliest = min(earliest, resp.GetArchivedAt())
-				mu.Unlock()
-			}
-			return resp.GetError(), err
-		})
-		if err != nil {
-			return err
-		}
-		if earliest >= archivedAt {
-			return nil
-		}
-		archivedAt = earliest
-	}
-}
-
-// processVersionKeys returns the keys of every version of the process the
-// definition with the key belongs to which a partition holds, oldest first.
-// They are read from the leader of every partition, like a deployment observes
-// a process. A key no partition holds is not found.
-func (node *ZenNode) processVersionKeys(ctx context.Context, key int64) ([]int64, error) {
-	if err := node.rejectIfRestoring(); err != nil {
-		return nil, err
-	}
-	partitionIDs, err := formedPartitionIds(node.store.ClusterState())
-	if err != nil {
-		return nil, err
-	}
-	perPartition := make([][]observedProcessDefinition, len(partitionIDs))
-	group, groupCtx := errgroup.WithContext(ctx)
-	for i, partitionID := range partitionIDs {
-		group.Go(func() error {
-			observed, err := node.observeProcessDefinitionOnPartition(groupCtx, partitionID, processVersionsQuery{definitionKey: key, allVersions: true})
-			perPartition[i] = observed
-			return err
-		})
-	}
-	if err := group.Wait(); err != nil {
-		return nil, err
-	}
-	keys := versionKeysOldestFirst(mergeObservedProcessDefinitions(perPartition))
-	if !slices.Contains(keys, key) {
-		return nil, zenerr.NotFound(fmt.Errorf("process definition with key %d not found", key))
-	}
-	return keys, nil
-}
-
-// versionKeysOldestFirst returns the keys of the versions ordered by version,
-// and two partitions holding different definitions at the same version by key,
-// like latestObservedProcessDefinition tells them apart.
-func versionKeysOldestFirst(versions []observedProcessDefinition) []int64 {
-	sorted := slices.SortedFunc(slices.Values(versions), func(a, b observedProcessDefinition) int {
-		return cmp.Or(cmp.Compare(a.version, b.version), cmp.Compare(a.key, b.key))
-	})
-	keys := make([]int64, 0, len(sorted))
-	for _, version := range sorted {
-		keys = append(keys, version.key)
-	}
-	return keys
-}
-
 // changeProcessDefinitionOnPartitions sends a change of the definition with
 // the key to the leader of every partition, following leadership changes like
 // a deployment does. A partition which answers that it does not hold the
 // definition has nothing to change.
+//
+// The change is not ordered against a deployment of the definition which is
+// still being sent to the partitions: a partition the deployment reaches only
+// afterwards stores the definition as it is deployed, not archived, or again
+// after a deletion. With one partition, the only count the cluster supports
+// yet (config.Cluster.ValidateDesiredPartitions), the deployment has reached
+// the partition the version was read from. Several partitions need the
+// archival and the deletion recorded where the deployment allocates the
+// version, in the allocation registry.
 func (node *ZenNode) changeProcessDefinitionOnPartitions(
 	ctx context.Context,
 	key int64,

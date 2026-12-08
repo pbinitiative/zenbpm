@@ -969,7 +969,7 @@ func (s *Server) DeleteProcessDefinition(ctx context.Context, req *proto.DeleteP
 			return fmt.Errorf("failed to find process instances of process definition %d: %w", definition.Key, err)
 		}
 		if hasInstances != 0 {
-			return fmt.Errorf("process definition %d (%s) has process instances: %w", definition.Key, definition.BpmnProcessId, bpmn.ErrProcessDefinitionInUse)
+			return fmt.Errorf("process definition %d (%s) is not deleted: %w", definition.Key, definition.BpmnProcessId, bpmn.ErrProcessDefinitionInUse)
 		}
 		return nil
 	})
@@ -981,12 +981,23 @@ func (s *Server) DeleteProcessDefinition(ctx context.Context, req *proto.DeleteP
 
 // ArchiveProcessDefinition archives a BPMN definition and cancels its
 // instances on the partition the request addresses, which this node must lead
-// (see bpmn.Engine.ArchiveProcessDefinition). A partition this node does not
-// lead is unavailable, which the caller retries against the current leader.
+// (see bpmn.Engine.ArchiveProcessDefinition); with mark_only it only marks the
+// definition archived (bpmn.Engine.MarkProcessDefinitionArchived). A partition
+// this node does not lead is unavailable, which the caller retries against
+// the current leader.
 func (s *Server) ArchiveProcessDefinition(ctx context.Context, req *proto.ArchiveProcessDefinitionRequest) (*proto.ArchiveProcessDefinitionResponse, error) {
 	var keptAt *int64
 	err := s.runOnLedDefinitionPartition(ctx, req.GetPartitionId(), req.GetKey(), func(engine *bpmn.Engine, db *partition.DB, definition runtime.ProcessDefinition, ownsSubscriptions bool) error {
-		if err := engine.ArchiveProcessDefinition(ctx, definition.Key, time.UnixMilli(req.GetArchivedAt()), ownsSubscriptions); err != nil {
+		archivedAt := time.UnixMilli(req.GetArchivedAt())
+		if req.GetMarkOnly() {
+			kept, err := engine.MarkProcessDefinitionArchived(ctx, definition.Key, archivedAt)
+			if err != nil {
+				return err
+			}
+			keptAt = new(kept.UnixMilli())
+			return nil
+		}
+		if err := engine.ArchiveProcessDefinition(ctx, definition.Key, archivedAt, ownsSubscriptions); err != nil {
 			return err
 		}
 		archived, err := db.FindProcessDefinitionByKey(ctx, definition.Key)

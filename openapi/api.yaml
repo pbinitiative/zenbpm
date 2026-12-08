@@ -881,6 +881,12 @@ paths:
         which is left, once that process instance is gone. An archived process starts no process
         instance, so archiving it first rules this out.
 
+        The cluster forgets the deleted versions: content deployed again after the deletion is a new
+        version under a new key, numbered after the deleted versions, and the version tags of the
+        deleted versions take other content. While a node of the cluster runs an earlier release,
+        which cannot forget them, the request is answered with `502` (or `503` while the node is
+        still starting) and nothing is deleted.
+
         Reporting built from the change data capture of the storage keeps the definitions.
 
         A request answered with `500`, `502` or `503`, or not answered at all, can be sent again;
@@ -959,10 +965,13 @@ paths:
         instances they started. Its message and timer start events stop, a request to start a
         process instance of it, by the key of a version or by the BPMN process ID, is answered with
         `409`, and a call activity cannot start one either, whatever its binding: it gets an
-        incident.
+        incident. A call activity which found the process just before the archival may still start
+        a process instance of it, which runs on like one started a moment earlier.
 
         A process instance of the process which a call activity of another process started is not
-        cancelled, as it is part of that process instance.
+        cancelled, as it is part of that process instance. A request to start a process instance
+        which the engine admitted just before the archival is answered with `201`, and the process
+        instance it returns is `terminated`.
 
         The versions keep their process instances and their history and are still listed, with
         `archivedAt`. Once none of its process instances is left, the process can be deleted.
@@ -975,12 +984,16 @@ paths:
         archived, returns that version with `200`, and changed content with a version tag already in
         use, by an archived version or not, is refused with `400`.
 
-        The request first reads the versions of the process from the partitions, and archives those
-        it finds one after another, the oldest first. A version deployed after that read is not
-        archived, even while the request still runs. The request is idempotent: sent again, it keeps the moment
-        each version was first archived and cancels the process instances which the request before
-        did not. A request answered with `500`, `502` or `503`, or not answered at all, for instance
-        as the process has many running process instances, can be sent again.
+        The request first reads the versions of the process from the partitions. Then it marks every
+        version archived, the oldest first, so that no version starts a process instance any more,
+        and only then cancels the process instances of each version. A version deployed after that
+        read is not archived, even while the request still runs. A request cut short, for instance
+        as the process has many running process instances, leaves every version it marked stopped.
+        A process instance which cannot be cancelled does not stop the cancellation of the others,
+        and the request then answers with `500`. The request is idempotent: sent again, it keeps the
+        moment each version was first archived and cancels the process instances which the request
+        before did not. A request answered with `500`, `502` or `503`, or not answered at all, can
+        be sent again.
       tags:
         - process-definition
       parameters:
@@ -1256,6 +1269,11 @@ paths:
     post:
       operationId: createProcessInstance
       summary: Create a new process instance
+      description: >
+        Starts a process instance and runs it until it waits or ends. A process instance which the
+        engine admitted just before its process was archived
+        (`POST /process-definitions/{processDefinitionKey}/archive`) is created, answered with `201`,
+        and returned `terminated`: the archival cancels it.
       tags:
         - process-instance
       requestBody:
@@ -1826,6 +1844,9 @@ paths:
     post:
       operationId: cancelProcessInstance
       summary: Cancels a process instance
+      description: >
+        Cancels a root process instance which is active, failed (held by an incident), or ready, that
+        is started but not run yet, together with the process instances it started.
       tags:
         - process-instance
       parameters:

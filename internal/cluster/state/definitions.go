@@ -35,6 +35,9 @@ func (a ProcessDefinitionAllocation) Exists() bool {
 // across it.
 // +k8s:deepcopy-gen=true
 type ProcessDefinitionVersions struct {
+	// Latest is the latest allocation of the process. Where the deletion of
+	// the process forgot it (ForgetProcessDefinitionVersions), it keeps only
+	// its version, so that the next version is numbered after it.
 	Latest ProcessDefinitionAllocation `json:"latest"`
 	// VersionTags maps every version tag ever allocated for the process to
 	// the allocation that carries it.
@@ -152,6 +155,46 @@ func (c *Cluster) AllocateProcessDefinition(req ProcessDefinitionAllocationReque
 	versions.recordVersionTag(versions.Latest)
 	c.setProcessDefinitionVersions(req.ProcessID, versions)
 	return versions.Latest, false, nil
+}
+
+// ForgetProcessDefinitionVersions drops the deleted versions of a process,
+// the definitions with the deletedKeys, from the allocation state: the latest
+// allocation where it is one of them, and the version tags they carry. A
+// later deployment of the content of a deleted version is a new version then,
+// under a new key, and a freed version tag takes other content. The latest
+// allocation keeps its version, so that the version numbers continue after
+// the deleted ones: reporting keeps the rows of deleted definitions.
+//
+// A version the partitions still hold, as a deletion which did not complete
+// left it, comes back with the next deployment, whose observation catches the
+// state up with it (catchUp). Like an allocation, the command is refused
+// while a restore gates the cluster, and where a restore replaced the
+// partitions since restoreID and restoreEpoch were read. A process the state
+// does not record has nothing to forget.
+func (c *Cluster) ForgetProcessDefinitionVersions(processID string, deletedKeys []int64, restoreID string, restoreEpoch uint64) error {
+	if processID == "" {
+		return &ProcessDefinitionAllocationRejectedError{ProcessID: processID, Reason: "process id must not be empty"}
+	}
+	if c.Restore.GatesCluster() {
+		return &RestoreRejectedError{Reason: "process definitions cannot be forgotten while a restore gates the cluster", Current: c.Restore}
+	}
+	if c.Restore.ID != restoreID || c.Restore.Epoch != restoreEpoch {
+		return &RestoreRejectedError{Reason: "the deletion read the partitions before a restore replaced them; delete again", Current: c.Restore}
+	}
+	versions, recorded := c.ProcessDefinitions[processID]
+	if !recorded {
+		return nil
+	}
+	if versions.Latest.Exists() && slices.Contains(deletedKeys, versions.Latest.Key) {
+		versions.Latest = ProcessDefinitionAllocation{Version: versions.Latest.Version}
+	}
+	for tag, allocation := range versions.VersionTags {
+		if slices.Contains(deletedKeys, allocation.Key) {
+			delete(versions.VersionTags, tag)
+		}
+	}
+	c.setProcessDefinitionVersions(processID, versions)
+	return nil
 }
 
 // ResetProcessDefinitions replaces the allocation state of every process with

@@ -620,3 +620,139 @@ func startToEndProcessXML(processID string) []byte {
   </bpmn:process>
 </bpmn:definitions>`, processID))
 }
+
+// A message start event which fires while its definition is archived renews
+// its subscription before the archival writes its mark, which then retires
+// the renewed subscription: no active subscription of the archived definition
+// is left, and the instance is not started after the mark.
+func TestAStartEventFiringDuringTheArchivalLeavesNoActiveSubscription(t *testing.T) {
+	store := newPausingStorage(t)
+	engine := NewEngine(EngineWithStorage(store))
+	defer engine.Stop()
+	ctx := t.Context()
+	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, messageStartXML("renewed-start-process"), 100, 1)
+	require.NoError(t, err)
+
+	store.flush.arm()
+	published := make(chan error, 1)
+	go func() { published <- engine.PublishMessageByName(ctx, "start-renewed-start-process", nil, nil) }()
+	store.flush.await(t) // the trigger is consumed and renewed, and the batch is not written yet
+	archived := archiveInBackground(ctx, &engine, 100)
+	select {
+	case err := <-archived:
+		t.Fatalf("the archival ended before a start event which read the definition before it renewed its trigger: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	store.flush.release()
+	require.NoError(t, <-archived)
+	assert.ErrorIs(t, <-published, ErrProcessDefinitionArchived, "no instance starts after the mark")
+	assert.Empty(t, activeDefinitionMessageSubscriptionsOf(t, store.Storage, 100))
+}
+
+// An archival sent again retires a subscription of the archived definition
+// which is active, as one an earlier binary renewed while it archived.
+func TestAnArchivalSentAgainRetiresASubscriptionLeftActive(t *testing.T) {
+	store := inmemory.NewStorage()
+	engine := NewEngine(EngineWithStorage(store))
+	defer engine.Stop()
+	ctx := t.Context()
+	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, messageStartXML("leaked-start-process"), 100, 1)
+	require.NoError(t, err)
+	archivedAt := time.Now()
+	require.NoError(t, engine.ArchiveProcessDefinition(ctx, 100, archivedAt, true))
+
+	definition, err := store.FindProcessDefinitionByKey(ctx, 100)
+	require.NoError(t, err)
+	startEvent := findStartEventById(&definition.Definitions.Process, "start")
+	require.NotNil(t, startEvent)
+	batch := store.NewBatch()
+	require.NoError(t, engine.renewStartEventTrigger(ctx, batch, definition, *startEvent, nil))
+	require.NoError(t, batch.Flush(ctx))
+	require.Len(t, activeDefinitionMessageSubscriptionsOf(t, store, 100), 1)
+
+	kept, err := engine.MarkProcessDefinitionArchived(ctx, 100, archivedAt.Add(time.Hour))
+	require.NoError(t, err)
+	assert.True(t, archivedAt.Equal(kept), "the moment of the first archival is kept")
+	assert.Empty(t, activeDefinitionMessageSubscriptionsOf(t, store, 100))
+}
+
+// The archival or deletion of an older version registers nothing for the
+// newer one, which keeps the start events it holds: a newer version whose
+// registration fails, as one whose message name another process took, does
+// not stop it.
+func TestRetiringAnOlderVersionRegistersNothingForTheNewerOne(t *testing.T) {
+	store := &refusingSubscriptionWrites{Storage: inmemory.NewStorage()}
+	engine := NewEngine(EngineWithStorage(store))
+	defer engine.Stop()
+	ctx := t.Context()
+	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, serviceTaskProcessXML("older-version-process", "first"), 100, 1)
+	require.NoError(t, err)
+	_, err = engine.DeployProcessDefinitionWithSubscriptions(ctx, serviceTaskProcessXML("older-version-process", "second"), 150, 2)
+	require.NoError(t, err)
+	store.refuse(200)
+	_, err = engine.DeployProcessDefinitionWithSubscriptions(ctx, messageStartXML("older-version-process"), 200, 3)
+	require.ErrorIs(t, err, errRefusedWrite, "the start event of the newer version is not registered")
+	_, err = store.FindProcessDefinitionByKey(ctx, 200)
+	require.NoError(t, err, "the newer version is stored without its start event")
+
+	require.NoError(t, engine.ArchiveProcessDefinition(ctx, 100, time.Now(), true))
+	require.NoError(t, engine.DeleteProcessDefinition(ctx, 150, true))
+	_, err = store.FindProcessDefinitionByKey(ctx, 150)
+	assert.ErrorIs(t, err, storage.ErrNotFound)
+}
+
+// An instance which cannot be cancelled does not stop the cancellation of the
+// others; the archival reports it, and sent again, cancels it.
+func TestTheArchivalCancelsTheOtherInstancesWhereOneCannotBeCancelled(t *testing.T) {
+	store := &unreadableInstance{Storage: inmemory.NewStorage()}
+	engine := NewEngine(EngineWithStorage(store))
+	defer engine.Stop()
+	ctx := t.Context()
+	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, serviceTaskProcessXML("uncancellable-process", "only"), 100, 1)
+	require.NoError(t, err)
+	var keys []int64
+	for range 3 {
+		instance, err := engine.CreateInstanceByKey(ctx, 100, nil)
+		require.NoError(t, err)
+		keys = append(keys, instance.ProcessInstance().Key)
+	}
+
+	store.unreadableKey.Store(keys[0])
+	err = engine.ArchiveProcessDefinition(ctx, 100, time.Now(), true)
+	require.ErrorIs(t, err, errUnreadableInstance)
+	assert.Contains(t, err.Error(), "1 instances of archived process definition 100 are not cancelled")
+	assert.Equal(t, runtime.ActivityStateActive, instanceState(t, store.Storage, keys[0]))
+	assert.Equal(t, runtime.ActivityStateTerminated, instanceState(t, store.Storage, keys[1]), "the instances after the one which failed are cancelled")
+	assert.Equal(t, runtime.ActivityStateTerminated, instanceState(t, store.Storage, keys[2]))
+
+	store.unreadableKey.Store(0)
+	require.NoError(t, engine.ArchiveProcessDefinition(ctx, 100, time.Now(), true))
+	assert.Equal(t, runtime.ActivityStateTerminated, instanceState(t, store.Storage, keys[0]), "the archival sent again cancels it")
+}
+
+var errUnreadableInstance = errors.New("the instance cannot be read")
+
+// unreadableInstance fails to read the instance with unreadableKey.
+type unreadableInstance struct {
+	*inmemory.Storage
+	unreadableKey atomic.Int64
+}
+
+func (s *unreadableInstance) FindProcessInstanceByKey(ctx context.Context, processInstanceKey int64) (runtime.ProcessInstance, error) {
+	if processInstanceKey == s.unreadableKey.Load() {
+		return nil, errUnreadableInstance
+	}
+	return s.Storage.FindProcessInstanceByKey(ctx, processInstanceKey)
+}
+
+func activeDefinitionMessageSubscriptionsOf(t *testing.T, store *inmemory.Storage, definitionKey int64) []runtime.MessageSubscription {
+	t.Helper()
+	var active []runtime.MessageSubscription
+	for _, subscription := range definitionMessageSubscriptionsOf(t, store, definitionKey) {
+		if subscription.MessageSubscription().State == runtime.ActivityStateActive {
+			active = append(active, subscription)
+		}
+	}
+	return active
+}

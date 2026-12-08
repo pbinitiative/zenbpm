@@ -105,7 +105,7 @@ func (rq *DB) RunDeployment(ctx context.Context, generation RestoreToken, deploy
 		}
 	}
 	if err := deploy(); err != nil {
-		return fmt.Errorf("deploy in partition generation %s: %w", generation.String(), err)
+		return fmt.Errorf("%w (partition generation %s)", err, generation.String())
 	}
 	return nil
 }

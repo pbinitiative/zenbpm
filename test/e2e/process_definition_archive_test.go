@@ -121,6 +121,39 @@ func TestRestApiArchiveAndDeleteProcessDefinition(t *testing.T) {
 	}
 }
 
+// A deleted process deployed again gets new versions: its content is a new
+// version under a new key, numbered after the deleted one, and its version tag
+// takes other content.
+func TestRestApiRedeployingADeletedProcessDeploysNewVersions(t *testing.T) {
+	processID := fmt.Sprintf("redeployed-process-%d", time.Now().UnixNano())
+	deletedKey := deployDefinitionFromBytesExpectingStatus(t, taggedDeletableProcessDefinition(processID, "version 1", "1.0"), http.StatusCreated)
+	deleteProcessDefinitionExpectingNoContent(t, deletedKey)
+
+	sameContentKey := deployDefinitionFromBytesExpectingStatus(t, taggedDeletableProcessDefinition(processID, "version 1", "1.0"), http.StatusCreated)
+	assert.NotEqual(t, deletedKey, sameContentKey, "the content of the deleted version is a new version")
+	detail, err := app.restClient.GetProcessDefinitionWithResponse(t.Context(), deletedKey)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusNotFound, detail.StatusCode(), "the deleted version does not come back")
+	versions := getProcessDefinitionVersions(t, processID, false)
+	require.Len(t, versions, 1)
+	assert.Equal(t, 2, versions[0].Version, "the version numbers continue after the deleted one")
+
+	deleteProcessDefinitionExpectingNoContent(t, sameContentKey)
+	retaggedKey := deployDefinitionFromBytesExpectingStatus(t, taggedDeletableProcessDefinition(processID, "changed", "1.0"), http.StatusCreated)
+	versions = getProcessDefinitionVersions(t, processID, false)
+	require.Len(t, versions, 1)
+	assert.Equal(t, retaggedKey, versions[0].Key, "the version tag of a deleted version takes other content")
+	require.NotNil(t, versions[0].VersionTag)
+	assert.Equal(t, "1.0", *versions[0].VersionTag)
+}
+
+func deleteProcessDefinitionExpectingNoContent(t *testing.T, key int64) {
+	t.Helper()
+	deleted, err := app.restClient.DeleteProcessDefinitionWithResponse(t.Context(), key)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusNoContent, deleted.StatusCode(), string(deleted.Body))
+}
+
 func processDefinitionArchivedAt(t *testing.T, key int64) *time.Time {
 	t.Helper()
 	detail, err := app.restClient.GetProcessDefinitionWithResponse(t.Context(), key)
@@ -132,9 +165,19 @@ func processDefinitionArchivedAt(t *testing.T, key int64) *time.Time {
 // deletableProcessDefinition is a process whose instances wait for the job of
 // a service task; label tells versions of the same process apart.
 func deletableProcessDefinition(processID string, label string) []byte {
+	return taggedDeletableProcessDefinition(processID, label, "")
+}
+
+// taggedDeletableProcessDefinition is deletableProcessDefinition carrying the
+// version tag, none where it is empty.
+func taggedDeletableProcessDefinition(processID string, label string, versionTag string) []byte {
+	extension := ""
+	if versionTag != "" {
+		extension = `<bpmn:extensionElements><zenbpm:versionTag value="` + versionTag + `" /></bpmn:extensionElements>`
+	}
 	return []byte(fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="defs-%[1]s">
-  <bpmn:process id="%[1]s" name="%[2]s" isExecutable="true">
+  <bpmn:process id="%[1]s" name="%[2]s" isExecutable="true">%[3]s
     <bpmn:startEvent id="start"><bpmn:outgoing>to-work</bpmn:outgoing></bpmn:startEvent>
     <bpmn:serviceTask id="work">
       <bpmn:extensionElements><zenbpm:taskDefinition type="work-%[1]s" /></bpmn:extensionElements>
@@ -145,5 +188,5 @@ func deletableProcessDefinition(processID string, label string) []byte {
     <bpmn:sequenceFlow id="to-work" sourceRef="start" targetRef="work" />
     <bpmn:sequenceFlow id="to-end" sourceRef="work" targetRef="end" />
   </bpmn:process>
-</bpmn:definitions>`, processID, label))
+</bpmn:definitions>`, processID, label, extension))
 }

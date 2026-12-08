@@ -397,19 +397,6 @@ func TestMergeObservedProcessDefinitionsUnitesPartitionsByKey(t *testing.T) {
 	assert.Equal(t, int64(9), sameVersion.key)
 }
 
-// The versions of a process are archived and deleted oldest first, so that
-// none takes over the start events of a newer one handled before it.
-func TestVersionKeysOldestFirst(t *testing.T) {
-	keys := versionKeysOldestFirst([]observedProcessDefinition{
-		{key: 30, version: 3},
-		{key: 12, version: 1},
-		{key: 25, version: 2},
-		{key: 11, version: 1},
-	})
-	assert.Equal(t, []int64{11, 12, 25, 30}, keys)
-	assert.Empty(t, versionKeysOldestFirst(nil))
-}
-
 func TestDeployRejectsResourcesWithoutProcessId(t *testing.T) {
 	fc := newFakeDeployCluster(t, 1)
 	_, _, err := fc.deployer().Deploy(context.Background(), []byte("<definitions/>"), "process.bpmn")

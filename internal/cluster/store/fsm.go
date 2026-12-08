@@ -185,15 +185,16 @@ type ProcessDefinitionAllocationResult struct {
 	RestoreRejected *state.RestoreRejectedError
 }
 
-// applyProcessDefinitionAllocation allocates or resets through the cluster
-// state; the log index is the sequence a new version's key is derived from,
-// so every replica builds the same key. Whatever its outcome, the command
-// raises the protocol version the log requires of every member: a binary
-// that does not know it cannot replay the log any more.
+// applyProcessDefinitionAllocation allocates, resets or forgets through the
+// cluster state; the log index is the sequence a new version's key is derived
+// from, so every replica builds the same key. Whatever its outcome, the
+// command raises the protocol version the log requires of every member to the
+// one of its action: a binary that does not know it cannot replay the log any
+// more.
 func (f *FSM) applyProcessDefinitionAllocation(cmd *proto.ProcessDefinitionAllocation, logIndex uint64) interface{} {
 	f.store.stateMu.Lock()
 	defer f.store.stateMu.Unlock()
-	f.store.state.MinProtocolVersion = max(f.store.state.MinProtocolVersion, state.ProtocolVersionProcessDefinitionAllocation)
+	f.store.state.MinProtocolVersion = max(f.store.state.MinProtocolVersion, ProcessDefinitionAllocationProtocolVersion(cmd))
 	newState := *f.store.state.DeepCopy()
 	var err error
 	result := ProcessDefinitionAllocationResult{}
@@ -202,6 +203,8 @@ func (f *FSM) applyProcessDefinitionAllocation(cmd *proto.ProcessDefinitionAlloc
 		result.Allocation, result.Existing, err = newState.AllocateProcessDefinition(processDefinitionAllocationFromProto(cmd, logIndex))
 	case proto.ProcessDefinitionAllocation_ACTION_RESET:
 		err = newState.ResetProcessDefinitions(observedProcessDefinitionsFromProto(cmd.GetDefinitions()), cmd.GetRestoreOperationId(), cmd.GetRestoreEpoch())
+	case proto.ProcessDefinitionAllocation_ACTION_FORGET:
+		err = newState.ForgetProcessDefinitionVersions(cmd.GetProcessId(), cmd.GetDeletedKeys(), cmd.GetRestoreOperationId(), cmd.GetRestoreEpoch())
 	default:
 		// a command written by a newer binary (or by an unreleased revision of this one): refuse it rather than guess
 		err = &state.ProcessDefinitionAllocationRejectedError{
@@ -221,6 +224,16 @@ func (f *FSM) applyProcessDefinitionAllocation(cmd *proto.ProcessDefinitionAlloc
 	}
 	f.store.state = newState
 	return result
+}
+
+// ProcessDefinitionAllocationProtocolVersion is the protocol version every
+// member must announce before the command is committed (see
+// state.CurrentProtocolVersion): the version that introduced its action.
+func ProcessDefinitionAllocationProtocolVersion(cmd *proto.ProcessDefinitionAllocation) int32 {
+	if cmd.GetAction() == proto.ProcessDefinitionAllocation_ACTION_FORGET {
+		return state.ProtocolVersionProcessDefinitionDeletion
+	}
+	return state.ProtocolVersionProcessDefinitionAllocation
 }
 
 func processDefinitionAllocationFromProto(cmd *proto.ProcessDefinitionAllocation, logIndex uint64) state.ProcessDefinitionAllocationRequest {

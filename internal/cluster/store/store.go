@@ -241,7 +241,9 @@ func (s *Store) WriteRestoreChange(ctx context.Context, change *proto.RestoreOpe
 // taken by other content, an invalid request) is reported as a
 // *state.ProcessDefinitionAllocationRejectedError. A reset command
 // (ACTION_RESET) rebuilds the allocation registry from the definitions it
-// carries and returns no allocation.
+// carries, and a forget command (ACTION_FORGET) drops deleted versions from
+// it (state.Cluster.ForgetProcessDefinitionVersions); neither returns an
+// allocation.
 //
 // Only the cluster raft leader can commit the command; on a follower the error
 // wraps zenerr.ErrNotLeader. When ctx ends before the command is confirmed the
@@ -267,7 +269,7 @@ func (s *Store) WriteProcessDefinitionAllocation(ctx context.Context, allocation
 	future, err := func() (raft.ApplyFuture, error) {
 		s.membershipMu.Lock()
 		defer s.membershipMu.Unlock()
-		if err := s.requireMemberProtocolVersion(state.ProtocolVersionProcessDefinitionAllocation); err != nil {
+		if err := s.requireMemberProtocolVersion(ProcessDefinitionAllocationProtocolVersion(allocation)); err != nil {
 			return nil, err
 		}
 		return s.enqueueCommand(ctx, "ProcessDefinitionAllocation", command)

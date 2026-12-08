@@ -179,6 +179,43 @@ func TestWriteProcessDefinitionAllocationRequiresMembersProtocolVersion(t *testi
 	require.NoError(t, allocate())
 }
 
+// TestForgetCommandRequiresTheDeletionProtocolVersion verifies that the
+// leader commits the forgetting of deleted versions only once every member
+// announced the protocol version that introduced it, as a member of the
+// version before refuses the action and its replica would keep what the
+// others forget, and that the command raises the requirement of the log.
+func TestForgetCommandRequiresTheDeletionProtocolVersion(t *testing.T) {
+	s := newBootstrappedTestStore(t)
+	ctx := context.Background()
+	allocation, _, err := s.WriteProcessDefinitionAllocation(ctx, &proto.ProcessDefinitionAllocation{
+		ProcessId: new("order"), Checksum: new("aaa"), TimestampMillis: new(time.Now().UnixMilli()),
+	})
+	require.NoError(t, err)
+	forget := func() error {
+		_, _, err := s.WriteProcessDefinitionAllocation(ctx, &proto.ProcessDefinitionAllocation{
+			Action: proto.ProcessDefinitionAllocation_ACTION_FORGET.Enum(), ProcessId: new("order"), DeletedKeys: []int64{allocation.Key},
+		})
+		return err
+	}
+	require.NoError(t, s.raft.AddNonvoter("peer-1", "127.0.0.1:1", 0, 5*time.Second).Error())
+	require.NoError(t, s.WriteNodeChange(&proto.NodeChange{NodeId: new("peer-1"), ProtocolVersion: new(state.ProtocolVersionProcessDefinitionAllocation)}))
+
+	err = forget()
+	var member *state.MemberProtocolVersionError
+	require.ErrorAs(t, err, &member)
+	assert.Equal(t, state.ProtocolVersionProcessDefinitionDeletion, member.Required)
+	assert.Equal(t, state.ProtocolVersionProcessDefinitionAllocation, member.Reported)
+	assert.Equal(t, allocation, s.ClusterState().ProcessDefinitions["order"].Latest, "nothing was committed")
+
+	require.NoError(t, s.WriteNodeChange(&proto.NodeChange{NodeId: new("peer-1"), ProtocolVersion: new(state.ProtocolVersionProcessDefinitionDeletion)}))
+	require.NoError(t, forget())
+	assert.Zero(t, s.ClusterState().ProcessDefinitions["order"].Latest.Key, "the deleted version is forgotten")
+	assert.Equal(t, state.ProtocolVersionProcessDefinitionDeletion, s.ClusterState().MinProtocolVersion, "the command raised the requirement")
+
+	err = s.Join(&zproto.JoinRequest{Id: new("old-peer"), Address: new("127.0.0.1:2"), Voter: new(false), ProtocolVersion: new(state.ProtocolVersionProcessDefinitionAllocation)})
+	require.ErrorAs(t, err, &member, "a binary which does not know the command cannot join any more")
+}
+
 // TestJoinRequiresTheProtocolVersionTheLogHolds verifies that once the log
 // holds a command, a binary that does not know it can no longer join: it
 // would stop when the log delivers the command. A joining binary announces

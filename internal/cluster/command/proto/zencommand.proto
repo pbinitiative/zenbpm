@@ -157,6 +157,9 @@ message ProcessDefinitionAllocation {
     ACTION_UNKNOWN = 0;
     ACTION_ALLOCATE = 1;
     ACTION_RESET = 3;
+    // ACTION_FORGET drops deleted versions of a process from the registry
+    // (state.ProtocolVersionProcessDefinitionDeletion).
+    ACTION_FORGET = 4;
     // 2 (ACTION_CONFIRM) was used by an unreleased revision of the command.
     reserved 2;
   }
@@ -194,6 +197,10 @@ message ProcessDefinitionAllocation {
   // cluster and be reconciling it.
   string restore_operation_id = 10;
   uint64 restore_epoch = 11;
+  // deleted_keys (ACTION_FORGET) are the keys of the versions of the process
+  // which are deleted: the registry forgets them and the version tags they
+  // carry, so that a later deployment allocates a new version.
+  repeated int64 deleted_keys = 12;
 }
 
 // ObservedProcessDefinition is a definition as it exists on a partition.

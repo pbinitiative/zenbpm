@@ -1284,6 +1284,11 @@ message ArchiveProcessDefinitionRequest {
   // archived_at is the unix millis of the archival. A partition which keeps
   // a later one takes this one: every partition ends with the earliest one.
   int64 archived_at = 3;
+  // mark_only writes the archival mark and retires the start events of the
+  // definition, and neither hands them over nor cancels the instances. The
+  // cluster marks every version of a process first, and archives them fully
+  // only then.
+  bool mark_only = 4;
 }
 
 message ArchiveProcessDefinitionResponse {

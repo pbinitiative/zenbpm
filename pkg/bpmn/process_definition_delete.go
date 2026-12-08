@@ -26,6 +26,11 @@ var ErrProcessDefinitionInUse = errors.New("process definition has process insta
 // definition is stored again, with its subscriptions, so that the deletion can
 // be sent again.
 //
+// The deletion holds archivalMu, which the starts of new instances hold from
+// the check of their definition until their instance is saved
+// (admitInstance), so that no instance is saved between its check for
+// instances and its delete, whether or not the storage enforces foreign keys.
+//
 // A key no definition has is reported with storage.ErrNotFound.
 func (engine *Engine) DeleteProcessDefinition(ctx context.Context, processDefinitionKey int64, ownsSubscriptions bool) error {
 	engine.definitionMu.Lock()
@@ -34,12 +39,15 @@ func (engine *Engine) DeleteProcessDefinition(ctx context.Context, processDefini
 	if err != nil {
 		return fmt.Errorf("failed to find process definition %d to delete: %w", processDefinitionKey, err)
 	}
-	deleted, err := engine.persistence.DeleteProcessDefinition(ctx, processDefinitionKey)
+	deleted, err := engine.deleteProcessDefinitionAdmissionLocked(ctx, processDefinitionKey)
 	if err != nil {
 		return fmt.Errorf("failed to delete process definition %d: %w", processDefinitionKey, err)
 	}
 	if !deleted {
-		return errors.Join(newEngineErrorf("process definition %d (%s) is not deleted: it has process instances", processDefinitionKey, definition.BpmnProcessId), ErrProcessDefinitionInUse)
+		return &engineErrorWithCause{
+			err:   newEngineErrorf("process definition %d (%s) is not deleted: it has process instances", processDefinitionKey, definition.BpmnProcessId),
+			cause: ErrProcessDefinitionInUse,
+		}
 	}
 	if !ownsSubscriptions {
 		return nil
@@ -51,6 +59,14 @@ func (engine *Engine) DeleteProcessDefinition(ctx context.Context, processDefini
 		return fmt.Errorf("process definition %d is not deleted: %w; delete it again", processDefinitionKey, handOverErr)
 	}
 	return nil
+}
+
+// deleteProcessDefinitionAdmissionLocked deletes the definition, unless it has
+// an instance, while no new instance is admitted (archivalMu).
+func (engine *Engine) deleteProcessDefinitionAdmissionLocked(ctx context.Context, processDefinitionKey int64) (bool, error) {
+	engine.archivalMu.Lock()
+	defer engine.archivalMu.Unlock()
+	return engine.persistence.DeleteProcessDefinition(ctx, processDefinitionKey)
 }
 
 // putBackDeletedProcessDefinitionLocked stores the deleted definition again,
@@ -74,11 +90,13 @@ func (engine *Engine) putBackDeletedProcessDefinitionLocked(ctx context.Context,
 
 // handOverToLatestProcessDefinitionLocked registers the definition-level
 // subscriptions of the version which is the latest of the process of the
-// definition now that the definition is deleted or archived. The latest version
-// keeps the subscriptions it holds, so this registers something only where the
+// definition now that the definition is deleted or archived, where the
 // definition was the latest version, as a deployment registers those of the
-// version it deploys (RegisterProcessDefinitionSubscriptions). The caller holds
-// definitionMu.
+// version it deploys (RegisterProcessDefinitionSubscriptions). A newer version
+// keeps the subscriptions it holds, so nothing is registered then: a
+// registration of that version which fails, for instance because its message
+// name is taken, does not stop the deletion or archival of an older version.
+// The caller holds definitionMu.
 func (engine *Engine) handOverToLatestProcessDefinitionLocked(ctx context.Context, definition runtime.ProcessDefinition) error {
 	latest, err := engine.persistence.FindLatestProcessDefinitionById(ctx, definition.BpmnProcessId)
 	if errors.Is(err, storage.ErrNotFound) {
@@ -87,6 +105,10 @@ func (engine *Engine) handOverToLatestProcessDefinitionLocked(ctx context.Contex
 	}
 	if err != nil {
 		return fmt.Errorf("failed to find the latest version of process %s after definition %d: %w", definition.BpmnProcessId, definition.Key, err)
+	}
+	if latest.Version > definition.Version {
+		// the definition was not the latest version of the process
+		return nil
 	}
 	if err := engine.registerProcessDefinitionSubscriptionsLocked(ctx, latest.Key, nil); err != nil {
 		return fmt.Errorf("the subscriptions of definition %d, which takes the place of definition %d as the latest version of process %s, are not registered: %w", latest.Key, definition.Key, definition.BpmnProcessId, err)

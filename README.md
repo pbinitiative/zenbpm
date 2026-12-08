@@ -78,7 +78,7 @@ ZenBPM is built with a modular architecture:
 
 ZenBPM provides both REST and gRPC APIs:
 
-- **REST API**: Documented in OpenAPI format: [specification](/openapi/api.yaml) [documentation](https://pbinitiative.github.io/zenbpm-docusaurus/openapi)
+- **REST API**: Documented in OpenAPI format: [specification](/openapi/api.yaml) [documentation](https://zenbpm.pbinitiative.org/openapi-api)
 - **gRPC API**: Defined in Protocol Buffers format: [specification](/pkg/client/proto/zenbpm.proto)
 
 ## Documentation

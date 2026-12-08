@@ -180,7 +180,7 @@ None and terminate end events take no variable mappings: a `zenbpm:ioMapping` on
 
 :::note[Limitations]
 - Signal, escalation, compensation and cancel end events are not supported, but a deployment containing one is accepted and the event behaves as a none end event. So does an error end event whose `bpmn:errorEventDefinition` has no `id` attribute ([#961](https://github.com/pbinitiative/zenbpm/issues/961)).
-- When the engine is embedded as a Go library and a task handler registered in it for the id of a message end event completes the event's job at once, the path ends, but the instance is not completed even when this was its last path: it stays active, and its event sub processes stay armed. A job completed afterwards with `JobCompleteByKey`, as the REST and gRPC APIs do, is not affected.
+- When the engine is embedded as a Go library and a task handler registered in it for the id of a message end event completes the event's job at once, the path ends, but the instance is not completed even when this was its last path: it stays active, and its event sub processes stay armed. A job completed afterwards with `JobCompleteByKey`, as the REST and gRPC APIs do, is not affected ([#973](https://github.com/pbinitiative/zenbpm/issues/973)).
 :::
 
 ### Terminate end event

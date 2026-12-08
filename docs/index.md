@@ -1,15 +1,17 @@
 ---
+title: "ZenBPM: open-source BPMN and DMN engine in Go"
+description: "ZenBPM is an open-source BPMN 2.0 and DMN engine written in Go, with REST and gRPC APIs, Go and Java clients, and durable storage on rqlite."
 sidebar_position: 1
 sidebar_label: Introduction
 ---
 
 # ZenBPM - Go BPMN Engine
 
-ZenBPM is a next-generation Business Process Management (BPM) engine written in Go, designed to execute BPMN 2.0 process
-definitions.
+ZenBPM is a next-generation, open-source Business Process Management (BPM) engine written in Go. It executes BPMN 2.0 processes and DMN decisions, runs as a server with REST and gRPC APIs, and stores its state durably in rqlite. It is dual-licensed under AGPL-3.0-or-later or a commercial Enterprise license.
 
-It provides a lightweight, cloud-ready platform for defining, deploying, and executing business processes with minimal
-overhead and maximum flexibility.
+It provides a lightweight, cloud-ready platform for defining, deploying, and executing business processes with minimal overhead and maximum flexibility.
+
+ZenBPM 1.0, released in February 2026, was the first stable version. The [release notes](/blog/tags/release) list what changed in each version since.
 
 ## What is BPMN?
 
@@ -19,23 +21,18 @@ Business Process Model and Notation (BPMN) is a graphical representation for spe
 
 - **Cloud-Native Architecture**: Designed for cloud environments with containerization and orchestration support
 - **Lightweight Design**: Minimal resource footprint with fast startup time and efficient execution
-- **BPMN 2.0 Support**: Execute standard BPMN 2.0 process definitions
+- **BPMN 2.0 Support**: Executes standard BPMN 2.0 processes, including subprocesses, call activities, multi-instance activities, and timer, message and error events ([supported elements](reference/bpmn/supported-elements/index.mdx))
+- **DMN Support**: Evaluates decision tables, literal expressions and decision requirements graphs, on their own or from business rule tasks ([supported elements](reference/dmn/supported-elements/index.md))
+- **Job Workers**: Workers pick up jobs over gRPC or REST, with retries, backoff and job locks, and official [Go and Java clients](static/client-libraries.md) are available
 - **REST API**: Comprehensive REST API for process management
 - **gRPC Interface**: High-performance gRPC interface for system integration
 - **Distributed Architecture**: Support for clustering and distributed execution
-- **Process Elements Support**:
-  - Start and End Events
-  - Service Tasks
-  - User Tasks - handled as Service Tasks
-  - Exclusive Gateways
-  - Inclusive Gateways
-  - Parallel Gateways
-  - Event-Based Gateways
-  - Intermediate Catch and Throw Events
 - **Persistence**: Durable state storage using rqlite
 - **Observability**: Integrated with OpenTelemetry for tracing and metrics
 
 ## Running ZenBPM
+
+New to ZenBPM? Start with [Getting Started](/category/getting-started).
 
 ### Installation
 

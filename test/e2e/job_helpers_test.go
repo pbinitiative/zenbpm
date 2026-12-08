@@ -237,3 +237,14 @@ func waitForActiveJobByType(t testing.TB, jobType string) zenclient.Job {
 	assert.Equal(t, zenclient.JobStateActive, job.State)
 	return job
 }
+
+// assertJobCompletionRefused asserts that a job which no longer waits for a worker cannot be completed.
+func assertJobCompletionRefused(t testing.TB, jobKey int64, expectedMessage string) {
+	t.Helper()
+
+	response, err := app.restClient.CompleteJobWithResponse(t.Context(), jobKey, zenclient.CompleteJobJSONRequestBody{})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusConflict, response.StatusCode(), "unexpected complete job response: %s body: %s", response.Status(), string(response.Body))
+	require.NotNil(t, response.JSON409)
+	require.Contains(t, response.JSON409.Message, expectedMessage)
+}

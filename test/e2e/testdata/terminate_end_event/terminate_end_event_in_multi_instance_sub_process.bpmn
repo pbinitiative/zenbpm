@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_terminate_end_event_in_multi_instance_sub_process" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="terminate_end_event_in_multi_instance_sub_process" isExecutable="true">
+    <bpmn:startEvent id="start_event">
+      <bpmn:outgoing>flow_to_multi_instance_sub_process</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="flow_to_multi_instance_sub_process" sourceRef="start_event" targetRef="multi_instance_sub_process" />
+    <bpmn:subProcess id="multi_instance_sub_process">
+      <bpmn:incoming>flow_to_multi_instance_sub_process</bpmn:incoming>
+      <bpmn:outgoing>flow_to_after_multi_instance_task</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics isSequential="false">
+        <bpmn:extensionElements>
+          <zenbpm:loopCharacteristics inputCollection="=items" inputElement="item" />
+        </bpmn:extensionElements>
+      </bpmn:multiInstanceLoopCharacteristics>
+      <bpmn:startEvent id="iteration_start">
+        <bpmn:outgoing>flow_to_iteration_fork</bpmn:outgoing>
+      </bpmn:startEvent>
+      <bpmn:sequenceFlow id="flow_to_iteration_fork" sourceRef="iteration_start" targetRef="iteration_fork" />
+      <bpmn:parallelGateway id="iteration_fork">
+        <bpmn:incoming>flow_to_iteration_fork</bpmn:incoming>
+        <bpmn:outgoing>flow_to_iteration_waiting_task</bpmn:outgoing>
+        <bpmn:outgoing>flow_to_iteration_trigger_terminate</bpmn:outgoing>
+      </bpmn:parallelGateway>
+      <bpmn:sequenceFlow id="flow_to_iteration_waiting_task" sourceRef="iteration_fork" targetRef="iteration_waiting_task" />
+      <bpmn:serviceTask id="iteration_waiting_task">
+        <bpmn:extensionElements>
+          <zenbpm:taskDefinition type="terminate-end-event-e2e-iteration-waiting" />
+        </bpmn:extensionElements>
+        <bpmn:incoming>flow_to_iteration_waiting_task</bpmn:incoming>
+        <bpmn:outgoing>flow_to_iteration_waiting_task_end</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:sequenceFlow id="flow_to_iteration_waiting_task_end" sourceRef="iteration_waiting_task" targetRef="iteration_waiting_task_end" />
+      <bpmn:endEvent id="iteration_waiting_task_end">
+        <bpmn:incoming>flow_to_iteration_waiting_task_end</bpmn:incoming>
+      </bpmn:endEvent>
+      <bpmn:sequenceFlow id="flow_to_iteration_trigger_terminate" sourceRef="iteration_fork" targetRef="iteration_trigger_terminate" />
+      <bpmn:serviceTask id="iteration_trigger_terminate">
+        <bpmn:extensionElements>
+          <zenbpm:taskDefinition type="terminate-end-event-e2e-iteration-trigger" />
+        </bpmn:extensionElements>
+        <bpmn:incoming>flow_to_iteration_trigger_terminate</bpmn:incoming>
+        <bpmn:outgoing>flow_to_iteration_terminate_end</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:sequenceFlow id="flow_to_iteration_terminate_end" sourceRef="iteration_trigger_terminate" targetRef="iteration_terminate_end" />
+      <bpmn:endEvent id="iteration_terminate_end">
+        <bpmn:incoming>flow_to_iteration_terminate_end</bpmn:incoming>
+        <bpmn:terminateEventDefinition id="iteration_terminate_end_definition" />
+      </bpmn:endEvent>
+    </bpmn:subProcess>
+    <bpmn:sequenceFlow id="flow_to_after_multi_instance_task" sourceRef="multi_instance_sub_process" targetRef="after_multi_instance_task" />
+    <bpmn:serviceTask id="after_multi_instance_task">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="terminate-end-event-e2e-after-scope" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_after_multi_instance_task</bpmn:incoming>
+      <bpmn:outgoing>flow_to_end_event</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="flow_to_end_event" sourceRef="after_multi_instance_task" targetRef="end_event" />
+    <bpmn:endEvent id="end_event">
+      <bpmn:incoming>flow_to_end_event</bpmn:incoming>
+    </bpmn:endEvent>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_terminate_end_event_in_multi_instance_sub_process">
+    <bpmndi:BPMNPlane id="BPMNPlane_terminate_end_event_in_multi_instance_sub_process" bpmnElement="terminate_end_event_in_multi_instance_sub_process">
+      <bpmndi:BPMNShape id="start_event_di" bpmnElement="start_event">
+        <dc:Bounds x="57" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="multi_instance_sub_process_di" bpmnElement="multi_instance_sub_process" isExpanded="true">
+        <dc:Bounds x="175" y="30" width="700" height="360" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="after_multi_instance_task_di" bpmnElement="after_multi_instance_task">
+        <dc:Bounds x="925" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_event_di" bpmnElement="end_event">
+        <dc:Bounds x="1107" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flow_to_multi_instance_sub_process_di" bpmnElement="flow_to_multi_instance_sub_process">
+        <di:waypoint x="93" y="70" />
+        <di:waypoint x="175" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_after_multi_instance_task_di" bpmnElement="flow_to_after_multi_instance_task">
+        <di:waypoint x="875" y="70" />
+        <di:waypoint x="925" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_end_event_di" bpmnElement="flow_to_end_event">
+        <di:waypoint x="1025" y="70" />
+        <di:waypoint x="1107" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="iteration_start_di" bpmnElement="iteration_start">
+        <dc:Bounds x="282" y="122" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="iteration_fork_di" bpmnElement="iteration_fork">
+        <dc:Bounds x="425" y="115" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="iteration_waiting_task_di" bpmnElement="iteration_waiting_task">
+        <dc:Bounds x="550" y="100" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="iteration_waiting_task_end_di" bpmnElement="iteration_waiting_task_end">
+        <dc:Bounds x="732" y="122" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="iteration_trigger_terminate_di" bpmnElement="iteration_trigger_terminate">
+        <dc:Bounds x="550" y="240" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="iteration_terminate_end_di" bpmnElement="iteration_terminate_end">
+        <dc:Bounds x="732" y="262" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flow_to_iteration_fork_di" bpmnElement="flow_to_iteration_fork">
+        <di:waypoint x="318" y="140" />
+        <di:waypoint x="425" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_iteration_waiting_task_di" bpmnElement="flow_to_iteration_waiting_task">
+        <di:waypoint x="475" y="140" />
+        <di:waypoint x="550" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_iteration_trigger_terminate_di" bpmnElement="flow_to_iteration_trigger_terminate">
+        <di:waypoint x="450" y="165" />
+        <di:waypoint x="450" y="280" />
+        <di:waypoint x="550" y="280" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_iteration_waiting_task_end_di" bpmnElement="flow_to_iteration_waiting_task_end">
+        <di:waypoint x="650" y="140" />
+        <di:waypoint x="732" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_iteration_terminate_end_di" bpmnElement="flow_to_iteration_terminate_end">
+        <di:waypoint x="650" y="280" />
+        <di:waypoint x="732" y="280" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

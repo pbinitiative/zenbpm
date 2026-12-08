@@ -52,7 +52,7 @@ Message events let a process react to or produce **messages** — named payloads
 
 ## Usage in BPMN
 
-Every message event references a `bpmn:message` definition through the `messageRef` attribute of its `bpmn:messageEventDefinition`. Everything else depends on the direction: **catching** events subscribe to messages published to the engine, while **throwing** events are executed as jobs.
+Every message event carries a `bpmn:messageEventDefinition`, whose `messageRef` attribute references a `bpmn:message` definition. Catching events need it to know which message to wait for; throwing events may omit it. Everything else depends on the direction: **catching** events subscribe to messages published to the engine, while **throwing** events are executed as jobs.
 
 ### Catching message events
 
@@ -97,7 +97,7 @@ To the engine, a throwing message event **is simply a job** — its execution is
 
 | Markup                                                | Attribute          | Required | Description                                                                                                                                        |
 | ----------------------------------------------------- | ------------------ | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bpmn:messageEventDefinition`                         | `messageRef`       | yes      | Marks the event as a message event and documents which message it represents. The engine does not evaluate the referenced message — it only matters to the modeler and the worker. |
+| `bpmn:messageEventDefinition`                         | `messageRef`       | no       | The element itself is required: it marks the event as a message event. Its `messageRef` documents which message the event represents; the engine does not evaluate it — it only matters to the modeler and the worker. |
 | `zenbpm:taskDefinition`                               | `type`             | yes      | The job type. The engine creates a job of this type when the token arrives; workers subscribe to this type to receive the job.                     |
 | `zenbpm:taskDefinition`                               | `retries`, `retryBackoff` | no | Attempts and backoff of the job when its worker fails it without an error code, as for a [Service task](../activities/tasks/service-task.md#usage-in-bpmn). |
 | `zenbpm:ioMapping` → `zenbpm:input` / `zenbpm:output` | `source`, `target` | no       | Maps variables into the job and the job's result back to the process, following the same rules as activities. See [Variables](../../variable-mapping.md). |
@@ -106,8 +106,10 @@ Execution flow:
 
 1. A token arrives at the event and the engine creates a job with the configured `type`; input mappings determine the variables the worker sees.
 2. A worker activates the job, sends the message, and completes the job.
-3. Output mappings propagate the worker's result following the activity rules — **without output mappings, nothing is propagated**.
+3. Output mappings propagate the worker's result following the activity rules — **without output mappings, nothing is propagated**. Their expressions can read the variables the input mappings prepared for the job, next to the worker's result.
 4. The token continues along the outgoing flow (intermediate throw event) or the path ends (message end event).
+
+The token waits at the event while the job is open. If the worker fails the job without an error code and no retries are left, an incident is raised and the token keeps waiting. A failure with an error code throws a BPMN error instead, which an [error boundary event or error event sub process](./error-events.md) of an enclosing scope can catch; uncaught, it raises an incident as well.
 
 #### Message intermediate throw event
 
@@ -115,7 +117,7 @@ Sends the message and continues: once the worker completes the job, the token mo
 
 #### Message end event
 
-Identical to the message intermediate throw event, except that the path ends once the job completes: a worker sends the message, then the token is consumed.
+Identical to the message intermediate throw event, except that the path ends once the job completes: a worker sends the message, then the token is consumed. Until then the path has not ended. Once a worker has completed the job, the process instance completes if this was the last path still running (see [End events](./index.mdx#end-events), which also lists a limitation for task handlers registered in an embedded engine). Completing the job never cancels other paths; use a [terminate end event](./index.mdx#terminate-end-event) for that.
 
 ## Related documentation
 

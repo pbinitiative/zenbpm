@@ -111,6 +111,15 @@ Green icons are supported and link to their documentation.
       <td></td>
       <td><img className="bpmn-unsupported" src={require('!url-loader!../../../assets/bpmn/events/compensation-end.svg').default} alt="Compensation End Event" /></td>
     </tr>
+    <tr>
+      <td>Terminate</td>
+      <td></td>
+      <td></td>
+      <td></td>
+      <td></td>
+      <td></td>
+      <td><a href="#terminate-end-event"><img className="bpmn-supported" src={require('!url-loader!../../../assets/bpmn/events/terminate-end-event.svg').default} alt="Terminate End Event" /></a></td>
+    </tr>
   </tbody>
 </table>
 
@@ -156,14 +165,48 @@ Boundary events can be attached to Service tasks, Send tasks, User tasks, Busine
 
 ## End events
 
-An end event marks the completion of a process path. It has no outgoing sequence flows and is rendered as a thick single-line circle. A process may have multiple end events; the process instance completes once all of its active tokens have reached one.
+An end event marks the completion of a process path. It has no outgoing sequence flows and is rendered as a thick single-line circle. A process may have multiple end events.
 
 What happens when the token arrives depends on the type:
 
-- **None end event** — the path simply ends without producing any result.
-- **[Message end event](./message-events.md#message-end-event)** — a message is sent before the path ends.
+- **None end event** — the token completes and the path ends without producing any result.
+- **[Message end event](./message-events.md#message-end-event)** — a job is created; once a worker has sent the message and completed the job, the path ends.
 - **[Error end event](./error-events.md#error-end-event)** — the path ends by throwing a BPMN error that an error boundary event on an enclosing scope can catch.
-- **Terminate end event** (thick circle with a filled dot) — the entire process instance is cancelled immediately: all remaining tokens, active jobs, subscriptions, and called child instances are terminated, regardless of other active paths.
+- **[Terminate end event](#terminate-end-event)** (thick circle with a filled dot) — the path ends and everything else still running in the same scope is cancelled at once.
+
+A path that ends does not end the process instance by itself. The instance completes when nothing else keeps it alive: no other active token, no job waiting for a worker, no token waiting for a message, and no active child instance of a sub process, call activity, multi-instance activity or running event sub process. When a none or message end event completes the instance, the message subscriptions of its [event sub processes](../activities/event-sub-process.md) are terminated and their timers withdrawn, so a message or timer arriving later no longer starts them. An instance completed by the end of a running event sub process currently keeps them armed ([#963](https://github.com/pbinitiative/zenbpm/issues/963)).
+
+None and terminate end events take no variable mappings: a `zenbpm:ioMapping` on them is ignored. End events cannot carry [execution listeners](../../execution-listeners.md#what-a-deployment-refuses); a deployment with one is refused.
+
+:::note[Limitations]
+- Signal, escalation, compensation and cancel end events are not supported, but a deployment containing one is accepted and the event behaves as a none end event. So does an error end event whose `bpmn:errorEventDefinition` has no `id` attribute ([#961](https://github.com/pbinitiative/zenbpm/issues/961)).
+- When the engine is embedded as a Go library and a task handler registered in it for the id of a message end event completes the event's job at once, the path ends, but the instance is not completed even when this was its last path: it stays active, and its event sub processes stay armed. A job completed afterwards with `JobCompleteByKey`, as the REST and gRPC APIs do, is not affected ([#973](https://github.com/pbinitiative/zenbpm/issues/973)).
+:::
+
+### Terminate end event
+
+A terminate end event ends its scope immediately, regardless of other active paths. The token that reaches it completes, and everything else still running in that scope is cancelled:
+
+| Still running                                                                                                       | What happens to it                                                                                                              |
+| ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Other tokens                                                                                                        | Cancelled. The history entries of the elements they were waiting at are completed; the history has no separate cancelled state. |
+| Jobs waiting for a worker, including failed jobs that raised an incident                                            | Terminated. Completing them afterwards is refused with `409 Conflict`.                                                          |
+| Message subscriptions of catch events, receive tasks, boundary events, event-based gateways and event sub processes | Terminated. A message published for them is no longer correlated.                                                               |
+| Timers of catch events, boundary events, event-based gateways and event sub processes                               | Withdrawn.                                                                                                                      |
+| Error boundary event subscriptions                                                                                  | Withdrawn.                                                                                                                      |
+| Open incidents                                                                                                      | Resolved.                                                                                                                       |
+| Child instances of sub processes, call activities and multi-instance activities                                     | Terminated, together with everything they hold.                                                                                 |
+
+The process instance then ends **COMPLETED**, not TERMINATED: reaching a terminate end event is a regular way for the process to finish, unlike cancelling the instance through the API. The table and the COMPLETED state describe the normal outcome; the known limitations are listed below.
+
+The scope is the instance the terminate end event belongs to. Inside a [Sub process](../activities/sub-process.md), a process started by a [Call activity](../activities/call-activity.md), or one iteration of a [multi-instance](../activities/activity-multi-instance.md) Sub process, only that scope ends: the sub process, called process or iteration completes, the other iterations and the parent's other paths keep running, and the parent token leaves the Sub process or Call activity along its outgoing flow as it would after a none end event.
+
+:::note[Limitations]
+- A non-interrupting [event sub process](../activities/event-sub-process.md) that is running when the terminate end event is reached can be left active ([#960](https://github.com/pbinitiative/zenbpm/issues/960)).
+- When another path raises an incident in the same step in which the terminate end event is reached, the instance ends FAILED although its tokens are cancelled and the incident is resolved ([#962](https://github.com/pbinitiative/zenbpm/issues/962)).
+- If cancelling the rest of the scope fails, the error is not reported and the instance still ends COMPLETED ([#958](https://github.com/pbinitiative/zenbpm/issues/958)).
+- Incidents that were already resolved get their resolution time overwritten with the time of the terminate ([#959](https://github.com/pbinitiative/zenbpm/issues/959)).
+:::
 
 ## Variables
 
@@ -178,6 +221,7 @@ Events handle variables differently from activities. The event type determines w
 | Timer boundary events                                                                             | `zenbpm:output`   | Carry no payload. When the timer fires, mappings evaluate against the containing process scope and propagate mapped values to it. Without mappings, variables remain unchanged. |
 | Timer intermediate catch events                                                                   | —                 | Carry no payload and do not apply output mappings; process variables remain unchanged, including when the timer follows an event-based gateway. |
 | Link throw and catch events                                                                       | `zenbpm:output`   | Carry no payload. Each event can derive or overwrite process variables; the catch event can read values mapped by the throw event. Without mappings, variables remain unchanged. |
+| None and terminate end events                                                                     | —                 | Carry no payload and apply no mappings; process variables remain unchanged. |
 
 See [Variables](../../variable-mapping.md) for the full propagation rules.
 
@@ -189,7 +233,7 @@ See [Variables](../../variable-mapping.md) for the full propagation rules.
 
 ## XML example
 
-The events with no configuration beyond their definition: a none start event, a none end event, and a terminate end event cancelling the whole instance on an alternative path:
+The events with no configuration beyond their definition: a none start event, a none end event, and a terminate end event that completes the instance on an alternative path and cancels whatever else is still running:
 
 ```xml
 <bpmn:startEvent id="Start_Order" name="Order placed">

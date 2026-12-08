@@ -1039,15 +1039,27 @@ func (s *Server) runOnLedDefinitionPartition(
 	if err == nil {
 		return nil
 	}
-	if isErrNotFound(err) {
-		// only a definition deleted meanwhile is not found, which the caller
-		// takes for a partition with nothing to change; anything else the
-		// change did not find fails it
-		if _, findErr := partitionNode.DB.FindProcessDefinitionByKey(ctx, key); findErr == nil {
-			return partition.Failure(err)
-		}
+	return changedDefinitionError(err, func() error {
+		_, findErr := partitionNode.DB.FindProcessDefinitionByKey(ctx, key)
+		return findErr
+	})
+}
+
+// changedDefinitionError classifies a failed change of a definition which was
+// found before the change. The caller takes a definition which is not found
+// for a partition with nothing to change, so a change which did not find
+// something is not found only where findDefinition confirms that the
+// definition is gone, deleted meanwhile. Otherwise the change failed, also
+// where the lookup cannot tell.
+func changedDefinitionError(err error, findDefinition func() error) *zenerr.ZenError {
+	if !isErrNotFound(err) {
+		return processDefinitionChangeError(err)
 	}
-	return processDefinitionChangeError(err)
+	findErr := findDefinition()
+	if isErrNotFound(findErr) {
+		return zenerr.NotFound(err)
+	}
+	return partition.Failure(errors.Join(err, findErr))
 }
 
 // processDefinitionChangeError classifies a failed deletion or archival of a

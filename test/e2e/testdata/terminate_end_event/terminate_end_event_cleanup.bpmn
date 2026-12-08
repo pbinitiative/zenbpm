@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_terminate_end_event_cleanup" targetNamespace="http://bpmn.io/schema/bpmn">
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_terminate_end_event_cleanup" targetNamespace="http://bpmn.io/schema/bpmn">
   <bpmn:process id="terminate_end_event_cleanup" isExecutable="true">
     <bpmn:startEvent id="start_event">
       <bpmn:outgoing>flow_to_fork</bpmn:outgoing>
@@ -244,4 +244,261 @@
     </bpmn:extensionElements>
   </bpmn:message>
   <bpmn:error id="terminate_cleanup_error" name="terminate-cleanup-error" errorCode="terminate-cleanup" />
+  <bpmndi:BPMNDiagram id="BPMNDiagram_terminate_end_event_cleanup">
+    <bpmndi:BPMNPlane id="BPMNPlane_terminate_end_event_cleanup" bpmnElement="terminate_end_event_cleanup">
+      <bpmndi:BPMNShape id="start_event_di" bpmnElement="start_event">
+        <dc:Bounds x="57" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="fork_di" bpmnElement="fork">
+        <dc:Bounds x="500" y="45" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="pending_service_task_di" bpmnElement="pending_service_task">
+        <dc:Bounds x="625" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="service_task_message_boundary_di" bpmnElement="service_task_message_boundary">
+        <dc:Bounds x="657" y="92" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="service_task_end_di" bpmnElement="service_task_end">
+        <dc:Bounds x="1257" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="service_task_message_boundary_end_di" bpmnElement="service_task_message_boundary_end">
+        <dc:Bounds x="1257" y="192" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="message_event_sub_process_di" bpmnElement="message_event_sub_process" isExpanded="true">
+        <dc:Bounds x="25" y="310" width="400" height="220" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="pending_user_task_di" bpmnElement="pending_user_task">
+        <dc:Bounds x="625" y="310" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="user_task_timer_boundary_di" bpmnElement="user_task_timer_boundary">
+        <dc:Bounds x="657" y="372" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="user_task_end_di" bpmnElement="user_task_end">
+        <dc:Bounds x="1257" y="332" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="user_task_timer_boundary_end_di" bpmnElement="user_task_timer_boundary_end">
+        <dc:Bounds x="1257" y="612" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="timer_event_sub_process_di" bpmnElement="timer_event_sub_process" isExpanded="true">
+        <dc:Bounds x="25" y="730" width="400" height="220" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="waiting_message_catch_di" bpmnElement="waiting_message_catch">
+        <dc:Bounds x="657" y="752" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="message_catch_end_di" bpmnElement="message_catch_end">
+        <dc:Bounds x="1257" y="752" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="waiting_timer_catch_di" bpmnElement="waiting_timer_catch">
+        <dc:Bounds x="657" y="1032" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="timer_catch_end_di" bpmnElement="timer_catch_end">
+        <dc:Bounds x="1257" y="1032" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="failing_task_di" bpmnElement="failing_task">
+        <dc:Bounds x="625" y="1150" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="failing_task_end_di" bpmnElement="failing_task_end">
+        <dc:Bounds x="1257" y="1172" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="child_sub_process_di" bpmnElement="child_sub_process" isExpanded="true">
+        <dc:Bounds x="625" y="1290" width="550" height="220" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="sub_process_error_boundary_di" bpmnElement="sub_process_error_boundary">
+        <dc:Bounds x="882" y="1492" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="child_sub_process_end_di" bpmnElement="child_sub_process_end">
+        <dc:Bounds x="1257" y="1312" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="sub_process_error_boundary_end_di" bpmnElement="sub_process_error_boundary_end">
+        <dc:Bounds x="1257" y="1592" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="waiting_receive_task_di" bpmnElement="waiting_receive_task">
+        <dc:Bounds x="625" y="1710" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="receive_task_end_di" bpmnElement="receive_task_end">
+        <dc:Bounds x="1257" y="1732" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="event_gateway_di" bpmnElement="event_gateway">
+        <dc:Bounds x="650" y="1865" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gateway_message_catch_di" bpmnElement="gateway_message_catch">
+        <dc:Bounds x="1257" y="1872" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gateway_message_end_di" bpmnElement="gateway_message_end">
+        <dc:Bounds x="1407" y="1872" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="waiting_message_end_di" bpmnElement="waiting_message_end">
+        <dc:Bounds x="657" y="2012" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gateway_timer_catch_di" bpmnElement="gateway_timer_catch">
+        <dc:Bounds x="1257" y="2012" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gateway_timer_end_di" bpmnElement="gateway_timer_end">
+        <dc:Bounds x="1407" y="2012" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="trigger_terminate_di" bpmnElement="trigger_terminate">
+        <dc:Bounds x="625" y="2130" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="terminate_end_di" bpmnElement="terminate_end">
+        <dc:Bounds x="1257" y="2152" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flow_to_fork_di" bpmnElement="flow_to_fork">
+        <di:waypoint x="93" y="70" />
+        <di:waypoint x="500" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_service_task_di" bpmnElement="flow_to_service_task">
+        <di:waypoint x="550" y="70" />
+        <di:waypoint x="625" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_user_task_di" bpmnElement="flow_to_user_task">
+        <di:waypoint x="525" y="95" />
+        <di:waypoint x="525" y="350" />
+        <di:waypoint x="625" y="350" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_message_catch_di" bpmnElement="flow_to_message_catch">
+        <di:waypoint x="525" y="95" />
+        <di:waypoint x="525" y="770" />
+        <di:waypoint x="657" y="770" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_timer_catch_di" bpmnElement="flow_to_timer_catch">
+        <di:waypoint x="525" y="95" />
+        <di:waypoint x="525" y="1050" />
+        <di:waypoint x="657" y="1050" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_failing_task_di" bpmnElement="flow_to_failing_task">
+        <di:waypoint x="525" y="95" />
+        <di:waypoint x="525" y="1190" />
+        <di:waypoint x="625" y="1190" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_sub_process_di" bpmnElement="flow_to_sub_process">
+        <di:waypoint x="525" y="95" />
+        <di:waypoint x="525" y="1400" />
+        <di:waypoint x="625" y="1400" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_receive_task_di" bpmnElement="flow_to_receive_task">
+        <di:waypoint x="525" y="95" />
+        <di:waypoint x="525" y="1750" />
+        <di:waypoint x="625" y="1750" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_event_gateway_di" bpmnElement="flow_to_event_gateway">
+        <di:waypoint x="525" y="95" />
+        <di:waypoint x="525" y="1890" />
+        <di:waypoint x="650" y="1890" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_message_end_di" bpmnElement="flow_to_message_end">
+        <di:waypoint x="525" y="95" />
+        <di:waypoint x="525" y="2030" />
+        <di:waypoint x="657" y="2030" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_trigger_terminate_di" bpmnElement="flow_to_trigger_terminate">
+        <di:waypoint x="525" y="95" />
+        <di:waypoint x="525" y="2170" />
+        <di:waypoint x="625" y="2170" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_from_service_task_di" bpmnElement="flow_from_service_task">
+        <di:waypoint x="725" y="70" />
+        <di:waypoint x="1257" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_from_service_task_message_boundary_di" bpmnElement="flow_from_service_task_message_boundary">
+        <di:waypoint x="675" y="128" />
+        <di:waypoint x="675" y="210" />
+        <di:waypoint x="1257" y="210" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_from_user_task_di" bpmnElement="flow_from_user_task">
+        <di:waypoint x="725" y="350" />
+        <di:waypoint x="1257" y="350" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_from_user_task_timer_boundary_di" bpmnElement="flow_from_user_task_timer_boundary">
+        <di:waypoint x="675" y="408" />
+        <di:waypoint x="675" y="630" />
+        <di:waypoint x="1257" y="630" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_from_message_catch_di" bpmnElement="flow_from_message_catch">
+        <di:waypoint x="693" y="770" />
+        <di:waypoint x="1257" y="770" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_from_timer_catch_di" bpmnElement="flow_from_timer_catch">
+        <di:waypoint x="693" y="1050" />
+        <di:waypoint x="1257" y="1050" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_from_failing_task_di" bpmnElement="flow_from_failing_task">
+        <di:waypoint x="725" y="1190" />
+        <di:waypoint x="1257" y="1190" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_from_sub_process_di" bpmnElement="flow_from_sub_process">
+        <di:waypoint x="1175" y="1330" />
+        <di:waypoint x="1257" y="1330" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_from_sub_process_error_boundary_di" bpmnElement="flow_from_sub_process_error_boundary">
+        <di:waypoint x="900" y="1528" />
+        <di:waypoint x="900" y="1610" />
+        <di:waypoint x="1257" y="1610" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_from_receive_task_di" bpmnElement="flow_from_receive_task">
+        <di:waypoint x="725" y="1750" />
+        <di:waypoint x="1257" y="1750" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_gateway_message_catch_di" bpmnElement="flow_to_gateway_message_catch">
+        <di:waypoint x="700" y="1890" />
+        <di:waypoint x="1257" y="1890" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_gateway_timer_catch_di" bpmnElement="flow_to_gateway_timer_catch">
+        <di:waypoint x="700" y="1890" />
+        <di:waypoint x="750" y="1890" />
+        <di:waypoint x="750" y="1960" />
+        <di:waypoint x="1200" y="1960" />
+        <di:waypoint x="1200" y="2030" />
+        <di:waypoint x="1257" y="2030" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_from_gateway_message_catch_di" bpmnElement="flow_from_gateway_message_catch">
+        <di:waypoint x="1293" y="1890" />
+        <di:waypoint x="1407" y="1890" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_from_gateway_timer_catch_di" bpmnElement="flow_from_gateway_timer_catch">
+        <di:waypoint x="1293" y="2030" />
+        <di:waypoint x="1407" y="2030" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_terminate_end_di" bpmnElement="flow_to_terminate_end">
+        <di:waypoint x="725" y="2170" />
+        <di:waypoint x="1257" y="2170" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="timer_event_sub_process_start_di" bpmnElement="timer_event_sub_process_start">
+        <dc:Bounds x="132" y="822" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="timer_event_sub_process_end_di" bpmnElement="timer_event_sub_process_end">
+        <dc:Bounds x="282" y="822" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flow_to_timer_event_sub_process_end_di" bpmnElement="flow_to_timer_event_sub_process_end">
+        <di:waypoint x="168" y="840" />
+        <di:waypoint x="282" y="840" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="message_event_sub_process_start_di" bpmnElement="message_event_sub_process_start">
+        <dc:Bounds x="132" y="402" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="message_event_sub_process_end_di" bpmnElement="message_event_sub_process_end">
+        <dc:Bounds x="282" y="402" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flow_to_message_event_sub_process_end_di" bpmnElement="flow_to_message_event_sub_process_end">
+        <di:waypoint x="168" y="420" />
+        <di:waypoint x="282" y="420" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="sub_process_start_di" bpmnElement="sub_process_start">
+        <dc:Bounds x="732" y="1382" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="sub_process_pending_task_di" bpmnElement="sub_process_pending_task">
+        <dc:Bounds x="850" y="1360" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="sub_process_end_di" bpmnElement="sub_process_end">
+        <dc:Bounds x="1032" y="1382" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flow_to_sub_process_task_di" bpmnElement="flow_to_sub_process_task">
+        <di:waypoint x="768" y="1400" />
+        <di:waypoint x="850" y="1400" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_from_sub_process_task_di" bpmnElement="flow_from_sub_process_task">
+        <di:waypoint x="950" y="1400" />
+        <di:waypoint x="1032" y="1400" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
 </bpmn:definitions>

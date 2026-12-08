@@ -14,63 +14,8 @@ import (
 
 func TestTerminateEndEventFlow(t *testing.T) {
 	t.Run("A terminate end event cleans up every job, subscription, timer, incident and child instance", func(t *testing.T) {
-		// Every kind of wait runs in its own branch of the cleanup fixture: service, user and message end
-		// event jobs, a failed job with its incident, message and timer catch and boundary events, a receive
-		// task, an event-based gateway, armed event sub processes and an embedded sub process.
-		correlationKey := uniqueEndEventCorrelationKey("terminate-cleanup")
-		definitionKey := deployTestDataProcessDefinitionKey(t, terminateEndEventCleanupPath)
-		variables := map[string]any{"correlationKey": correlationKey}
-		instance := createProcessInstanceWithVariables(t, definitionKey, variables)
-		t.Cleanup(func() {
-			cleanupOwnedProcessInstance(t, instance.Key)
-		})
-
-		// Every branch waits before the terminate end event is reached.
-		serviceJob := waitForProcessInstanceActiveJobByElementId(t, instance.Key, "pending_service_task")
-		userJob := waitForProcessInstanceActiveJobByElementId(t, instance.Key, "pending_user_task")
-		failingJob := waitForProcessInstanceActiveJobByElementId(t, instance.Key, "failing_task")
-		child := waitForChildProcessInstance(t, instance.Key, 0)
-		childJob := waitForProcessInstanceActiveJobByElementId(t, child.Key, "sub_process_pending_task")
-		// A message boundary subscription is reported on the activity it is attached to.
-		assertMessageSubscriptionState(t, instance.Key, "pending_service_task", zenclient.EventSubscriptionStateActive)
-		assertMessageSubscriptionState(t, instance.Key, "waiting_message_catch", zenclient.EventSubscriptionStateActive)
-		assertTimerSubscriptionState(t, instance.Key, "user_task_timer_boundary", zenclient.EventSubscriptionStateActive)
-		assertTimerSubscriptionState(t, instance.Key, "waiting_timer_catch", zenclient.EventSubscriptionStateActive)
-		assertProcessInstanceErrorSubscriptionCount(t, instance.Key, 1, 0)
-		assertErrorSubscriptionState(t, instance.Key, "child_sub_process", zenclient.EventSubscriptionStateActive)
-		messageEndJob := waitForProcessInstanceActiveJobByElementId(t, instance.Key, "waiting_message_end")
-		assertMessageSubscriptionState(t, instance.Key, "waiting_receive_task", zenclient.EventSubscriptionStateActive)
-		assertMessageSubscriptionState(t, instance.Key, "gateway_message_catch", zenclient.EventSubscriptionStateActive)
-		assertTimerSubscriptionState(t, instance.Key, "gateway_timer_catch", zenclient.EventSubscriptionStateActive)
-		// The event sub processes are armed, but not started.
-		assertMessageSubscriptionState(t, instance.Key, "message_event_sub_process_start", zenclient.EventSubscriptionStateActive)
-		assertTimerSubscriptionState(t, instance.Key, "timer_event_sub_process_start", zenclient.EventSubscriptionStateActive)
-
-		// A job failed without retries left raises an incident and keeps its token waiting.
-		failJob(t, failingJob.Key, nil, nil)
-		waitForProcessInstanceJobByElementId(t, instance.Key, "failing_task", public.JobStateFailed)
-		require.EventuallyWithT(t, func(collect *assert.CollectT) {
-			unresolved, err := getProcessInstanceIncidentsByState(t, instance.Key, string(zenclient.GetIncidentsParamsStateUnresolved))
-			if assert.NoError(collect, err) {
-				assert.Len(collect, unresolved, 1)
-			}
-		}, 5*time.Second, 100*time.Millisecond, "the failed job should raise one unresolved incident")
-		waitForProcessInstanceState(t, instance.Key, zenclient.ProcessInstanceStateActive)
-
-		// The history entries the terminate end event interrupts.
-		interrupted := waitForActiveHistoryEntries(t, instance.Key,
-			"pending_service_task",
-			"pending_user_task",
-			"waiting_message_catch",
-			"waiting_timer_catch",
-			"failing_task",
-			"child_sub_process",
-			"waiting_receive_task",
-			"event_gateway",
-			"waiting_message_end",
-			"trigger_terminate",
-		)
-		childInterrupted := waitForActiveHistoryEntries(t, child.Key, "sub_process_pending_task")
+		given := startTerminateCleanupInstance(t)
+		instance, child := given.instance, given.child
 
 		completeJobForElementId(t, instance.Key, "trigger_terminate", nil)
 
@@ -90,9 +35,9 @@ func TestTerminateEndEventFlow(t *testing.T) {
 				{elementID: "terminate_end", state: runtime.TokenStateCompleted},
 			})
 			assertProcessActiveElementInstancesEventuallyExact(t, instance.Key, nil)
-			assertHistoryEntriesCompleted(t, instance.Key, interrupted)
+			assertHistoryEntriesCompleted(t, instance.Key, given.interrupted)
 			assertProcessInstanceHistoryFullyCompleted(t, instance.Key)
-			assertProcessInstanceVariables(t, instance.Key, variables)
+			assertProcessInstanceVariables(t, instance.Key, given.variables)
 		})
 
 		t.Run("pending and failed jobs are terminated and can no longer be completed", func(t *testing.T) {
@@ -101,23 +46,23 @@ func TestTerminateEndEventFlow(t *testing.T) {
 			}
 			waitForProcessInstanceJobByElementId(t, instance.Key, "trigger_terminate", public.JobStateCompleted)
 			assertProcessInstanceHasNoActiveJobs(t, instance.Key)
-			assertJobCompletionRefused(t, serviceJob.Key, "already terminated")
-			assertJobCompletionRefused(t, userJob.Key, "already terminated")
-			assertJobCompletionRefused(t, failingJob.Key, "already terminated")
-			assertJobCompletionRefused(t, messageEndJob.Key, "already terminated")
+			assertJobCompletionRefused(t, given.serviceJob.Key, "already terminated")
+			assertJobCompletionRefused(t, given.userJob.Key, "already terminated")
+			assertJobCompletionRefused(t, given.failingJob.Key, "already terminated")
+			assertJobCompletionRefused(t, given.messageEndJob.Key, "already terminated")
 		})
 
 		t.Run("message subscriptions are terminated and no longer correlate", func(t *testing.T) {
 			assertMessageSubscriptionState(t, instance.Key, "pending_service_task", zenclient.EventSubscriptionStateTerminated)
 			assertMessageSubscriptionState(t, instance.Key, "waiting_message_catch", zenclient.EventSubscriptionStateTerminated)
-			assertMessageNotCorrelated(t, terminateBoundaryMessageName, correlationKey)
-			assertMessageNotCorrelated(t, terminateCatchMessageName, correlationKey)
+			assertMessageNotCorrelated(t, terminateBoundaryMessageName, given.correlationKey)
+			assertMessageNotCorrelated(t, terminateCatchMessageName, given.correlationKey)
 			assertMessageSubscriptionState(t, instance.Key, "message_event_sub_process_start", zenclient.EventSubscriptionStateTerminated)
-			assertMessageNotCorrelated(t, terminateEventSubProcessMessageName, correlationKey)
+			assertMessageNotCorrelated(t, terminateEventSubProcessMessageName, given.correlationKey)
 			assertMessageSubscriptionState(t, instance.Key, "waiting_receive_task", zenclient.EventSubscriptionStateTerminated)
-			assertMessageNotCorrelated(t, terminateReceiveMessageName, correlationKey)
+			assertMessageNotCorrelated(t, terminateReceiveMessageName, given.correlationKey)
 			assertMessageSubscriptionState(t, instance.Key, "gateway_message_catch", zenclient.EventSubscriptionStateTerminated)
-			assertMessageNotCorrelated(t, terminateGatewayMessageName, correlationKey)
+			assertMessageNotCorrelated(t, terminateGatewayMessageName, given.correlationKey)
 		})
 
 		t.Run("timers and error subscriptions are cancelled", func(t *testing.T) {
@@ -135,7 +80,7 @@ func TestTerminateEndEventFlow(t *testing.T) {
 			require.Len(t, incidents, 1)
 			require.Equal(t, "failing_task", incidents[0].ElementId)
 			require.NotNil(t, incidents[0].JobKey)
-			require.Equal(t, failingJob.Key, *incidents[0].JobKey)
+			require.Equal(t, given.failingJob.Key, *incidents[0].JobKey)
 			require.NotNil(t, incidents[0].ResolvedAt)
 			unresolved, err := getProcessInstanceIncidentsByState(t, instance.Key, string(zenclient.GetIncidentsParamsStateUnresolved))
 			require.NoError(t, err)
@@ -149,8 +94,8 @@ func TestTerminateEndEventFlow(t *testing.T) {
 				{elementID: "sub_process_pending_task", state: runtime.TokenStateCanceled},
 			})
 			assertProcessInstanceHasNoActiveJobs(t, child.Key)
-			assertJobCompletionRefused(t, childJob.Key, "already terminated")
-			assertHistoryEntriesCompleted(t, child.Key, childInterrupted)
+			assertJobCompletionRefused(t, given.childJob.Key, "already terminated")
+			assertHistoryEntriesCompleted(t, child.Key, given.childInterrupted)
 		})
 	})
 
@@ -328,7 +273,11 @@ func TestTerminateEndEventFlow(t *testing.T) {
 
 		waitForProcessInstanceState(t, first.Key, zenclient.ProcessInstanceStateCompleted)
 		waitForProcessInstanceJobByElementId(t, first.Key, "iteration_waiting_task", public.JobStateTerminated)
-		assertProcessInstanceTokenState(t, first.Key, "iteration_waiting_task", runtime.TokenStateCanceled)
+		assertProcessTokensEventuallyExact(t, first.Key, []processTokenExpectation{
+			{elementID: "iteration_fork", state: runtime.TokenStateCompleted},
+			{elementID: "iteration_waiting_task", state: runtime.TokenStateCanceled},
+			{elementID: "iteration_terminate_end", state: runtime.TokenStateCompleted},
+		})
 
 		// The other iteration, the multi-instance body and the parent keep running.
 		waitForProcessInstanceActiveJobByElementId(t, second.Key, "iteration_waiting_task")
@@ -346,10 +295,103 @@ func TestTerminateEndEventFlow(t *testing.T) {
 		completeJobForElementId(t, second.Key, "iteration_trigger_terminate", nil)
 
 		waitForProcessInstanceState(t, second.Key, zenclient.ProcessInstanceStateCompleted)
+		assertProcessTokensEventuallyExact(t, second.Key, []processTokenExpectation{
+			{elementID: "iteration_fork", state: runtime.TokenStateCompleted},
+			{elementID: "iteration_waiting_task_end", state: runtime.TokenStateCompleted},
+			{elementID: "iteration_terminate_end", state: runtime.TokenStateCompleted},
+		})
 		waitForProcessInstanceState(t, multiInstance.Key, zenclient.ProcessInstanceStateCompleted)
 		completeJobForElementId(t, instance.Key, "after_multi_instance_task", nil)
 		waitForProcessInstanceState(t, instance.Key, zenclient.ProcessInstanceStateCompleted)
 		assertProcessInstanceTokenState(t, instance.Key, "end_event", runtime.TokenStateCompleted)
 		assertProcessInstanceHasNoActiveJobs(t, instance.Key)
 	})
+}
+
+// terminateCleanupInstance is an instance of the cleanup fixture with every branch waiting, just before
+// its terminate end event is reached.
+type terminateCleanupInstance struct {
+	instance       zenclient.ProcessInstance
+	variables      map[string]any
+	correlationKey string
+	// child is the instance of the embedded sub process.
+	child zenclient.ProcessInstancesSimple
+
+	serviceJob    public.Job
+	userJob       public.Job
+	failingJob    public.Job
+	messageEndJob public.Job
+	childJob      public.Job
+
+	// interrupted and childInterrupted are the active history entries the terminate end event interrupts,
+	// as element ids by history entry key.
+	interrupted      map[int64]string
+	childInterrupted map[int64]string
+}
+
+// startTerminateCleanupInstance starts an instance of the cleanup fixture and waits until every kind of wait
+// runs in its own branch: service, user and message end event jobs, a failed job with its incident, message
+// and timer catch and boundary events, a receive task, an event-based gateway, armed event sub processes and
+// an embedded sub process. Only the trigger_terminate job is left to complete.
+func startTerminateCleanupInstance(t *testing.T) terminateCleanupInstance {
+	t.Helper()
+
+	correlationKey := uniqueEndEventCorrelationKey("terminate-cleanup")
+	definitionKey := deployTestDataProcessDefinitionKey(t, terminateEndEventCleanupPath)
+	variables := map[string]any{"correlationKey": correlationKey}
+	instance := createProcessInstanceWithVariables(t, definitionKey, variables)
+	t.Cleanup(func() {
+		cleanupOwnedProcessInstance(t, instance.Key)
+	})
+
+	given := terminateCleanupInstance{
+		instance:       instance,
+		variables:      variables,
+		correlationKey: correlationKey,
+	}
+	given.serviceJob = waitForProcessInstanceActiveJobByElementId(t, instance.Key, "pending_service_task")
+	given.userJob = waitForProcessInstanceActiveJobByElementId(t, instance.Key, "pending_user_task")
+	given.failingJob = waitForProcessInstanceActiveJobByElementId(t, instance.Key, "failing_task")
+	given.messageEndJob = waitForProcessInstanceActiveJobByElementId(t, instance.Key, "waiting_message_end")
+	given.child = waitForChildProcessInstance(t, instance.Key, 0)
+	given.childJob = waitForProcessInstanceActiveJobByElementId(t, given.child.Key, "sub_process_pending_task")
+	// A message boundary subscription is reported on the activity it is attached to.
+	assertMessageSubscriptionState(t, instance.Key, "pending_service_task", zenclient.EventSubscriptionStateActive)
+	assertMessageSubscriptionState(t, instance.Key, "waiting_message_catch", zenclient.EventSubscriptionStateActive)
+	assertMessageSubscriptionState(t, instance.Key, "waiting_receive_task", zenclient.EventSubscriptionStateActive)
+	assertMessageSubscriptionState(t, instance.Key, "gateway_message_catch", zenclient.EventSubscriptionStateActive)
+	assertTimerSubscriptionState(t, instance.Key, "user_task_timer_boundary", zenclient.EventSubscriptionStateActive)
+	assertTimerSubscriptionState(t, instance.Key, "waiting_timer_catch", zenclient.EventSubscriptionStateActive)
+	assertTimerSubscriptionState(t, instance.Key, "gateway_timer_catch", zenclient.EventSubscriptionStateActive)
+	assertProcessInstanceErrorSubscriptionCount(t, instance.Key, 1, 0)
+	assertErrorSubscriptionState(t, instance.Key, "child_sub_process", zenclient.EventSubscriptionStateActive)
+	// The event sub processes are armed, but not started.
+	assertMessageSubscriptionState(t, instance.Key, "message_event_sub_process_start", zenclient.EventSubscriptionStateActive)
+	assertTimerSubscriptionState(t, instance.Key, "timer_event_sub_process_start", zenclient.EventSubscriptionStateActive)
+
+	// A job failed without retries left raises an incident and keeps its token waiting.
+	failJob(t, given.failingJob.Key, nil, nil)
+	waitForProcessInstanceJobByElementId(t, instance.Key, "failing_task", public.JobStateFailed)
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		unresolved, err := getProcessInstanceIncidentsByState(t, instance.Key, string(zenclient.GetIncidentsParamsStateUnresolved))
+		if assert.NoError(collect, err) {
+			assert.Len(collect, unresolved, 1)
+		}
+	}, 5*time.Second, 100*time.Millisecond, "the failed job should raise one unresolved incident")
+	waitForProcessInstanceState(t, instance.Key, zenclient.ProcessInstanceStateActive)
+
+	given.interrupted = waitForActiveHistoryEntries(t, instance.Key,
+		"pending_service_task",
+		"pending_user_task",
+		"waiting_message_catch",
+		"waiting_timer_catch",
+		"failing_task",
+		"child_sub_process",
+		"waiting_receive_task",
+		"event_gateway",
+		"waiting_message_end",
+		"trigger_terminate",
+	)
+	given.childInterrupted = waitForActiveHistoryEntries(t, given.child.Key, "sub_process_pending_task")
+	return given
 }

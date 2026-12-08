@@ -17,6 +17,7 @@ const (
 	messageEndEventParallelPath   = "testdata/message_end_event/message_end_event_parallel.bpmn"
 	messageEndEventSubprocessPath = "testdata/message_end_event/message_end_event_subprocess.bpmn"
 	messageEndEventOutputPath     = "testdata/message_end_event/message_end_event_output.bpmn"
+	messageEndEventErrorPath      = "testdata/message_end_event/message_end_event_error_boundary.bpmn"
 
 	messageEndEventElementID      = "message_end_event"
 	messageEndEventPublicationJob = "orders.completed"

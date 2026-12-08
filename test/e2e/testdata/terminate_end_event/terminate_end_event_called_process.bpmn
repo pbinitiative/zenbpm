@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_terminate_end_event_called_process" targetNamespace="http://bpmn.io/schema/bpmn">
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_terminate_end_event_called_process" targetNamespace="http://bpmn.io/schema/bpmn">
   <bpmn:process id="terminate_end_event_called_process" isExecutable="true">
     <bpmn:startEvent id="called_start_event">
       <bpmn:outgoing>flow_to_called_fork</bpmn:outgoing>
@@ -36,4 +36,47 @@
       <bpmn:terminateEventDefinition id="called_terminate_end_definition" />
     </bpmn:endEvent>
   </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_terminate_end_event_called_process">
+    <bpmndi:BPMNPlane id="BPMNPlane_terminate_end_event_called_process" bpmnElement="terminate_end_event_called_process">
+      <bpmndi:BPMNShape id="called_start_event_di" bpmnElement="called_start_event">
+        <dc:Bounds x="57" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="called_fork_di" bpmnElement="called_fork">
+        <dc:Bounds x="200" y="45" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="called_waiting_task_di" bpmnElement="called_waiting_task">
+        <dc:Bounds x="325" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="called_waiting_task_end_di" bpmnElement="called_waiting_task_end">
+        <dc:Bounds x="507" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="called_trigger_terminate_di" bpmnElement="called_trigger_terminate">
+        <dc:Bounds x="325" y="170" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="called_terminate_end_di" bpmnElement="called_terminate_end">
+        <dc:Bounds x="507" y="192" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flow_to_called_fork_di" bpmnElement="flow_to_called_fork">
+        <di:waypoint x="93" y="70" />
+        <di:waypoint x="200" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_called_waiting_task_di" bpmnElement="flow_to_called_waiting_task">
+        <di:waypoint x="250" y="70" />
+        <di:waypoint x="325" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_called_trigger_terminate_di" bpmnElement="flow_to_called_trigger_terminate">
+        <di:waypoint x="225" y="95" />
+        <di:waypoint x="225" y="210" />
+        <di:waypoint x="325" y="210" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_called_waiting_task_end_di" bpmnElement="flow_to_called_waiting_task_end">
+        <di:waypoint x="425" y="70" />
+        <di:waypoint x="507" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_called_terminate_end_di" bpmnElement="flow_to_called_terminate_end">
+        <di:waypoint x="425" y="210" />
+        <di:waypoint x="507" y="210" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
 </bpmn:definitions>

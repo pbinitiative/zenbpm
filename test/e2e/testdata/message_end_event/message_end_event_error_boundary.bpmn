@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_message_end_event_error_boundary" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="message_end_event_error_boundary" isExecutable="true">
+    <bpmn:startEvent id="start_event">
+      <bpmn:outgoing>flow_to_sub_process</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="flow_to_sub_process" sourceRef="start_event" targetRef="sending_sub_process" />
+    <bpmn:subProcess id="sending_sub_process">
+      <bpmn:incoming>flow_to_sub_process</bpmn:incoming>
+      <bpmn:outgoing>flow_to_sent_end</bpmn:outgoing>
+      <bpmn:startEvent id="sub_process_start">
+        <bpmn:outgoing>flow_to_message_end</bpmn:outgoing>
+      </bpmn:startEvent>
+      <bpmn:sequenceFlow id="flow_to_message_end" sourceRef="sub_process_start" targetRef="message_end_event" />
+      <bpmn:endEvent id="message_end_event">
+        <bpmn:extensionElements>
+          <zenbpm:taskDefinition type="message-end-event-e2e-error-boundary" />
+        </bpmn:extensionElements>
+        <bpmn:incoming>flow_to_message_end</bpmn:incoming>
+        <bpmn:messageEventDefinition id="message_end_event_definition" />
+      </bpmn:endEvent>
+    </bpmn:subProcess>
+    <bpmn:sequenceFlow id="flow_to_sent_end" sourceRef="sending_sub_process" targetRef="sent_end" />
+    <bpmn:endEvent id="sent_end">
+      <bpmn:incoming>flow_to_sent_end</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:boundaryEvent id="send_failed_boundary" attachedToRef="sending_sub_process">
+      <bpmn:outgoing>flow_to_send_failed_end</bpmn:outgoing>
+      <bpmn:errorEventDefinition id="send_failed_boundary_definition" errorRef="send_failed_error" />
+    </bpmn:boundaryEvent>
+    <bpmn:sequenceFlow id="flow_to_send_failed_end" sourceRef="send_failed_boundary" targetRef="send_failed_end" />
+    <bpmn:endEvent id="send_failed_end">
+      <bpmn:incoming>flow_to_send_failed_end</bpmn:incoming>
+    </bpmn:endEvent>
+  </bpmn:process>
+  <bpmn:error id="send_failed_error" name="Send failed" errorCode="SEND_FAILED" />
+  <bpmndi:BPMNDiagram id="BPMNDiagram_message_end_event_error_boundary">
+    <bpmndi:BPMNPlane id="BPMNPlane_message_end_event_error_boundary" bpmnElement="message_end_event_error_boundary">
+      <bpmndi:BPMNShape id="start_event_di" bpmnElement="start_event">
+        <dc:Bounds x="57" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="sending_sub_process_di" bpmnElement="sending_sub_process" isExpanded="true">
+        <dc:Bounds x="175" y="30" width="400" height="220" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="send_failed_boundary_di" bpmnElement="send_failed_boundary">
+        <dc:Bounds x="357" y="232" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="sent_end_di" bpmnElement="sent_end">
+        <dc:Bounds x="657" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="send_failed_end_di" bpmnElement="send_failed_end">
+        <dc:Bounds x="657" y="332" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flow_to_sub_process_di" bpmnElement="flow_to_sub_process">
+        <di:waypoint x="93" y="70" />
+        <di:waypoint x="175" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_sent_end_di" bpmnElement="flow_to_sent_end">
+        <di:waypoint x="575" y="70" />
+        <di:waypoint x="657" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_send_failed_end_di" bpmnElement="flow_to_send_failed_end">
+        <di:waypoint x="375" y="268" />
+        <di:waypoint x="375" y="350" />
+        <di:waypoint x="657" y="350" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="sub_process_start_di" bpmnElement="sub_process_start">
+        <dc:Bounds x="282" y="122" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="message_end_event_di" bpmnElement="message_end_event">
+        <dc:Bounds x="432" y="122" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flow_to_message_end_di" bpmnElement="flow_to_message_end">
+        <di:waypoint x="318" y="140" />
+        <di:waypoint x="432" y="140" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

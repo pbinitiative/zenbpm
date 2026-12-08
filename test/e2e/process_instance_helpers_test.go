@@ -562,3 +562,22 @@ func assertFlowElementInputVariablesAt(t testing.TB, processInstanceKey int64, e
 	require.Equalf(t, expected, instances[iteration].InputVariables,
 		"input variables of iteration %d on element %s mismatch", iteration, elementId)
 }
+
+// assertProcessInstanceStaysActive asserts that a process instance is active and does not leave that state
+// for a while. A child scope completes its parent asynchronously, so a single read right after the child
+// ended could see the parent active just before it completes. Every read in that window must succeed,
+// so a window without a successful read cannot pass.
+func assertProcessInstanceStaysActive(t testing.TB, processInstanceKey int64) {
+	t.Helper()
+
+	waitForProcessInstanceState(t, processInstanceKey, zenclient.ProcessInstanceStateActive)
+	const (
+		window = 500 * time.Millisecond
+		tick   = 50 * time.Millisecond
+	)
+	for deadline := time.Now().Add(window); time.Now().Before(deadline); time.Sleep(tick) {
+		instance, err := getProcessInstance(t, processInstanceKey)
+		require.NoErrorf(t, err, "process instance %d could not be read while it should stay active", processInstanceKey)
+		require.Equalf(t, zenclient.ProcessInstanceStateActive, instance.State, "process instance %d should stay active", processInstanceKey)
+	}
+}

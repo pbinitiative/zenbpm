@@ -42,4 +42,46 @@ func TestMessageEndEventIncident(t *testing.T) {
 			"instVar": "instVarValue",
 		})
 	})
+	t.Run("failing the message end event job with a caught error code leaves the sub process along the error boundary", func(t *testing.T) {
+		definitionKey := deployTestDataProcessDefinitionKey(t, messageEndEventErrorPath)
+		processInstance := createProcessInstanceWithVariables(t, definitionKey, map[string]any{})
+		t.Cleanup(func() {
+			cleanupOwnedProcessInstance(t, processInstance.Key)
+		})
+
+		child := waitForChildProcessInstance(t, processInstance.Key, 0)
+		job := waitForProcessInstanceActiveJobByElementId(t, child.Key, messageEndEventElementID)
+		assertProcessInstanceErrorSubscriptionCount(t, processInstance.Key, 1, 0)
+
+		failJob(t, job.Key, new("SEND_FAILED"), nil)
+
+		waitForProcessInstanceState(t, processInstance.Key, zenclient.ProcessInstanceStateCompleted)
+		assertProcessTokensEventuallyExact(t, processInstance.Key, []processTokenExpectation{
+			{elementID: "send_failed_end", state: runtime.TokenStateCompleted},
+		})
+		waitForProcessInstanceState(t, child.Key, zenclient.ProcessInstanceStateTerminated)
+		assertProcessInstanceErrorSubscriptionCount(t, processInstance.Key, 0, 1)
+		assertProcessInstanceIncidentsLength(t, processInstance.Key, 0)
+		assertProcessInstanceIncidentsLength(t, child.Key, 0)
+		assertProcessInstanceHasNoActiveJobs(t, child.Key)
+	})
+
+	t.Run("failing the message end event job with an uncaught error code creates an incident and keeps the token waiting", func(t *testing.T) {
+		definitionKey := deployTestDataProcessDefinitionKey(t, messageEndEventErrorPath)
+		processInstance := createProcessInstanceWithVariables(t, definitionKey, map[string]any{})
+		t.Cleanup(func() {
+			cleanupOwnedProcessInstance(t, processInstance.Key)
+		})
+
+		child := waitForChildProcessInstance(t, processInstance.Key, 0)
+		job := waitForProcessInstanceActiveJobByElementId(t, child.Key, messageEndEventElementID)
+
+		failJob(t, job.Key, new("UNKNOWN_ERROR"), nil)
+
+		assertProcessInstanceIncidentsLength(t, child.Key, 1)
+		waitForProcessInstanceState(t, processInstance.Key, zenclient.ProcessInstanceStateActive)
+		assertProcessInstanceTokenState(t, child.Key, messageEndEventElementID, runtime.TokenStateWaiting)
+		assertProcessInstanceErrorSubscriptionCount(t, processInstance.Key, 1, 0)
+		assertProcessInstanceTokenState(t, processInstance.Key, "sending_sub_process", runtime.TokenStateWaiting)
+	})
 }

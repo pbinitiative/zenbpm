@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_terminate_end_event_in_sub_process" targetNamespace="http://bpmn.io/schema/bpmn">
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_terminate_end_event_in_sub_process" targetNamespace="http://bpmn.io/schema/bpmn">
   <bpmn:process id="terminate_end_event_in_sub_process" isExecutable="true">
     <bpmn:startEvent id="start_event">
       <bpmn:outgoing>flow_to_fork</bpmn:outgoing>
@@ -74,4 +74,93 @@
       <bpmn:incoming>flow_to_parent_sibling_end</bpmn:incoming>
     </bpmn:endEvent>
   </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_terminate_end_event_in_sub_process">
+    <bpmndi:BPMNPlane id="BPMNPlane_terminate_end_event_in_sub_process" bpmnElement="terminate_end_event_in_sub_process">
+      <bpmndi:BPMNShape id="start_event_di" bpmnElement="start_event">
+        <dc:Bounds x="57" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="fork_di" bpmnElement="fork">
+        <dc:Bounds x="200" y="45" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="scoped_sub_process_di" bpmnElement="scoped_sub_process" isExpanded="true">
+        <dc:Bounds x="325" y="30" width="700" height="360" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="after_sub_process_task_di" bpmnElement="after_sub_process_task">
+        <dc:Bounds x="1075" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_event_di" bpmnElement="end_event">
+        <dc:Bounds x="1257" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="parent_sibling_task_di" bpmnElement="parent_sibling_task">
+        <dc:Bounds x="325" y="450" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="parent_sibling_end_di" bpmnElement="parent_sibling_end">
+        <dc:Bounds x="1107" y="472" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flow_to_fork_di" bpmnElement="flow_to_fork">
+        <di:waypoint x="93" y="70" />
+        <di:waypoint x="200" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_scoped_sub_process_di" bpmnElement="flow_to_scoped_sub_process">
+        <di:waypoint x="250" y="70" />
+        <di:waypoint x="325" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_parent_sibling_task_di" bpmnElement="flow_to_parent_sibling_task">
+        <di:waypoint x="225" y="95" />
+        <di:waypoint x="225" y="490" />
+        <di:waypoint x="325" y="490" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_after_sub_process_task_di" bpmnElement="flow_to_after_sub_process_task">
+        <di:waypoint x="1025" y="70" />
+        <di:waypoint x="1075" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_end_event_di" bpmnElement="flow_to_end_event">
+        <di:waypoint x="1175" y="70" />
+        <di:waypoint x="1257" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_parent_sibling_end_di" bpmnElement="flow_to_parent_sibling_end">
+        <di:waypoint x="425" y="490" />
+        <di:waypoint x="1107" y="490" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="sub_process_start_di" bpmnElement="sub_process_start">
+        <dc:Bounds x="432" y="122" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="inner_fork_di" bpmnElement="inner_fork">
+        <dc:Bounds x="575" y="115" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="inner_waiting_task_di" bpmnElement="inner_waiting_task">
+        <dc:Bounds x="700" y="100" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="inner_waiting_task_end_di" bpmnElement="inner_waiting_task_end">
+        <dc:Bounds x="882" y="122" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="inner_trigger_terminate_di" bpmnElement="inner_trigger_terminate">
+        <dc:Bounds x="700" y="240" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="inner_terminate_end_di" bpmnElement="inner_terminate_end">
+        <dc:Bounds x="882" y="262" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flow_to_inner_fork_di" bpmnElement="flow_to_inner_fork">
+        <di:waypoint x="468" y="140" />
+        <di:waypoint x="575" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_inner_waiting_task_di" bpmnElement="flow_to_inner_waiting_task">
+        <di:waypoint x="625" y="140" />
+        <di:waypoint x="700" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_inner_trigger_terminate_di" bpmnElement="flow_to_inner_trigger_terminate">
+        <di:waypoint x="600" y="165" />
+        <di:waypoint x="600" y="280" />
+        <di:waypoint x="700" y="280" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_inner_waiting_task_end_di" bpmnElement="flow_to_inner_waiting_task_end">
+        <di:waypoint x="800" y="140" />
+        <di:waypoint x="882" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_inner_terminate_end_di" bpmnElement="flow_to_inner_terminate_end">
+        <di:waypoint x="800" y="280" />
+        <di:waypoint x="882" y="280" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
 </bpmn:definitions>

@@ -117,7 +117,7 @@ Sends the message and continues: once the worker completes the job, the token mo
 
 #### Message end event
 
-Identical to the message intermediate throw event, except that the path ends once the job completes: a worker sends the message, then the token is consumed. Until then the path has not ended. Once the job is completed, the process instance completes if this was the last path still running (see [End events](./index.mdx#end-events)). Completing the job never cancels other paths; use a [terminate end event](./index.mdx#terminate-end-event) for that.
+Identical to the message intermediate throw event, except that the path ends once the job completes: a worker sends the message, then the token is consumed. Until then the path has not ended. Once a worker has completed the job, the process instance completes if this was the last path still running (see [End events](./index.mdx#end-events), which also lists a limitation for task handlers registered in an embedded engine). Completing the job never cancels other paths; use a [terminate end event](./index.mdx#terminate-end-event) for that.
 
 ## Related documentation
 

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_end_event_with_ignored_mappings" targetNamespace="http://bpmn.io/schema/bpmn">
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_end_event_with_ignored_mappings" targetNamespace="http://bpmn.io/schema/bpmn">
   <bpmn:process id="end_event_with_ignored_mappings" isExecutable="true">
     <bpmn:startEvent id="start_event">
       <bpmn:outgoing>flow_to_fork</bpmn:outgoing>
@@ -15,6 +15,7 @@
       <bpmn:extensionElements>
         <zenbpm:ioMapping>
           <zenbpm:input source="=&#34;none-input&#34;" target="noneEndInput" />
+          <zenbpm:input source="=undefinedFunction(orderId)" target="noneEndBrokenInput" />
           <zenbpm:output source="=&#34;none-output&#34;" target="noneEndOutput" />
           <zenbpm:output source="=&#34;overwritten&#34;" target="orderId" />
           <zenbpm:output source="=undefinedFunction(orderId)" target="noneEndBroken" />
@@ -35,6 +36,7 @@
       <bpmn:extensionElements>
         <zenbpm:ioMapping>
           <zenbpm:input source="=&#34;terminate-input&#34;" target="terminateEndInput" />
+          <zenbpm:input source="=undefinedFunction(orderId)" target="terminateEndBrokenInput" />
           <zenbpm:output source="=&#34;terminate-output&#34;" target="terminateEndOutput" />
           <zenbpm:output source="=undefinedFunction(orderId)" target="terminateEndBroken" />
         </zenbpm:ioMapping>
@@ -43,4 +45,40 @@
       <bpmn:terminateEventDefinition id="terminate_end_definition" />
     </bpmn:endEvent>
   </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_end_event_with_ignored_mappings">
+    <bpmndi:BPMNPlane id="BPMNPlane_end_event_with_ignored_mappings" bpmnElement="end_event_with_ignored_mappings">
+      <bpmndi:BPMNShape id="start_event_di" bpmnElement="start_event">
+        <dc:Bounds x="57" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="fork_di" bpmnElement="fork">
+        <dc:Bounds x="200" y="45" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="none_end_di" bpmnElement="none_end">
+        <dc:Bounds x="357" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="trigger_terminate_di" bpmnElement="trigger_terminate">
+        <dc:Bounds x="325" y="170" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="terminate_end_di" bpmnElement="terminate_end">
+        <dc:Bounds x="507" y="192" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flow_to_fork_di" bpmnElement="flow_to_fork">
+        <di:waypoint x="93" y="70" />
+        <di:waypoint x="200" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_none_end_di" bpmnElement="flow_to_none_end">
+        <di:waypoint x="250" y="70" />
+        <di:waypoint x="357" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_trigger_terminate_di" bpmnElement="flow_to_trigger_terminate">
+        <di:waypoint x="225" y="95" />
+        <di:waypoint x="225" y="210" />
+        <di:waypoint x="325" y="210" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_terminate_end_di" bpmnElement="flow_to_terminate_end">
+        <di:waypoint x="425" y="210" />
+        <di:waypoint x="507" y="210" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
 </bpmn:definitions>

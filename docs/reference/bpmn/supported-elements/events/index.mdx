@@ -174,12 +174,13 @@ What happens when the token arrives depends on the type:
 - **[Error end event](./error-events.md#error-end-event)** — the path ends by throwing a BPMN error that an error boundary event on an enclosing scope can catch.
 - **[Terminate end event](#terminate-end-event)** (thick circle with a filled dot) — the path ends and everything else still running in the same scope is cancelled at once.
 
-A path that ends does not end the process instance by itself. The instance completes when nothing else keeps it alive: no other active token, no job waiting for a worker, no token waiting for a message, and no active child instance of a sub process, call activity, multi-instance activity or running event sub process. When a none or message end event completes the instance, the message subscriptions and timers of its [event sub processes](../activities/event-sub-process.md) are withdrawn as well, so a message or timer arriving later no longer starts them. An instance completed by the end of a running event sub process currently keeps them armed ([#963](https://github.com/pbinitiative/zenbpm/issues/963)).
+A path that ends does not end the process instance by itself. The instance completes when nothing else keeps it alive: no other active token, no job waiting for a worker, no token waiting for a message, and no active child instance of a sub process, call activity, multi-instance activity or running event sub process. When a none or message end event completes the instance, the message subscriptions of its [event sub processes](../activities/event-sub-process.md) are terminated and their timers withdrawn, so a message or timer arriving later no longer starts them. An instance completed by the end of a running event sub process currently keeps them armed ([#963](https://github.com/pbinitiative/zenbpm/issues/963)).
 
 None and terminate end events take no variable mappings: a `zenbpm:ioMapping` on them is ignored. End events cannot carry [execution listeners](../../execution-listeners.md#what-a-deployment-refuses); a deployment with one is refused.
 
-:::note[Limitation]
-Signal, escalation, compensation and cancel end events are not supported, but a deployment containing one is accepted and the event behaves as a none end event. So does an error end event whose `bpmn:errorEventDefinition` has no `id` attribute ([#961](https://github.com/pbinitiative/zenbpm/issues/961)).
+:::note[Limitations]
+- Signal, escalation, compensation and cancel end events are not supported, but a deployment containing one is accepted and the event behaves as a none end event. So does an error end event whose `bpmn:errorEventDefinition` has no `id` attribute ([#961](https://github.com/pbinitiative/zenbpm/issues/961)).
+- When the engine is embedded as a Go library and a task handler registered in it completes the job of a message end event, the path ends but the instance is not completed and stays active, and its event sub processes stay armed. Jobs completed by a worker through the REST or gRPC API are not affected.
 :::
 
 ### Terminate end event

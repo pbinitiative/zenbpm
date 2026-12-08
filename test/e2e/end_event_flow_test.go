@@ -86,32 +86,54 @@ func TestEndEventFlow(t *testing.T) {
 		assertProcessInstanceHasNoActiveJobs(t, instance.Key)
 	})
 
-	t.Run("Completing the instance at a plain end event closes its event sub process subscriptions", func(t *testing.T) {
-		correlationKey := uniqueEndEventCorrelationKey("plain-event-sub-process")
-		definitionKey := deployTestDataProcessDefinitionKey(t, endEventWithEventSubProcessesPath)
-		instance := createProcessInstanceWithVariables(t, definitionKey, map[string]any{
-			"correlationKey": correlationKey,
-		})
-		t.Cleanup(func() {
-			cleanupOwnedProcessInstance(t, instance.Key)
-		})
+	// Whether a none end event completes the instance right away or a message end event completes it once its
+	// job is completed, the armed event sub processes of the instance are closed with it.
+	for _, test := range []struct {
+		name           string
+		definitionPath string
+		jobElementID   string
+		endEventID     string
+	}{
+		{
+			name:           "Completing the instance at a plain end event closes its event sub process subscriptions",
+			definitionPath: endEventWithEventSubProcessesPath,
+			jobElementID:   "task",
+			endEventID:     "end_event",
+		},
+		{
+			name:           "Completing the instance at a message end event closes its event sub process subscriptions",
+			definitionPath: messageEndEventWithEventSubProcessesPath,
+			jobElementID:   "message_end_event",
+			endEventID:     "message_end_event",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			correlationKey := uniqueEndEventCorrelationKey("event-sub-process")
+			definitionKey := deployTestDataProcessDefinitionKey(t, test.definitionPath)
+			instance := createProcessInstanceWithVariables(t, definitionKey, map[string]any{
+				"correlationKey": correlationKey,
+			})
+			t.Cleanup(func() {
+				cleanupOwnedProcessInstance(t, instance.Key)
+			})
 
-		waitForProcessInstanceActiveJobByElementId(t, instance.Key, "task")
-		assertMessageSubscriptionState(t, instance.Key, "message_event_sub_process_start", zenclient.EventSubscriptionStateActive)
-		assertTimerSubscriptionState(t, instance.Key, "timer_event_sub_process_start", zenclient.EventSubscriptionStateActive)
+			waitForProcessInstanceActiveJobByElementId(t, instance.Key, test.jobElementID)
+			assertMessageSubscriptionState(t, instance.Key, "message_event_sub_process_start", zenclient.EventSubscriptionStateActive)
+			assertTimerSubscriptionState(t, instance.Key, "timer_event_sub_process_start", zenclient.EventSubscriptionStateActive)
 
-		completeJobForElementId(t, instance.Key, "task", nil)
+			completeJobForElementId(t, instance.Key, test.jobElementID, nil)
 
-		waitForProcessInstanceState(t, instance.Key, zenclient.ProcessInstanceStateCompleted)
-		assertProcessTokensEventuallyExact(t, instance.Key, []processTokenExpectation{
-			{elementID: "end_event", state: runtime.TokenStateCompleted},
+			waitForProcessInstanceState(t, instance.Key, zenclient.ProcessInstanceStateCompleted)
+			assertProcessTokensEventuallyExact(t, instance.Key, []processTokenExpectation{
+				{elementID: test.endEventID, state: runtime.TokenStateCompleted},
+			})
+			assertMessageSubscriptionState(t, instance.Key, "message_event_sub_process_start", zenclient.EventSubscriptionStateTerminated)
+			assertTimerSubscriptionState(t, instance.Key, "timer_event_sub_process_start", zenclient.EventSubscriptionStateWithdrawn)
+			assertMessageNotCorrelated(t, endEventSubProcessMessageName, correlationKey)
+			assertProcessActiveElementInstancesEventuallyExact(t, instance.Key, nil)
+			assertProcessInstanceHasNoActiveJobs(t, instance.Key)
 		})
-		assertMessageSubscriptionState(t, instance.Key, "message_event_sub_process_start", zenclient.EventSubscriptionStateTerminated)
-		assertTimerSubscriptionState(t, instance.Key, "timer_event_sub_process_start", zenclient.EventSubscriptionStateWithdrawn)
-		assertMessageNotCorrelated(t, endEventSubProcessMessageName, correlationKey)
-		assertProcessActiveElementInstancesEventuallyExact(t, instance.Key, nil)
-		assertProcessInstanceHasNoActiveJobs(t, instance.Key)
-	})
+	}
 
 	t.Run("Variable mappings on none and terminate end events are ignored", func(t *testing.T) {
 		definitionKey := deployTestDataProcessDefinitionKey(t, endEventWithIgnoredMappingsPath)
@@ -121,7 +143,7 @@ func TestEndEventFlow(t *testing.T) {
 			cleanupOwnedProcessInstance(t, instance.Key)
 		})
 
-		// The none end event is reached at once; its mappings, a broken expression among them, do not apply.
+		// The none end event is reached at once; its mappings, broken expressions among them, do not apply.
 		assertProcessInstanceTokenState(t, instance.Key, "none_end", runtime.TokenStateCompleted)
 		waitForProcessInstanceState(t, instance.Key, zenclient.ProcessInstanceStateActive)
 		assertProcessInstanceIncidentsLength(t, instance.Key, 0)
@@ -133,7 +155,11 @@ func TestEndEventFlow(t *testing.T) {
 		assertProcessInstanceTokenState(t, instance.Key, "terminate_end", runtime.TokenStateCompleted)
 		assertProcessInstanceIncidentsLength(t, instance.Key, 0)
 		assertProcessInstanceVariables(t, instance.Key, variables)
-		require.Empty(t, getFlowElementByElementId(t, instance.Key, "none_end").OutputVariables)
-		require.Empty(t, getFlowElementByElementId(t, instance.Key, "terminate_end").OutputVariables)
+		// Input mappings would only create local variables of the end event, so they are checked on the event itself.
+		for _, elementID := range []string{"none_end", "terminate_end"} {
+			flowElement := getFlowElementByElementId(t, instance.Key, elementID)
+			require.Emptyf(t, flowElement.InputVariables, "the input mappings of %s should be ignored", elementID)
+			require.Emptyf(t, flowElement.OutputVariables, "the output mappings of %s should be ignored", elementID)
+		}
 	})
 }

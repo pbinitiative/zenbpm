@@ -613,7 +613,7 @@ func (engine *Engine) CreateInstanceById(ctx context.Context, processId string, 
 		return nil, errors.Join(newEngineErrorf("no process definition with id=%s was found (prior loaded into the engine)", processId), err)
 	}
 
-	instance, err := engine.createAndRunInstance(ctx, &processDefinition, variableContext)
+	instance, err := engine.createAndRunInstance(ctx, processDefinition.Key, variableContext)
 	if err != nil {
 		return instance, errors.Join(newEngineErrorf("failed to create process instance: %s", processId), err)
 	}
@@ -622,14 +622,10 @@ func (engine *Engine) CreateInstanceById(ctx context.Context, processId string, 
 }
 
 // CreateInstanceByKey creates a new instance for a process with given process definition key and runs it
-// Might return BpmnEngineError, when no process with given ID was found
+// Might return BpmnEngineError, when no process with given ID was found, and ErrProcessDefinitionArchived
+// when the definition is archived
 func (engine *Engine) CreateInstanceByKey(ctx context.Context, definitionKey int64, variableContext map[string]interface{}) (runtime.ProcessInstance, error) {
-	processDefinition, err := engine.persistence.FindProcessDefinitionByKey(ctx, definitionKey)
-	if err != nil {
-		return nil, errors.Join(newEngineErrorf("no process definition with key %d was found (prior loaded into the engine)", definitionKey), err)
-	}
-
-	instance, err := engine.createAndRunInstance(ctx, &processDefinition, variableContext)
+	instance, err := engine.createAndRunInstance(ctx, definitionKey, variableContext)
 	if err != nil {
 		return instance, errors.Join(newEngineErrorf("failed to create process instance with definition key: %d", definitionKey), err)
 	}
@@ -638,62 +634,77 @@ func (engine *Engine) CreateInstanceByKey(ctx context.Context, definitionKey int
 }
 
 // CreateInstance creates and runs the new process instance for a given process definition
-// Might return BpmnEngineError, if process key was not found. The stored definition
-// decides whether it is archived (ErrProcessDefinitionArchived), not the copy passed in,
-// which may have been read before its archival.
+// Might return BpmnEngineError, if process key was not found. The stored definition with
+// the key of process is started, and decides whether it is archived
+// (ErrProcessDefinitionArchived), not the copy passed in, which may have been read before
+// its archival.
 func (engine *Engine) CreateInstance(ctx context.Context, process *runtime.ProcessDefinition, variableContext map[string]interface{}) (runtime.ProcessInstance, error) {
-	stored, err := engine.persistence.FindProcessDefinitionByKey(ctx, process.Key)
-	if err != nil {
-		return nil, errors.Join(newEngineErrorf("no process definition with key %d was found (prior loaded into the engine)", process.Key), err)
-	}
-	if stored.ArchivedAt != nil {
-		return nil, archivedProcessDefinitionError(stored)
-	}
-	// process may be a copy read before an archival which the definition does
-	// not carry any more
-	current := *process
-	current.ArchivedAt = nil
-	return engine.createAndRunInstance(ctx, &current, variableContext)
+	return engine.createAndRunInstance(ctx, process.Key, variableContext)
 }
 
-// createAndRunInstance is CreateInstance for a definition just read from the storage.
-func (engine *Engine) createAndRunInstance(ctx context.Context, process *runtime.ProcessDefinition, variableContext map[string]interface{}) (runtime.ProcessInstance, error) {
-	// an archived definition is refused as such, whatever its start elements
-	if process.ArchivedAt != nil {
-		return nil, archivedProcessDefinitionError(*process)
+// createAndRunInstance admits a new instance of the stored definition with the key
+// (admitInstance), at its plain start events, and runs it.
+func (engine *Engine) createAndRunInstance(ctx context.Context, definitionKey int64, variableContext map[string]interface{}) (runtime.ProcessInstance, error) {
+	var instance runtime.ProcessInstance
+	var executionTokens []runtime.ExecutionToken
+	err := engine.admitInstance(ctx, definitionKey, func(batch storage.Batch, process *runtime.ProcessDefinition) error {
+		// Process definitions with an instantiating receive task (instantiate="true") cannot be started
+		// manually if they do not also expose a plain start event: a new instance is only created when the
+		// receive task's message is published. Mixed models with a plain start event remain manually startable.
+		if receiveTasks := findInstantiatingReceiveTasks(&process.Definitions.Process); len(receiveTasks) > 0 && !hasPlainStartEvent(&process.Definitions.Process) {
+			return newEngineErrorf("process definition %d (%s) cannot be started manually because it has an instantiating receive task %q; publish its message instead",
+				process.Key, process.BpmnProcessId, receiveTasks[0].GetId())
+		}
+		var err error
+		instance, executionTokens, err = engine.createInstance(ctx, batch, process, runtime.NewVariableHolder(nil, variableContext), &runtime.DefaultProcessInstance{})
+		if err != nil {
+			return fmt.Errorf("failed to start process instance: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	// Process definitions with an instantiating receive task (instantiate="true") cannot be started
-	// manually if they do not also expose a plain start event: a new instance is only created when the
-	// receive task's message is published. Mixed models with a plain start event remain manually startable.
-	if receiveTasks := findInstantiatingReceiveTasks(&process.Definitions.Process); len(receiveTasks) > 0 && !hasPlainStartEvent(&process.Definitions.Process) {
-		return nil, newEngineErrorf("process definition %d (%s) cannot be started manually because it has an instantiating receive task %q; publish its message instead",
-			process.Key, process.BpmnProcessId, receiveTasks[0].GetId())
-	}
+	return engine.runAdmittedInstance(ctx, instance, executionTokens)
+}
 
+// admitInstance saves a new process instance of the stored definition with the
+// key, which save writes into the batch it is given. The definition is refused
+// with ErrProcessDefinitionArchived where it is archived.
+//
+// It holds archivalMu for reading from the check of the definition until the
+// instance is saved, so that the instance is either saved before an archival
+// writes its mark, and is cancelled by the archival, or finds the definition
+// archived. The instance is run after it is admitted (runAdmittedInstance).
+func (engine *Engine) admitInstance(ctx context.Context, definitionKey int64, save func(batch storage.Batch, definition *runtime.ProcessDefinition) error) error {
+	engine.archivalMu.RLock()
+	defer engine.archivalMu.RUnlock()
+	definition, err := engine.persistence.FindProcessDefinitionByKey(ctx, definitionKey)
+	if err != nil {
+		return errors.Join(newEngineErrorf("no process definition with key %d was found (prior loaded into the engine)", definitionKey), err)
+	}
+	if definition.ArchivedAt != nil {
+		return archivedProcessDefinitionError(definition)
+	}
 	batch := engine.persistence.NewBatch()
-	instance, executionTokens, err := engine.createInstance(
-		ctx,
-		batch,
-		process,
-		runtime.NewVariableHolder(nil, variableContext),
-		&runtime.DefaultProcessInstance{},
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to start process instance: %w", err)
+	if err := save(batch, &definition); err != nil {
+		return err
 	}
-	err = batch.Flush(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to start process instance: %w", err)
+	if err := batch.Flush(ctx); err != nil {
+		return fmt.Errorf("failed to start process instance: %w", err)
 	}
+	return nil
+}
 
+// runAdmittedInstance runs a new instance which admitInstance saved. An
+// archival which found the instance may cancel it before it runs; it then does
+// not run, and its start is reported as the start of an instance which the
+// archival cancelled.
+func (engine *Engine) runAdmittedInstance(ctx context.Context, instance runtime.ProcessInstance, executionTokens []runtime.ExecutionToken) (runtime.ProcessInstance, error) {
 	engine.metrics.ProcessesStarted.Add(ctx, 1, metric.WithAttributes(
 		attribute.String("bpmn_process_id", instance.ProcessInstance().Definition.BpmnProcessId),
 	))
-	err = engine.RunProcessInstance(ctx, instance, executionTokens)
-	if archivedErr := engine.cancelIfProcessDefinitionArchived(ctx, instance); archivedErr != nil {
-		return instance, errors.Join(err, archivedErr)
-	}
-	if err != nil {
+	if err := engine.RunProcessInstance(ctx, instance, executionTokens); err != nil {
 		return instance, fmt.Errorf("failed to run process instance %d: %w", instance.ProcessInstance().Key, err)
 	}
 	return instance, nil
@@ -703,53 +714,43 @@ func (engine *Engine) GetActiveTokensForProcessInstance(ctx context.Context, pro
 	return engine.persistence.GetActiveTokensForProcessInstance(ctx, processInstanceKey)
 }
 
+// CreateInstanceWithStartingElements creates and runs a new process instance of the stored definition
+// with the key, which starts at the elements with startingElementIds. Might return BpmnEngineError, if
+// the key was not found, and ErrProcessDefinitionArchived when the definition is archived.
 func (engine *Engine) CreateInstanceWithStartingElements(ctx context.Context, processDefinitionKey int64, startingElementIds []string, variableContext map[string]interface{}, parentToken *runtime.ExecutionToken) (runtime.ProcessInstance, error) {
-	processDefinition, err := engine.persistence.FindProcessDefinitionByKey(ctx, processDefinitionKey)
+	var instance runtime.ProcessInstance
+	var executionTokens []runtime.ExecutionToken
+	err := engine.admitInstance(ctx, processDefinitionKey, func(batch storage.Batch, processDefinition *runtime.ProcessDefinition) error {
+		startingFlowNodes, err := findStartingFlowNodes(processDefinition, startingElementIds)
+		if err != nil {
+			return err
+		}
+		instance, executionTokens, err = engine.createInstanceWithStartingElements(ctx, batch, processDefinition, startingFlowNodes, runtime.NewVariableHolder(nil, variableContext), &runtime.DefaultProcessInstance{})
+		if err != nil {
+			return fmt.Errorf("failed to create instance on elements: %w", err)
+		}
+		if err := engine.createEventSubProcessSubscriptions(ctx, batch, instance, &processDefinition.Definitions.Process.TFlowElementsContainer); err != nil {
+			return fmt.Errorf("failed to create event subprocess subscriptions for process instance %d: %w", instance.ProcessInstance().Key, err)
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, errors.Join(newEngineErrorf("no process definition with key %d was found (prior loaded into the engine)", processDefinitionKey), err)
+		return nil, err
 	}
-	if processDefinition.ArchivedAt != nil {
-		return nil, archivedProcessDefinitionError(processDefinition)
-	}
+	return engine.runAdmittedInstance(ctx, instance, executionTokens)
+}
 
-	startingFlowNodes := make([]bpmn20.FlowNode, 0, len(startingElementIds))
-	for _, startingFlowNodeId := range startingElementIds {
-		startNode := processDefinition.Definitions.Process.GetFlowNodeById(startingFlowNodeId)
+// findStartingFlowNodes returns the flow nodes of the definition with the ids, in their order.
+func findStartingFlowNodes(processDefinition *runtime.ProcessDefinition, startingElementIDs []string) ([]bpmn20.FlowNode, error) {
+	startingFlowNodes := make([]bpmn20.FlowNode, 0, len(startingElementIDs))
+	for _, startingFlowNodeID := range startingElementIDs {
+		startNode := processDefinition.Definitions.Process.GetFlowNodeById(startingFlowNodeID)
 		if startNode == nil {
-			return nil, fmt.Errorf("could not find starting flow node with id %s in process definition %d", startingFlowNodeId, processDefinition.Key)
+			return nil, fmt.Errorf("could not find starting flow node with id %s in process definition %d", startingFlowNodeID, processDefinition.Key)
 		}
 		startingFlowNodes = append(startingFlowNodes, startNode)
 	}
-
-	batch := engine.persistence.NewBatch()
-
-	instance, executionTokens, err := engine.createInstanceWithStartingElements(ctx, batch, &processDefinition, startingFlowNodes, runtime.NewVariableHolder(nil, variableContext), &runtime.DefaultProcessInstance{})
-	if err != nil {
-		return nil, fmt.Errorf("failed to create instance on elements: %w", err)
-	}
-
-	if err := engine.createEventSubProcessSubscriptions(ctx, batch, instance, &processDefinition.Definitions.Process.TFlowElementsContainer); err != nil {
-		return nil, fmt.Errorf("failed to create event subprocess subscriptions for process instance %d: %w", instance.ProcessInstance().Key, err)
-	}
-
-	err = batch.Flush(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to start process instance: %w", err)
-	}
-
-	engine.metrics.ProcessesStarted.Add(ctx, 1, metric.WithAttributes(
-		attribute.String("bpmn_process_id", instance.ProcessInstance().Definition.BpmnProcessId),
-	))
-
-	err = engine.RunProcessInstance(ctx, instance, executionTokens)
-	if archivedErr := engine.cancelIfProcessDefinitionArchived(ctx, instance); archivedErr != nil {
-		return instance, errors.Join(err, archivedErr)
-	}
-	if err != nil {
-		return instance, fmt.Errorf("failed to run process instance %d: %w", instance.ProcessInstance().Key, err)
-	}
-
-	return instance, nil
+	return startingFlowNodes, nil
 }
 
 func (engine *Engine) CancelInstanceByKey(ctx context.Context, instanceKey int64) (retError error) {

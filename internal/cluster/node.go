@@ -680,7 +680,7 @@ func (d *processDefinitionDeployer) deployOnce(ctx context.Context, identity bpm
 	}
 	if existing && observedArchived(observed, definitionKey) {
 		// the deployment is the definition again, which stays archived
-		return 0, false, zenerr.Conflict(fmt.Errorf("process definition %d of this content is archived: change the content or the version tag to deploy it as a new version: %w", definitionKey, bpmn.ErrProcessDefinitionArchived))
+		return 0, false, zenerr.Conflict(fmt.Errorf("process definition %d of this content is archived: change the content, and the version tag where it carries one, to deploy it as a new version: %w", definitionKey, bpmn.ErrProcessDefinitionArchived))
 	}
 
 	// what the timer expressions of the start events evaluated to in the

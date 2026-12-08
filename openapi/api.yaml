@@ -606,9 +606,10 @@ paths:
         with `502` or `503`, or not answered at all, can be sent again. A definition without a version
         tag is different once another version of the process was deployed meanwhile: sent again then,
         it becomes the latest version once more. A definition which would be an archived one again,
-        the latest version of its process with the same content or a version carrying the same
-        version tag, is refused with `409`, as archiving cannot be undone: change the content or
-        the version tag to deploy it as a new version. Besides a partition which cannot serve at the
+        the content of the latest version of its process while that version is archived, or the
+        content of an archived version with the version tag it carries, is refused with `409`, as
+        archiving cannot be undone: change the content, and the version tag where it carries one, to
+        deploy it as a new version. Besides a partition which cannot serve at the
         moment, a `503` is also the answer of a node which cannot check the timer expressions of the
         definition while those of an earlier deployment are still being evaluated; nothing was
         deployed then.
@@ -671,7 +672,7 @@ paths:
                 $ref: "#/components/schemas/Error"
               example:
                 code: "CONFLICT"
-                message: "process definition 4503599627370498 of this content is archived: change the content or the version tag to deploy it as a new version"
+                message: "process definition 4503599627370498 of this content is archived: change the content, and the version tag where it carries one, to deploy it as a new version"
         500:
           description: Internal server error
           content:
@@ -964,11 +965,14 @@ paths:
 
         The versions keep their process instances and their history and are still listed, with
         `archivedAt`. Once none of its process instances is left, the process can be deleted.
-        Archiving cannot be undone: deploying the content of the latest version again while it is
-        archived, or content carrying the version tag of an archived version, is refused with `409`.
-        Any other content, the content of an older version without a version tag included, is
-        deployed as a new version, which is not archived and starts process instances; archive the
-        process again to stop it too.
+        Archiving cannot be undone: content which would deploy an archived version again is refused
+        with `409`, that is the content of the latest version while it is archived, or the content of
+        an archived version with the version tag it carries. Content which differs from the latest
+        version, the content of an older version without a version tag included, is deployed as a
+        new version, which is not archived and starts process instances; archive the process again
+        to stop it too. As for any deployment, the content of the latest version, where it is not
+        archived, returns that version with `200`, and changed content with a version tag already in
+        use, by an archived version or not, is refused with `400`.
 
         The versions are archived one after another, the oldest first; a version deployed while the
         request runs is not archived. The request is idempotent: sent again, it keeps the moment

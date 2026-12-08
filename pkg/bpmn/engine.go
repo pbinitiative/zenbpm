@@ -127,6 +127,14 @@ type Engine struct {
 	// read-check-save of a version must not interleave with another one, or
 	// two identical deployments arriving together save the same key twice.
 	definitionMu *sync.Mutex
+	// archivalMu orders the admission of new process instances against the
+	// archival of their definitions. A start holds it for reading from the
+	// check of its stored definition until its instance is saved; an archival
+	// holds it for writing while it writes the archival mark. The archival
+	// therefore finds every instance admitted before the mark, and a start
+	// after the mark finds the definition archived. Lock order: definitionMu,
+	// archivalMu, instantiatingRearmMu.
+	archivalMu *sync.RWMutex
 
 	// recoverDefinitionSubscriptions reports whether this engine owns startup recovery of
 	// process-definition-level subscriptions for the supplied definition. Standalone engines recover all
@@ -200,6 +208,7 @@ func newEngine(factories engineFactories, options ...EngineOption) Engine {
 		runningInstances:                newRunningInstanceCache(),
 		instantiatingRearmMu:            &sync.Mutex{},
 		definitionMu:                    &sync.Mutex{},
+		archivalMu:                      &sync.RWMutex{},
 		tracer:                          tracer,
 		meter:                           meter,
 		metrics:                         metrics,

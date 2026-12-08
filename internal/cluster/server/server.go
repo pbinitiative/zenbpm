@@ -415,8 +415,6 @@ func (s *Server) CreateInstance(ctx context.Context, req *proto.CreateInstanceRe
 	}
 
 	if errors.Is(err, bpmn.ErrProcessDefinitionArchived) {
-		// also an instance which started while its definition was archived,
-		// and which is cancelled
 		zerr := zenerr.Conflict(fmt.Errorf("failed to create process instance: %w", err))
 		return &proto.CreateInstanceResponse{Error: zerr.ToProtoError()}, nil
 	}

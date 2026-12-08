@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -202,28 +203,70 @@ func TestArchivingAProcessDefinitionWithAnInstantiatingReceiveTaskLeavesNoSubscr
 	assert.Empty(t, definitionMessageSubscriptionsForDefinition(store, def.Key))
 }
 
-// An instance which passed the check of the archival of its definition while
-// the definition was being archived is cancelled once it has run, and reported
-// so.
-func TestAnInstanceStartedWhileItsDefinitionIsArchivedIsCancelled(t *testing.T) {
-	store := inmemory.NewStorage()
+// A start which checked its definition before the archival saves its instance
+// before the archival writes its mark, and the archival cancels the instance;
+// a start after the mark is refused.
+func TestAnArchivalWaitsForAStartWhichCheckedTheDefinitionBeforeIt(t *testing.T) {
+	store := &pausingFirstFlush{Storage: inmemory.NewStorage(), paused: make(chan struct{}), resume: make(chan struct{})}
 	engine := NewEngine(EngineWithStorage(store))
 	defer engine.Stop()
 	ctx := t.Context()
-
-	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, serviceTaskProcessXML("archived-meanwhile-process", "only"), 100, 1)
+	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, serviceTaskProcessXML("admitted-process", "only"), 100, 1)
 	require.NoError(t, err)
-	instance, err := engine.CreateInstanceByKey(ctx, 100, nil)
-	require.NoError(t, err)
-	assert.NoError(t, engine.cancelIfProcessDefinitionArchived(ctx, instance))
-	assert.Equal(t, runtime.ActivityStateActive, instanceState(t, store, instance.ProcessInstance().Key))
 
-	// the archival writes its mark, and has not looked for the instances yet
-	require.NoError(t, store.UpdateProcessDefinitionArchivedAt(ctx, 100, new(time.Now())))
+	store.armed.Store(true)
+	type startResult struct {
+		instance runtime.ProcessInstance
+		err      error
+	}
+	started := make(chan startResult, 1)
+	go func() {
+		instance, err := engine.CreateInstanceByKey(ctx, 100, nil)
+		started <- startResult{instance: instance, err: err}
+	}()
+	<-store.paused // the start checked the definition, and saves its instance
+	archived := make(chan error, 1)
+	go func() { archived <- engine.ArchiveProcessDefinition(ctx, 100, time.Now(), true) }()
+	select {
+	case err := <-archived:
+		close(store.resume)
+		t.Fatalf("the archival ended before a start which checked the definition before it saved its instance: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
 
-	assert.ErrorIs(t, engine.cancelIfProcessDefinitionArchived(ctx, instance), ErrProcessDefinitionArchived)
-	assert.Equal(t, runtime.ActivityStateTerminated, instanceState(t, store, instance.ProcessInstance().Key))
-	assert.NoError(t, engine.cancelIfProcessDefinitionArchived(ctx, instance), "an instance which ended is left as it is")
+	close(store.resume)
+	require.NoError(t, <-archived)
+	result := <-started
+	require.NoError(t, result.err, "the instance started before the archival")
+	assert.Equal(t, runtime.ActivityStateTerminated, instanceState(t, store, result.instance.ProcessInstance().Key), "the archival cancels the instance")
+	_, err = engine.CreateInstanceByKey(ctx, 100, nil)
+	assert.ErrorIs(t, err, ErrProcessDefinitionArchived)
+}
+
+// pausingFirstFlush holds the first batch flushed once armed is set until
+// resume is closed, and closes paused when the batch waits.
+type pausingFirstFlush struct {
+	*inmemory.Storage
+	armed  atomic.Bool
+	paused chan struct{}
+	resume chan struct{}
+}
+
+func (s *pausingFirstFlush) NewBatch() storage.Batch {
+	return &pausingBatch{Batch: s.Storage.NewBatch(), store: s}
+}
+
+type pausingBatch struct {
+	storage.Batch
+	store *pausingFirstFlush
+}
+
+func (b *pausingBatch) Flush(ctx context.Context) error {
+	if b.store.armed.CompareAndSwap(true, false) {
+		close(b.store.paused)
+		<-b.store.resume
+	}
+	return b.Batch.Flush(ctx)
 }
 
 func instanceState(t *testing.T, store storage.Storage, processInstanceKey int64) runtime.ActivityState {
@@ -355,10 +398,10 @@ func TestTheArchivalCancelsAnInstanceWhichHasNotRunYet(t *testing.T) {
 	assert.Empty(t, jobs)
 }
 
-// An instance which started before its definition was archived, was saved
-// after the archival looked for the instances to cancel, and has not run, as
-// its start was cut short by a stop of the node, is cancelled by its recovery
-// instead of run.
+// An instance which started before its definition was archived, and has not
+// run, as its start was cut short by a stop of the node, which stopped the
+// archival too after it wrote the mark, is cancelled by its recovery instead
+// of run.
 func TestTheRecoveryCancelsAnInstanceWhichHasNotRunOfAnArchivedDefinition(t *testing.T) {
 	store := inmemory.NewStorage()
 	engine := NewEngine(EngineWithStorage(store))
@@ -368,7 +411,7 @@ func TestTheRecoveryCancelsAnInstanceWhichHasNotRunOfAnArchivedDefinition(t *tes
 	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, serviceTaskProcessXML("recovered-not-run-process", "only"), 100, 1)
 	require.NoError(t, err)
 	instance := startWithoutRunning(t, &engine, store, 100)
-	// the archival wrote its mark, and missed the instance
+	// the archival wrote its mark, and stopped before it cancelled the instance
 	require.NoError(t, store.UpdateProcessDefinitionArchivedAt(ctx, 100, new(time.Now())))
 
 	require.NoError(t, engine.resumeProcessInstanceByKey(ctx, instance, &runProcessInstanceOutcome{}))

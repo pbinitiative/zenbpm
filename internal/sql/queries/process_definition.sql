@@ -288,10 +288,12 @@ OFFSET @offset;
 -- name: ListProcessDefinitionVersions :many
 -- Lists the versions of process definitions, ordered by process id and
 -- version, as a deployment observes them. bpmn_process_id restricts the
--- answer to one process (NULL lists every process); latest_data (1/0)
--- includes the BPMN bytes of the latest version of every listed process;
--- latest_and_tagged_only (1/0) keeps only the latest version of every
--- process and the versions carrying a version tag.
+-- answer to one process (NULL lists every process), and so does
+-- definition_key, to the process of the definition with that key (NULL
+-- does not restrict it); latest_data (1/0) includes the BPMN bytes of the
+-- latest version of every listed process; latest_and_tagged_only (1/0) keeps
+-- only the latest version of every process and the versions carrying a
+-- version tag.
 SELECT
     d."key",
     d.version,
@@ -309,13 +311,18 @@ FROM
         FROM
             process_definition
         WHERE
-            sqlc.narg('bpmn_process_id') IS NULL
-            OR bpmn_process_id = sqlc.narg('bpmn_process_id')
+            (sqlc.narg('bpmn_process_id') IS NULL OR bpmn_process_id = sqlc.narg('bpmn_process_id'))
+            AND (sqlc.narg('definition_key') IS NULL OR bpmn_process_id = (
+                SELECT p.bpmn_process_id FROM process_definition AS p WHERE p."key" = sqlc.narg('definition_key')
+            ))
         GROUP BY
             bpmn_process_id
     ) AS latest ON latest.bpmn_process_id = d.bpmn_process_id
 WHERE
     (sqlc.narg('bpmn_process_id') IS NULL OR d.bpmn_process_id = sqlc.narg('bpmn_process_id'))
+    AND (sqlc.narg('definition_key') IS NULL OR d.bpmn_process_id = (
+        SELECT p.bpmn_process_id FROM process_definition AS p WHERE p."key" = sqlc.narg('definition_key')
+    ))
     AND (@latest_and_tagged_only = 0 OR d.version_tag <> '' OR d.version = latest.version)
 ORDER BY
     d.bpmn_process_id ASC,

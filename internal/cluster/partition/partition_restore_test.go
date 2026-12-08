@@ -414,6 +414,17 @@ func TestDefinitionVersionsQueryFiltersOneProcess(t *testing.T) {
 	require.Len(t, versions, 2)
 	require.NotNil(t, versions[1].ArchivedAt, "an archived version carries its archival")
 	assert.Equal(t, int64(1234), versions[1].ArchivedAt.UnixMilli())
+
+	byDefinition, err := pn.DB.ListProcessDefinitionVersions(ctx, ProcessDefinitionVersionsQuery{DefinitionKey: 2})
+	require.NoError(t, err)
+	keys := make([]int64, 0, len(byDefinition))
+	for _, version := range byDefinition {
+		keys = append(keys, version.Key)
+	}
+	assert.Equal(t, []int64{1, 2, 3}, keys, "every version of the process of the definition")
+	unknown, err := pn.DB.ListProcessDefinitionVersions(ctx, ProcessDefinitionVersionsQuery{DefinitionKey: 99})
+	require.NoError(t, err)
+	assert.Empty(t, unknown, "no process for a definition the partition does not hold")
 }
 
 func readFixture(t *testing.T, parts ...string) []byte {

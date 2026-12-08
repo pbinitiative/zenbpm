@@ -1,6 +1,7 @@
 package bpmn
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -270,6 +271,40 @@ func TestACopyOfAProcessDefinitionReadBeforeItsArchivalStartsNoInstance(t *testi
 	instance, err := engine.CreateInstance(ctx, &readBefore, nil)
 	assert.ErrorIs(t, err, ErrProcessDefinitionArchived)
 	assert.Nil(t, instance)
+}
+
+// An instance which the history TTL deletes between the lookup of the
+// instances to cancel and its cancellation has ended: the archival cancels the
+// instances after it.
+func TestTheArchivalCancelsTheInstancesAfterOneWhichIsDeletedMeanwhile(t *testing.T) {
+	store := &withDeletedCancellableInstance{Storage: inmemory.NewStorage(), deletedKey: 1}
+	engine := NewEngine(EngineWithStorage(store))
+	defer engine.Stop()
+	ctx := t.Context()
+
+	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, serviceTaskProcessXML("deleted-instance-process", "only"), 100, 1)
+	require.NoError(t, err)
+	instance, err := engine.CreateInstanceByKey(ctx, 100, nil)
+	require.NoError(t, err)
+
+	require.NoError(t, engine.ArchiveProcessDefinition(ctx, 100, time.Now(), true))
+	assert.Equal(t, runtime.ActivityStateTerminated, instanceState(t, store, instance.ProcessInstance().Key), "the instance after the deleted one is cancelled")
+}
+
+// withDeletedCancellableInstance answers the lookup of the instances to cancel
+// with deletedKey first, the key of an instance it does not store, as one the
+// history TTL deleted after the lookup.
+type withDeletedCancellableInstance struct {
+	*inmemory.Storage
+	deletedKey int64
+}
+
+func (s *withDeletedCancellableInstance) FindCancellableRootProcessInstanceKeys(ctx context.Context, processDefinitionKey int64, afterKey int64, limit int) ([]int64, error) {
+	keys, err := s.Storage.FindCancellableRootProcessInstanceKeys(ctx, processDefinitionKey, afterKey, limit)
+	if err != nil || afterKey >= s.deletedKey || len(keys) == 0 {
+		return keys, err
+	}
+	return append([]int64{s.deletedKey}, keys...), nil
 }
 
 // The archival cancels the instances of the definition even where its start

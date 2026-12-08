@@ -184,10 +184,12 @@ type Querier interface {
 	IncrementFlowNodeCount(ctx context.Context, processInstanceKey int64) error
 	// Lists the versions of process definitions, ordered by process id and
 	// version, as a deployment observes them. bpmn_process_id restricts the
-	// answer to one process (NULL lists every process); latest_data (1/0)
-	// includes the BPMN bytes of the latest version of every listed process;
-	// latest_and_tagged_only (1/0) keeps only the latest version of every
-	// process and the versions carrying a version tag.
+	// answer to one process (NULL lists every process), and so does
+	// definition_key, to the process of the definition with that key (NULL
+	// does not restrict it); latest_data (1/0) includes the BPMN bytes of the
+	// latest version of every listed process; latest_and_tagged_only (1/0) keeps
+	// only the latest version of every process and the versions carrying a
+	// version tag.
 	ListProcessDefinitionVersions(ctx context.Context, arg ListProcessDefinitionVersionsParams) ([]ListProcessDefinitionVersionsRow, error)
 	// Raises the delivery token of a job the job manager hands out, provided it still waits for a worker,
 	// is not waiting out a backoff and no other delivery was recorded since it was loaded. No row affected

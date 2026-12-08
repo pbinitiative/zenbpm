@@ -115,7 +115,8 @@ func (engine *Engine) handOverToLatestProcessDefinition(ctx context.Context, arc
 }
 
 // cancelProcessDefinitionInstances cancels the root instances of the definition
-// which have not ended, skipping an instance which ends meanwhile.
+// which have not ended, skipping an instance which ends meanwhile, or which the
+// history TTL deletes after it ended.
 func (engine *Engine) cancelProcessDefinitionInstances(ctx context.Context, processDefinitionKey int64) error {
 	afterKey := int64(0)
 	for {
@@ -127,7 +128,8 @@ func (engine *Engine) cancelProcessDefinitionInstances(ctx context.Context, proc
 			return nil
 		}
 		for _, key := range keys {
-			if err := engine.CancelInstanceByKey(ctx, key); err != nil && !instanceEnded(err) {
+			err := engine.CancelInstanceByKey(ctx, key)
+			if err != nil && !instanceEnded(err) && !engine.instanceRemoved(ctx, key, err) {
 				return fmt.Errorf("failed to cancel instance %d of archived process definition %d: %w", key, processDefinitionKey, err)
 			}
 		}
@@ -173,6 +175,17 @@ func (engine *Engine) cancelReadyInstanceOfArchivedDefinitionLocked(ctx context.
 // the instance ended before.
 func instanceEnded(cancelErr error) bool {
 	return errors.Is(cancelErr, InvalidStateError) || errors.Is(cancelErr, ErrInstanceAlreadyTerminal)
+}
+
+// instanceRemoved tells whether a request to cancel the instance failed because
+// the instance is not stored any more, as the history TTL deleted it after it
+// ended. Another lookup which the cancellation did not find is no such case.
+func (engine *Engine) instanceRemoved(ctx context.Context, instanceKey int64, cancelErr error) bool {
+	if !errors.Is(cancelErr, storage.ErrNotFound) {
+		return false
+	}
+	_, err := engine.persistence.FindProcessInstanceByKey(ctx, instanceKey)
+	return errors.Is(err, storage.ErrNotFound)
 }
 
 // cancelIfProcessDefinitionArchived cancels the root instance just started and

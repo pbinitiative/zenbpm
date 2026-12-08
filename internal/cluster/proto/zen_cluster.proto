@@ -468,6 +468,9 @@ message GetProcessDefinitionVersionsRequest {
   // process and the versions carrying a version tag: what a deployment
   // needs, whatever the length of the history.
   bool latest_and_tagged_only = 4;
+  // definition_key restricts the answer to the process of the definition with
+  // this key: none where the partition does not hold it.
+  int64 definition_key = 5;
 }
 
 // ProcessDefinitionVersion identifies one stored version of a BPMN process.

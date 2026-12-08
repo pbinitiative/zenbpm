@@ -27,6 +27,10 @@ type ProcessDefinitionVersion struct {
 type ProcessDefinitionVersionsQuery struct {
 	// ProcessID restricts the answer to one process; empty lists every process.
 	ProcessID string
+	// DefinitionKey restricts the answer to the process of the definition with
+	// this key, none where the partition does not hold it; zero does not
+	// restrict it.
+	DefinitionKey int64
 	// LatestData includes the BPMN bytes of the latest version of every listed process.
 	LatestData bool
 	// LatestAndTaggedOnly restricts the answer to the latest version of every
@@ -47,6 +51,9 @@ func (rq *DB) ListProcessDefinitionVersions(ctx context.Context, q ProcessDefini
 	}
 	if q.ProcessID != "" {
 		params.BpmnProcessID = q.ProcessID
+	}
+	if q.DefinitionKey != 0 {
+		params.DefinitionKey = q.DefinitionKey
 	}
 	rows, err := rq.LinearizableQueries.ListProcessDefinitionVersions(ctx, params)
 	if err != nil {

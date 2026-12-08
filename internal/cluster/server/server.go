@@ -843,6 +843,7 @@ func (s *Server) GetProcessDefinitionVersions(ctx context.Context, req *proto.Ge
 	}
 	versions, err := partitionNode.DB.ListProcessDefinitionVersions(ctx, partition.ProcessDefinitionVersionsQuery{
 		ProcessID:           req.GetProcessId(),
+		DefinitionKey:       req.GetDefinitionKey(),
 		LatestData:          req.GetIncludeLatestData(),
 		LatestAndTaggedOnly: req.GetLatestAndTaggedOnly(),
 	})
@@ -1035,10 +1036,18 @@ func (s *Server) runOnLedDefinitionPartition(
 	err = partitionNode.DB.RunDeployment(ctx, partitionNode.DB.DeploymentGeneration(), func() error {
 		return change(engine, partitionNode.DB, definition, ownsSubscriptions)
 	})
-	if err != nil {
-		return processDefinitionChangeError(err)
+	if err == nil {
+		return nil
 	}
-	return nil
+	if isErrNotFound(err) {
+		// only a definition deleted meanwhile is not found, which the caller
+		// takes for a partition with nothing to change; anything else the
+		// change did not find fails it
+		if _, findErr := partitionNode.DB.FindProcessDefinitionByKey(ctx, key); findErr == nil {
+			return partition.Failure(err)
+		}
+	}
+	return processDefinitionChangeError(err)
 }
 
 // processDefinitionChangeError classifies a failed deletion or archival of a

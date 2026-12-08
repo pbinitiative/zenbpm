@@ -964,9 +964,11 @@ paths:
 
         The versions keep their process instances and their history and are still listed, with
         `archivedAt`. Once none of its process instances is left, the process can be deleted.
-        Archiving cannot be undone: deploying the content of an archived version again is refused
-        with `409`. Changed content or a new version tag is deployed as a new version, which is not
-        archived and starts process instances; archive the process again to stop it too.
+        Archiving cannot be undone: deploying the content of the latest version again while it is
+        archived, or content carrying the version tag of an archived version, is refused with `409`.
+        Any other content, the content of an older version without a version tag included, is
+        deployed as a new version, which is not archived and starts process instances; archive the
+        process again to stop it too.
 
         The versions are archived one after another, the oldest first; a version deployed while the
         request runs is not archived. The request is idempotent: sent again, it keeps the moment

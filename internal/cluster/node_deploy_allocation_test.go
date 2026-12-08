@@ -219,6 +219,37 @@ func TestDeployingAnArchivedDefinitionAgainIsRefused(t *testing.T) {
 	}
 }
 
+// A deployment repeated after a restore refused its fan-out is refused with a
+// conflict where its content was archived meanwhile, as a deployment which
+// observes the archival at once is.
+func TestADeploymentRepeatedAfterARestoreIsRefusedWhereItWasArchivedMeanwhile(t *testing.T) {
+	content := deployTestBPMN("archived-on-repeat-process", "revision A")
+	checksum := md5.Sum(content)
+	observations := 0
+	deployer := &processDefinitionDeployer{
+		observe: func(context.Context, string) (processObservation, error) {
+			observations++
+			return processObservation{
+				definitions:  []observedProcessDefinition{{key: 10, version: 1, checksum: checksum[:], data: content, archived: observations > 1}},
+				partitionIDs: []uint32{1},
+			}, nil
+		},
+		allocate: func(context.Context, *protoc.ProcessDefinitionAllocation) (int64, int32, bool, error) {
+			return 10, 1, true, nil
+		},
+		deploy: func(context.Context, uint32, *proto.DeployProcessDefinitionRequest) error {
+			return zenerr.Conflict(errors.New("the partition was replaced by a restore since the observation"))
+		},
+	}
+
+	_, _, err := deployer.Deploy(t.Context(), content, "process.bpmn")
+	var zerr *zenerr.ZenError
+	require.ErrorAs(t, err, &zerr)
+	assert.Equal(t, zenerr.ConflictCode, zerr.Code)
+	assert.ErrorIs(t, err, bpmn.ErrProcessDefinitionArchived)
+	assert.Equal(t, 2, observations, "the deployment is repeated once")
+}
+
 // TestTaggedRetryAfterAnotherRevisionCompletesTheOriginalAllocation verifies
 // that a tagged deployment which failed on one partition is completed by a
 // retry with its original key and version even though another revision was

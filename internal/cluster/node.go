@@ -611,7 +611,7 @@ func (d *processDefinitionDeployer) Deploy(ctx context.Context, data []byte, res
 	// The request is still valid: observe and allocate again against the
 	// restored partitions.
 	key, existing, err = d.deployOnce(ctx, identity, data, resourceName)
-	if err != nil && zenerr.IsConflict(err) {
+	if err != nil && zenerr.IsConflict(err) && !errors.Is(err, bpmn.ErrProcessDefinitionArchived) {
 		return 0, false, zenerr.ClusterError(fmt.Errorf("the partitions were replaced by a cluster restore while process %s was being deployed; deploy again: %w", identity.ProcessId, err))
 	}
 	return key, existing, err
@@ -759,7 +759,8 @@ func (node *ZenNode) observeProcessDefinition(ctx context.Context, processId str
 	group, groupCtx := errgroup.WithContext(ctx)
 	for i, partitionId := range partitionIds {
 		group.Go(func() error {
-			observed, err := node.observeProcessDefinitionOnPartition(groupCtx, partitionId, processId, false)
+			// only the latest version and the tagged ones decide an allocation
+			observed, err := node.observeProcessDefinitionOnPartition(groupCtx, partitionId, processVersionsQuery{processID: processId})
 			perPartition[i] = observed
 			return err
 		})
@@ -771,32 +772,42 @@ func (node *ZenNode) observeProcessDefinition(ctx context.Context, processId str
 	return observation, nil
 }
 
+// processVersionsQuery selects what observeProcessDefinitionOnPartition reads
+// of a process.
+type processVersionsQuery struct {
+	// processID selects the process by its id.
+	processID string
+	// definitionKey selects the process by the key of one of its definitions.
+	definitionKey int64
+	// allVersions reads every version, without the BPMN bytes. Otherwise the
+	// read is what a deployment decides by: the latest version with its BPMN
+	// bytes, and the versions carrying a version tag.
+	allVersions bool
+}
+
 // observeProcessDefinitionOnPartition reads the process on the current leader
-// of the partition, following leadership changes like a deployment does. It
-// reads what a deployment decides by, the latest version with its BPMN bytes
-// and the versions carrying a version tag, or, with allVersions, every version
-// without the bytes.
-func (node *ZenNode) observeProcessDefinitionOnPartition(ctx context.Context, partitionID uint32, processID string, allVersions bool) ([]observedProcessDefinition, error) {
+// of the partition, following leadership changes like a deployment does.
+func (node *ZenNode) observeProcessDefinitionOnPartition(ctx context.Context, partitionID uint32, query processVersionsQuery) ([]observedProcessDefinition, error) {
 	var observed []observedProcessDefinition
 	err := node.retryDeploy(ctx, func() error {
 		clusterState := node.store.ClusterState()
-		leaderId := clusterState.Partitions[partitionID].LeaderId
-		if leaderId == "" {
+		leaderID := clusterState.Partitions[partitionID].LeaderId
+		if leaderID == "" {
 			return fmt.Errorf("%w: partition %d has no leader", errTransientDeploy, partitionID)
 		}
-		client, err := node.client.For(clusterState.Nodes[leaderId].Addr)
+		client, err := node.client.For(clusterState.Nodes[leaderID].Addr)
 		if err != nil {
 			return zenerr.TechnicalError(fmt.Errorf("failed to get client: %w", err))
 		}
-		// a deployment reads only the latest version and the tagged ones, which decide an allocation
 		resp, err := client.GetProcessDefinitionVersions(ctx, &proto.GetProcessDefinitionVersionsRequest{
 			PartitionId:         new(partitionID),
-			ProcessId:           new(processID),
-			IncludeLatestData:   new(!allVersions),
-			LatestAndTaggedOnly: new(!allVersions),
+			ProcessId:           new(query.processID),
+			DefinitionKey:       new(query.definitionKey),
+			IncludeLatestData:   new(!query.allVersions),
+			LatestAndTaggedOnly: new(!query.allVersions),
 		})
 		if err != nil {
-			return callFailure(ctx, fmt.Errorf("client call to read process definition %s on partition %d failed: %w", processID, partitionID, err))
+			return callFailure(ctx, fmt.Errorf("client call to read the versions of a process definition on partition %d failed: %w", partitionID, err))
 		}
 		observed = observed[:0]
 		for _, version := range resp.GetVersions() {
@@ -1512,16 +1523,10 @@ func (node *ZenNode) archiveProcessDefinitionVersion(ctx context.Context, key in
 
 // processVersionKeys returns the keys of every version of the process the
 // definition with the key belongs to which a partition holds, oldest first.
-// The process of the definition is read from a replica on this node, like
-// GetProcessDefinition reads it, and its versions from the leader of every
-// partition, like a deployment observes them. A key no partition holds is not
-// found.
+// They are read from the leader of every partition, like a deployment observes
+// a process. A key no partition holds is not found.
 func (node *ZenNode) processVersionKeys(ctx context.Context, key int64) ([]int64, error) {
 	if err := node.rejectIfRestoring(); err != nil {
-		return nil, err
-	}
-	definition, err := node.GetProcessDefinition(ctx, key)
-	if err != nil {
 		return nil, err
 	}
 	partitionIDs, err := formedPartitionIds(node.store.ClusterState())
@@ -1532,7 +1537,7 @@ func (node *ZenNode) processVersionKeys(ctx context.Context, key int64) ([]int64
 	group, groupCtx := errgroup.WithContext(ctx)
 	for i, partitionID := range partitionIDs {
 		group.Go(func() error {
-			observed, err := node.observeProcessDefinitionOnPartition(groupCtx, partitionID, definition.GetProcessId(), true)
+			observed, err := node.observeProcessDefinitionOnPartition(groupCtx, partitionID, processVersionsQuery{definitionKey: key, allVersions: true})
 			perPartition[i] = observed
 			return err
 		})

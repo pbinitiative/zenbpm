@@ -218,3 +218,23 @@ func TestAnArchivedProcessDefinitionIsImportedArchived(t *testing.T) {
 	_, err = engine.CreateInstanceByKey(ctx, 200, nil)
 	assert.ErrorIs(t, err, ErrProcessDefinitionArchived)
 }
+
+// A version imported next to a newer one which is archived is the newest
+// version which is not archived, and takes the definition-level subscriptions.
+func TestAProcessDefinitionImportedBeforeAnArchivedOneTakesTheSubscriptions(t *testing.T) {
+	store := inmemory.NewStorage()
+	engine := NewEngine(EngineWithStorage(store))
+	defer engine.Stop()
+	ctx := t.Context()
+
+	_, err := engine.ImportArchivedProcessDefinition(ctx, timerStartXML("imported-before-archived-process", "PT2H"), 200, 2, time.Now())
+	require.NoError(t, err)
+	_, err = engine.ImportProcessDefinition(ctx, timerStartXML("imported-before-archived-process", "PT1H"), 100, 1, true)
+	require.NoError(t, err)
+
+	latest, err := store.FindLatestProcessDefinitionById(ctx, "imported-before-archived-process")
+	require.NoError(t, err)
+	assert.Equal(t, int64(100), latest.Key)
+	assert.Len(t, timersOf(t, store, 100), 1, "the newest version which is not archived owns the timer start subscription")
+	assert.Empty(t, timersOf(t, store, 200))
+}

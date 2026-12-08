@@ -78,7 +78,8 @@ func (engine *Engine) importProcessDefinition(ctx context.Context, xmlData []byt
 			return &existing[i], nil
 		}
 	}
-	previousLatest := latestProcessDefinition(existing)
+	// the subscriptions belong to the newest version which is not archived
+	previousLatest := latestUnarchivedProcessDefinition(existing)
 	latest := archivedAt == nil && (previousLatest == nil || previousLatest.Version < version)
 	// where the subscriptions are registered below, the registration retires
 	// those of the older versions, in the batch which writes the new ones; an
@@ -100,4 +101,16 @@ func (engine *Engine) importProcessDefinition(ctx context.Context, xmlData []byt
 		return nil, err
 	}
 	return &definition, nil
+}
+
+// latestUnarchivedProcessDefinition returns the newest of the definitions which
+// is not archived, nil when there is none.
+func latestUnarchivedProcessDefinition(definitions []runtime.ProcessDefinition) *runtime.ProcessDefinition {
+	var latest *runtime.ProcessDefinition
+	for i := range definitions {
+		if definitions[i].ArchivedAt == nil && (latest == nil || latest.Version < definitions[i].Version) {
+			latest = &definitions[i]
+		}
+	}
+	return latest
 }

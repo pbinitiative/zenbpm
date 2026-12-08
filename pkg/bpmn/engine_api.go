@@ -253,6 +253,14 @@ func (engine *Engine) runProcessInstance(ctx context.Context, instance runtime.P
 		outcome.recordTechnicalFailure()
 		return fmt.Errorf("failed to refresh process instance %d: %w", instanceKey, err)
 	}
+	cancelled, err := engine.cancelReadyInstanceOfArchivedDefinitionLocked(ctx, instance)
+	if err != nil {
+		outcome.recordTechnicalFailure()
+		return err
+	}
+	if cancelled {
+		return nil
+	}
 
 	return engine.runProcessInstanceLocked(ctx, instance, runningTokens, outcome)
 }
@@ -696,10 +704,11 @@ func (engine *Engine) admitInstance(ctx context.Context, definitionKey int64, sa
 	return nil
 }
 
-// runAdmittedInstance runs a new instance which admitInstance saved. An
-// archival which found the instance may cancel it before it runs; it then does
-// not run, and its start is reported as the start of an instance which the
-// archival cancelled.
+// runAdmittedInstance runs a new instance which admitInstance saved. Where its
+// definition was archived after the instance was admitted, the instance is
+// cancelled instead of run, by the archival or by the run itself
+// (cancelReadyInstanceOfArchivedDefinitionLocked), and its start is reported
+// as the start of an instance which was cancelled.
 func (engine *Engine) runAdmittedInstance(ctx context.Context, instance runtime.ProcessInstance, executionTokens []runtime.ExecutionToken) (runtime.ProcessInstance, error) {
 	engine.metrics.ProcessesStarted.Add(ctx, 1, metric.WithAttributes(
 		attribute.String("bpmn_process_id", instance.ProcessInstance().Definition.BpmnProcessId),

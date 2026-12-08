@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -207,34 +208,24 @@ func TestArchivingAProcessDefinitionWithAnInstantiatingReceiveTaskLeavesNoSubscr
 // before the archival writes its mark, and the archival cancels the instance;
 // a start after the mark is refused.
 func TestAnArchivalWaitsForAStartWhichCheckedTheDefinitionBeforeIt(t *testing.T) {
-	store := &pausingFirstFlush{Storage: inmemory.NewStorage(), paused: make(chan struct{}), resume: make(chan struct{})}
+	store := newPausingStorage(t)
 	engine := NewEngine(EngineWithStorage(store))
 	defer engine.Stop()
 	ctx := t.Context()
 	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, serviceTaskProcessXML("admitted-process", "only"), 100, 1)
 	require.NoError(t, err)
 
-	store.armed.Store(true)
-	type startResult struct {
-		instance runtime.ProcessInstance
-		err      error
-	}
-	started := make(chan startResult, 1)
-	go func() {
-		instance, err := engine.CreateInstanceByKey(ctx, 100, nil)
-		started <- startResult{instance: instance, err: err}
-	}()
-	<-store.paused // the start checked the definition, and saves its instance
-	archived := make(chan error, 1)
-	go func() { archived <- engine.ArchiveProcessDefinition(ctx, 100, time.Now(), true) }()
+	store.flush.arm()
+	started := startInstanceInBackground(ctx, &engine, 100)
+	store.flush.await(t) // the start checked the definition, and saves its instance
+	archived := archiveInBackground(ctx, &engine, 100)
 	select {
 	case err := <-archived:
-		close(store.resume)
 		t.Fatalf("the archival ended before a start which checked the definition before it saved its instance: %v", err)
 	case <-time.After(200 * time.Millisecond):
 	}
 
-	close(store.resume)
+	store.flush.release()
 	require.NoError(t, <-archived)
 	result := <-started
 	require.NoError(t, result.err, "the instance started before the archival")
@@ -243,31 +234,134 @@ func TestAnArchivalWaitsForAStartWhichCheckedTheDefinitionBeforeIt(t *testing.T)
 	assert.ErrorIs(t, err, ErrProcessDefinitionArchived)
 }
 
-// pausingFirstFlush holds the first batch flushed once armed is set until
-// resume is closed, and closes paused when the batch waits.
-type pausingFirstFlush struct {
-	*inmemory.Storage
-	armed  atomic.Bool
-	paused chan struct{}
-	resume chan struct{}
+// An instance admitted before the archival of its definition, whose start
+// runs it only after the archival wrote its mark, is cancelled instead of run:
+// it would otherwise run to its end before the archival looks for the
+// instances to cancel.
+func TestAnInstanceAdmittedBeforeTheArchivalDoesNotRunAfterTheMark(t *testing.T) {
+	store := newPausingStorage(t)
+	engine := NewEngine(EngineWithStorage(store))
+	defer engine.Stop()
+	ctx := t.Context()
+	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, startToEndProcessXML("admitted-start-to-end-process"), 100, 1)
+	require.NoError(t, err)
+
+	store.run.arm()
+	store.sweep.arm()
+	started := startInstanceInBackground(ctx, &engine, 100)
+	store.run.await(t) // the instance is saved, and its run has not begun
+	archived := archiveInBackground(ctx, &engine, 100)
+	store.sweep.await(t) // the mark is written, and the instances are not looked up yet
+
+	store.run.release()
+	result := <-started
+	require.NoError(t, result.err, "the instance started before the archival")
+	assert.Equal(t, runtime.ActivityStateTerminated, result.instance.ProcessInstance().GetState(), "the start reports the instance cancelled")
+	store.sweep.release()
+	require.NoError(t, <-archived)
+	assert.Equal(t, runtime.ActivityStateTerminated, instanceState(t, store, result.instance.ProcessInstance().Key), "the instance is cancelled instead of run to its end")
 }
 
-func (s *pausingFirstFlush) NewBatch() storage.Batch {
-	return &pausingBatch{Batch: s.Storage.NewBatch(), store: s}
+type startResult struct {
+	instance runtime.ProcessInstance
+	err      error
+}
+
+func startInstanceInBackground(ctx context.Context, engine *Engine, processDefinitionKey int64) <-chan startResult {
+	started := make(chan startResult, 1)
+	go func() {
+		instance, err := engine.CreateInstanceByKey(ctx, processDefinitionKey, nil)
+		started <- startResult{instance: instance, err: err}
+	}()
+	return started
+}
+
+func archiveInBackground(ctx context.Context, engine *Engine, processDefinitionKey int64) <-chan error {
+	archived := make(chan error, 1)
+	go func() { archived <- engine.ArchiveProcessDefinition(ctx, processDefinitionKey, time.Now(), true) }()
+	return archived
+}
+
+// pausingStorage holds a step of a start or of an archival, once its pause
+// point is armed, until the test releases it:
+//   - flush: the first batch flushed, as the one which saves a new instance;
+//   - run: the first read of the tokens of an instance which is saved, which
+//     the run of the instance begins with;
+//   - sweep: the first lookup of the instances to cancel.
+type pausingStorage struct {
+	*inmemory.Storage
+	flush, run, sweep *pausePoint
+}
+
+func newPausingStorage(t *testing.T) *pausingStorage {
+	store := &pausingStorage{Storage: inmemory.NewStorage(), flush: newPausePoint(), run: newPausePoint(), sweep: newPausePoint()}
+	// a test which fails does not leave a step held
+	t.Cleanup(func() {
+		store.flush.release()
+		store.run.release()
+		store.sweep.release()
+	})
+	return store
+}
+
+func (s *pausingStorage) NewBatch() storage.Batch {
+	return &pausingBatch{Batch: s.Storage.NewBatch(), flush: s.flush}
+}
+
+func (s *pausingStorage) GetActiveTokensForProcessInstance(ctx context.Context, processInstanceKey int64) ([]runtime.ExecutionToken, error) {
+	if _, err := s.Storage.FindProcessInstanceByKey(ctx, processInstanceKey); err == nil {
+		s.run.pauseIfArmed()
+	}
+	return s.Storage.GetActiveTokensForProcessInstance(ctx, processInstanceKey)
+}
+
+func (s *pausingStorage) FindCancellableRootProcessInstanceKeys(ctx context.Context, processDefinitionKey int64, afterKey int64, limit int) ([]int64, error) {
+	s.sweep.pauseIfArmed()
+	return s.Storage.FindCancellableRootProcessInstanceKeys(ctx, processDefinitionKey, afterKey, limit)
 }
 
 type pausingBatch struct {
 	storage.Batch
-	store *pausingFirstFlush
+	flush *pausePoint
 }
 
 func (b *pausingBatch) Flush(ctx context.Context) error {
-	if b.store.armed.CompareAndSwap(true, false) {
-		close(b.store.paused)
-		<-b.store.resume
-	}
+	b.flush.pauseIfArmed()
 	return b.Batch.Flush(ctx)
 }
+
+// pausePoint holds the first step which reaches it once it is armed.
+type pausePoint struct {
+	armed       atomic.Bool
+	paused      chan struct{}
+	resume      chan struct{}
+	releaseOnce sync.Once
+}
+
+func newPausePoint() *pausePoint {
+	return &pausePoint{paused: make(chan struct{}), resume: make(chan struct{})}
+}
+
+func (p *pausePoint) arm() { p.armed.Store(true) }
+
+func (p *pausePoint) pauseIfArmed() {
+	if p.armed.CompareAndSwap(true, false) {
+		close(p.paused)
+		<-p.resume
+	}
+}
+
+// await waits until a step is held at the pause point.
+func (p *pausePoint) await(t *testing.T) {
+	t.Helper()
+	select {
+	case <-p.paused:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no step reached the pause point")
+	}
+}
+
+func (p *pausePoint) release() { p.releaseOnce.Do(func() { close(p.resume) }) }
 
 func instanceState(t *testing.T, store storage.Storage, processInstanceKey int64) runtime.ActivityState {
 	t.Helper()
@@ -298,14 +392,7 @@ func TestACopyOfAProcessDefinitionReadBeforeItsArchivalStartsNoInstance(t *testi
 	defer engine.Stop()
 	ctx := t.Context()
 
-	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, []byte(`<?xml version="1.0" encoding="UTF-8"?>
-<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" id="defs-stale-copy-process">
-  <bpmn:process id="stale-copy-process" isExecutable="true">
-    <bpmn:startEvent id="start"><bpmn:outgoing>to-end</bpmn:outgoing></bpmn:startEvent>
-    <bpmn:endEvent id="end"><bpmn:incoming>to-end</bpmn:incoming></bpmn:endEvent>
-    <bpmn:sequenceFlow id="to-end" sourceRef="start" targetRef="end" />
-  </bpmn:process>
-</bpmn:definitions>`), 100, 1)
+	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, startToEndProcessXML("stale-copy-process"), 100, 1)
 	require.NoError(t, err)
 	readBefore, err := store.FindProcessDefinitionByKey(ctx, 100)
 	require.NoError(t, err)
@@ -519,4 +606,17 @@ func TestACallActivityStartsNoInstanceOfAnArchivedProcessDefinition(t *testing.T
 		assert.Contains(t, incidents[0].Message, "every version of process "+childID+" is archived")
 		assert.NotContains(t, incidents[0].Message, "failed to resolve", "the incident tells why, not a failure")
 	})
+}
+
+// startToEndProcessXML is a process whose instances run from their start event
+// to their end at once.
+func startToEndProcessXML(processID string) []byte {
+	return []byte(fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" id="defs-%[1]s">
+  <bpmn:process id="%[1]s" isExecutable="true">
+    <bpmn:startEvent id="start"><bpmn:outgoing>to-end</bpmn:outgoing></bpmn:startEvent>
+    <bpmn:endEvent id="end"><bpmn:incoming>to-end</bpmn:incoming></bpmn:endEvent>
+    <bpmn:sequenceFlow id="to-end" sourceRef="start" targetRef="end" />
+  </bpmn:process>
+</bpmn:definitions>`, processID))
 }

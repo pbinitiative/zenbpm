@@ -33,9 +33,11 @@ const processDefinitionArchiveBatchSize = 100
 // request to cancel each would, together with the instances they started. A
 // start of an instance which checked the definition before the mark has saved
 // its instance before the mark is written (admitInstance), so the instance is
-// among those cancelled. An instance of the definition which a call activity
-// of another definition started is not cancelled: it is part of an instance of
-// that definition.
+// among those cancelled; where its start runs it after the mark, it is
+// cancelled instead of run. An instance which ran before the mark may end on
+// its own before it is cancelled. An instance of the definition which a call
+// activity of another definition started is not cancelled: it is part of an
+// instance of that definition.
 //
 // ownsSubscriptions is set on the partition which owns the definition-level
 // subscriptions of the process. There an archived definition which was the
@@ -145,12 +147,18 @@ func (engine *Engine) cancelProcessDefinitionInstances(ctx context.Context, proc
 }
 
 // cancelReadyInstanceOfArchivedDefinitionLocked cancels a root instance which
-// started, but has not run yet, where its definition is archived. The archival
-// cancels such an instance; this cancels one which the archival did not reach,
-// as when the node stopped after it wrote the mark, and which its start did not
-// run either. The caller holds the lock of the instance.
+// started, but has not run yet, where its definition is archived, and tells
+// whether it did. The instance was admitted before the archival wrote its mark
+// (admitInstance). Its start runs it only after the mark, or a stop of the
+// node cut the start short, and the archival did not reach it. Either way its
+// steps do not run after the mark: it is cancelled where it would run, on its
+// start or on its recovery. The caller holds the lock of the instance.
 func (engine *Engine) cancelReadyInstanceOfArchivedDefinitionLocked(ctx context.Context, instance runtime.ProcessInstance) (bool, error) {
 	data := instance.ProcessInstance()
+	if data.State != runtime.ActivityStateReady {
+		// the instance runs already
+		return false, nil
+	}
 	if instance.Type() != runtime.ProcessTypeDefault {
 		// part of an instance of another definition, see ArchiveProcessDefinition
 		return false, nil

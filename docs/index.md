@@ -11,7 +11,7 @@ ZenBPM is a next-generation, open-source Business Process Management (BPM) engin
 
 It provides a lightweight, cloud-ready platform for defining, deploying, and executing business processes with minimal overhead and maximum flexibility.
 
-ZenBPM 1.0, released in February 2026, was the first stable version. The [release notes](/blog/tags/release) list what changed in each version since.
+ZenBPM 1.0, released in February 2026, was the first stable version. The [release notes](pathname:///blog/tags/release) list what changed in each version since.
 
 ## What is BPMN?
 
@@ -32,7 +32,7 @@ Business Process Model and Notation (BPMN) is a graphical representation for spe
 
 ## Running ZenBPM
 
-New to ZenBPM? Start with [Getting Started](/category/getting-started).
+New to ZenBPM? Start with [Getting Started](category/getting-started/).
 
 ### Installation
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	protoc "github.com/pbinitiative/zenbpm/internal/cluster/command/proto"
 	"github.com/pbinitiative/zenbpm/internal/cluster/zenerr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -86,11 +87,23 @@ func TestArchiveMarksEveryVersionBeforeItCancelsInstances(t *testing.T) {
 }
 
 func TestAnArchivalCutShortLeavesEveryVersionMarked(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	partitions := &fakeArchivingPartitions{cutShortAt: 10, cancel: cancel}
+	versions := []observedProcessDefinition{{key: 10, version: 1}, {key: 20, version: 2}}
+	err := archiveProcessVersions(ctx, versions, 500, partitions.archive)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, []string{"mark 10", "mark 20", "archive 10"}, partitions.calls, "the newest version is marked before the request ends")
+}
+
+// A version whose instances are not all cancelled does not stop the
+// cancellation of the instances of the versions after it.
+func TestAVersionWhoseInstancesAreNotCancelledDoesNotStopTheOthers(t *testing.T) {
 	partitions := &fakeArchivingPartitions{failFullArchiveOf: 10}
 	versions := []observedProcessDefinition{{key: 10, version: 1}, {key: 20, version: 2}}
 	err := archiveProcessVersions(context.Background(), versions, 500, partitions.archive)
-	require.Error(t, err)
-	assert.Equal(t, []string{"mark 10", "mark 20", "archive 10"}, partitions.calls, "the newest version is marked before the oldest fails")
+	require.ErrorIs(t, err, errInstancesNotCancelled)
+	assert.Equal(t, []string{"mark 10", "mark 20", "archive 10", "archive 20"}, partitions.calls)
 }
 
 // An archival sent again keeps the moment each version was archived at; a
@@ -136,6 +149,39 @@ func TestADeletionTheRegistryDoesNotForgetDeletesNothing(t *testing.T) {
 	assert.Equal(t, []string{"check 10", "forget order"}, partitions.calls)
 }
 
+// The registry forgets the keys of every version and keeps the version of the
+// latest one, fenced by the restore generation the versions were read in.
+func TestTheForgetCommandCarriesTheDeletedKeysAndTheLatestVersion(t *testing.T) {
+	process := processVersionsRead{
+		processID:    "order",
+		versions:     []observedProcessDefinition{{key: 10, version: 1}, {key: 30, version: 3}},
+		restoreID:    "restore-1",
+		restoreEpoch: 2,
+	}
+	command := forgetCommand(process)
+	assert.Equal(t, protoc.ProcessDefinitionAllocation_ACTION_FORGET, command.GetAction())
+	assert.Equal(t, "order", command.GetProcessId())
+	assert.Equal(t, []int64{10, 30}, command.GetDeletedKeys())
+	assert.Equal(t, int32(3), command.GetLatestDeletedVersion())
+	assert.Equal(t, "restore-1", command.GetRestoreOperationId())
+	assert.Equal(t, uint64(2), command.GetRestoreEpoch())
+}
+
+// Every request to a partition carries the restore generation the versions
+// of the process were read in, which a partition replaced by a restore since
+// refuses.
+func TestPartitionRequestsCarryTheRestoreGenerationOfTheRead(t *testing.T) {
+	process := processVersionsRead{processID: "order", restoreID: "restore-1", restoreEpoch: 2}
+
+	deletion := deleteVersionRequest(process, 3, 10, true)
+	assert.Equal(t, []any{uint32(3), int64(10), true, "restore-1", uint64(2)},
+		[]any{deletion.GetPartitionId(), deletion.GetKey(), deletion.GetCheckOnly(), deletion.GetRestoreOperationId(), deletion.GetRestoreEpoch()})
+
+	archival := archiveVersionRequest(process, 3, versionArchival{key: 10, archivedAt: 500, markOnly: true})
+	assert.Equal(t, []any{uint32(3), int64(10), int64(500), true, "restore-1", uint64(2)},
+		[]any{archival.GetPartitionId(), archival.GetKey(), archival.GetArchivedAt(), archival.GetMarkOnly(), archival.GetRestoreOperationId(), archival.GetRestoreEpoch()})
+}
+
 func assertNotFound(t *testing.T, err error) {
 	t.Helper()
 	var zerr *zenerr.ZenError
@@ -165,16 +211,22 @@ func (o fakeObservation) versions(_ context.Context, query processVersionsQuery)
 	return o.byProcess, nil
 }
 
+var errInstancesNotCancelled = errors.New("1 instances of archived process definition 10 are not cancelled")
+
 // fakeArchivingPartitions records the archivals the cluster sends. keptAt is
-// the moment the partitions keep a version archived at before.
+// the moment the partitions keep a version archived at before. The full
+// archival of failFullArchiveOf leaves an instance which is not cancelled, and
+// the request ends with cancel during the full archival of cutShortAt.
 type fakeArchivingPartitions struct {
 	calls             []string
 	sentAt            map[int64][]int64
 	keptAt            map[int64]int64
 	failFullArchiveOf int64
+	cutShortAt        int64
+	cancel            context.CancelFunc
 }
 
-func (p *fakeArchivingPartitions) archive(_ context.Context, key int64, archivedAt int64, markOnly bool) (int64, error) {
+func (p *fakeArchivingPartitions) archive(ctx context.Context, key int64, archivedAt int64, markOnly bool) (int64, error) {
 	if p.sentAt == nil {
 		p.sentAt = map[int64][]int64{}
 	}
@@ -183,8 +235,12 @@ func (p *fakeArchivingPartitions) archive(_ context.Context, key int64, archived
 		p.calls = append(p.calls, fmt.Sprintf("mark %d", key))
 	} else {
 		p.calls = append(p.calls, fmt.Sprintf("archive %d", key))
-		if key == p.failFullArchiveOf {
-			return 0, context.Canceled
+		switch key {
+		case p.failFullArchiveOf:
+			return 0, errInstancesNotCancelled
+		case p.cutShortAt:
+			p.cancel()
+			return 0, ctx.Err()
 		}
 	}
 	if kept, ok := p.keptAt[key]; ok && kept < archivedAt {

@@ -194,6 +194,7 @@ func TestForgetCommandRequiresTheDeletionProtocolVersion(t *testing.T) {
 	forget := func() error {
 		_, _, err := s.WriteProcessDefinitionAllocation(ctx, &proto.ProcessDefinitionAllocation{
 			Action: proto.ProcessDefinitionAllocation_ACTION_FORGET.Enum(), ProcessId: new("order"), DeletedKeys: []int64{allocation.Key},
+			LatestDeletedVersion: new(int32(3)),
 		})
 		return err
 	}
@@ -210,6 +211,7 @@ func TestForgetCommandRequiresTheDeletionProtocolVersion(t *testing.T) {
 	require.NoError(t, s.WriteNodeChange(&proto.NodeChange{NodeId: new("peer-1"), ProtocolVersion: new(state.ProtocolVersionProcessDefinitionDeletion)}))
 	require.NoError(t, forget())
 	assert.Zero(t, s.ClusterState().ProcessDefinitions["order"].Latest.Key, "the deleted version is forgotten")
+	assert.Equal(t, int32(3), s.ClusterState().ProcessDefinitions["order"].Latest.Version, "the registry keeps the version of the latest deleted version")
 	assert.Equal(t, state.ProtocolVersionProcessDefinitionDeletion, s.ClusterState().MinProtocolVersion, "the command raised the requirement")
 
 	err = s.Join(&zproto.JoinRequest{Id: new("old-peer"), Address: new("127.0.0.1:2"), Voter: new(false), ProtocolVersion: new(state.ProtocolVersionProcessDefinitionAllocation)})

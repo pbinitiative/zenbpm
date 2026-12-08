@@ -960,7 +960,12 @@ func (s *Server) DeployProcessDefinition(ctx context.Context, req *proto.DeployP
 // definition could be deleted, and deletes nothing. A partition this node does
 // not lead is unavailable, which the caller retries against the current leader.
 func (s *Server) DeleteProcessDefinition(ctx context.Context, req *proto.DeleteProcessDefinitionRequest) (*proto.DeleteProcessDefinitionResponse, error) {
-	err := s.runOnLedDefinitionPartition(ctx, req.GetPartitionId(), req.GetKey(), func(engine *bpmn.Engine, db *partition.DB, definition runtime.ProcessDefinition, ownsSubscriptions bool) error {
+	target := definitionTarget{
+		partitionID: req.GetPartitionId(),
+		key:         req.GetKey(),
+		generation:  partition.RestoreToken{OperationID: req.GetRestoreOperationId(), Epoch: req.GetRestoreEpoch()},
+	}
+	err := s.runOnLedDefinitionPartition(ctx, target, func(engine *bpmn.Engine, db *partition.DB, definition runtime.ProcessDefinition, ownsSubscriptions bool) error {
 		if !req.GetCheckOnly() {
 			return engine.DeleteProcessDefinition(ctx, definition.Key, ownsSubscriptions)
 		}
@@ -987,7 +992,12 @@ func (s *Server) DeleteProcessDefinition(ctx context.Context, req *proto.DeleteP
 // the current leader.
 func (s *Server) ArchiveProcessDefinition(ctx context.Context, req *proto.ArchiveProcessDefinitionRequest) (*proto.ArchiveProcessDefinitionResponse, error) {
 	var keptAt *int64
-	err := s.runOnLedDefinitionPartition(ctx, req.GetPartitionId(), req.GetKey(), func(engine *bpmn.Engine, db *partition.DB, definition runtime.ProcessDefinition, ownsSubscriptions bool) error {
+	target := definitionTarget{
+		partitionID: req.GetPartitionId(),
+		key:         req.GetKey(),
+		generation:  partition.RestoreToken{OperationID: req.GetRestoreOperationId(), Epoch: req.GetRestoreEpoch()},
+	}
+	err := s.runOnLedDefinitionPartition(ctx, target, func(engine *bpmn.Engine, db *partition.DB, definition runtime.ProcessDefinition, ownsSubscriptions bool) error {
 		archivedAt := time.UnixMilli(req.GetArchivedAt())
 		if req.GetMarkOnly() {
 			kept, err := engine.MarkProcessDefinitionArchived(ctx, definition.Key, archivedAt)
@@ -1022,34 +1032,51 @@ func archivedAtUnixMilli(archivedAt *time.Time) *int64 {
 	return new(archivedAt.UnixMilli())
 }
 
-// runOnLedDefinitionPartition runs change on the definition with the key on
-// the partition, which this node must lead, ordered against a restore like a
-// deployment. ownsSubscriptions tells whether the partition owns the
-// definition-level subscriptions of the process of the definition.
+// definitionTarget is the definition a change addresses: the key on the
+// partition, as the cluster read it in the restore generation.
+type definitionTarget struct {
+	partitionID uint32
+	key         int64
+	generation  partition.RestoreToken
+}
+
+// runOnLedDefinitionPartition runs change on the definition the target
+// addresses, on its partition, which this node must lead, ordered against a
+// restore like a deployment: a partition which a restore replaced since the
+// generation of the target refuses the change as unavailable, and the cluster
+// reads the definition again when the request is sent again.
+// ownsSubscriptions tells whether the partition owns the definition-level
+// subscriptions of the process of the definition.
 func (s *Server) runOnLedDefinitionPartition(
 	ctx context.Context,
-	partitionID uint32,
-	key int64,
+	target definitionTarget,
 	change func(engine *bpmn.Engine, db *partition.DB, definition runtime.ProcessDefinition, ownsSubscriptions bool) error,
 ) *zenerr.ZenError {
-	engine, led := s.controller.Engines(ctx)[partitionID]
-	partitionNode := s.controller.GetPartition(ctx, partitionID)
+	engine, led := s.controller.Engines(ctx)[target.partitionID]
+	partitionNode := s.controller.GetPartition(ctx, target.partitionID)
 	if !led || partitionNode == nil || partitionNode.DB == nil {
-		return zenerr.Unavailable(fmt.Errorf("partition %d is not led by this node", partitionID))
+		return zenerr.Unavailable(fmt.Errorf("partition %d is not led by this node", target.partitionID))
 	}
-	definition, err := partitionNode.DB.FindProcessDefinitionByKey(ctx, key)
-	if err != nil {
-		return processDefinitionChangeError(err)
-	}
-	ownsSubscriptions := s.store.ClusterState().DefinitionSubscriptionPartition(definition.BpmnProcessId) == partitionID
-	err = partitionNode.DB.RunDeployment(ctx, partitionNode.DB.DeploymentGeneration(), func() error {
+	// the definition is read once the partition admitted the generation: a
+	// partition which a restore replaced is not read for a change it refuses
+	var lookupErr error
+	err := partitionNode.DB.RunDeployment(ctx, target.generation, func() error {
+		definition, err := partitionNode.DB.FindProcessDefinitionByKey(ctx, target.key)
+		if err != nil {
+			lookupErr = err
+			return err
+		}
+		ownsSubscriptions := s.store.ClusterState().DefinitionSubscriptionPartition(definition.BpmnProcessId) == target.partitionID
 		return change(engine, partitionNode.DB, definition, ownsSubscriptions)
 	})
 	if err == nil {
 		return nil
 	}
+	if lookupErr != nil {
+		return processDefinitionChangeError(lookupErr)
+	}
 	return changedDefinitionError(err, func() error {
-		_, findErr := partitionNode.DB.FindProcessDefinitionByKey(ctx, key)
+		_, findErr := partitionNode.DB.FindProcessDefinitionByKey(ctx, target.key)
 		return findErr
 	})
 }

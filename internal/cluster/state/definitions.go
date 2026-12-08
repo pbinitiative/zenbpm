@@ -42,6 +42,11 @@ type ProcessDefinitionVersions struct {
 	// VersionTags maps every version tag ever allocated for the process to
 	// the allocation that carries it.
 	VersionTags map[string]ProcessDefinitionAllocation `json:"versionTags,omitempty"`
+	// DeletedKeys are the keys of the versions the deletion of the process
+	// forgot (ForgetProcessDefinitionVersions), in ascending order. An
+	// observation of a partition which still holds one of them never brings
+	// it back (catchUp).
+	DeletedKeys []int64 `json:"deletedKeys,omitempty"`
 }
 
 // ProcessDefinitionAllocationRequest is the FSM-level form of a process
@@ -157,43 +162,67 @@ func (c *Cluster) AllocateProcessDefinition(req ProcessDefinitionAllocationReque
 	return versions.Latest, false, nil
 }
 
+// ProcessDefinitionForgetRequest is the FSM-level form of a command which has
+// the allocation state forget the deleted versions of a process.
+type ProcessDefinitionForgetRequest struct {
+	ProcessID string
+	// DeletedKeys are the keys of the deleted versions.
+	DeletedKeys []int64
+	// LatestDeletedVersion is the version of the latest deleted version.
+	LatestDeletedVersion int32
+	// RestoreID and RestoreEpoch identify the restore operation the cluster
+	// state recorded when the deletion read the partitions (empty and zero
+	// when the cluster was never restored).
+	RestoreID    string
+	RestoreEpoch uint64
+}
+
 // ForgetProcessDefinitionVersions drops the deleted versions of a process,
-// the definitions with the deletedKeys, from the allocation state: the latest
-// allocation where it is one of them, and the version tags they carry. A
-// later deployment of the content of a deleted version is a new version then,
-// under a new key, and a freed version tag takes other content. The latest
-// allocation keeps its version, so that the version numbers continue after
-// the deleted ones: reporting keeps the rows of deleted definitions.
+// the definitions with the deleted keys, from the allocation state: the
+// latest allocation where it is one of them, and the version tags they carry.
+// A later deployment of the content of a deleted version is a new version
+// then, under a new key, and a freed version tag takes other content. The
+// latest allocation keeps its version, raised to the latest deleted version
+// where it is behind it, as for a process the state does not record yet: the
+// version numbers continue after the deleted ones, as reporting keeps the
+// rows of deleted definitions.
 //
-// A version the partitions still hold, as a deletion which did not complete
-// left it, comes back with the next deployment, whose observation catches the
-// state up with it (catchUp). Like an allocation, the command is refused
-// while a restore gates the cluster, and where a restore replaced the
-// partitions since restoreID and restoreEpoch were read. A process the state
-// does not record has nothing to forget.
-func (c *Cluster) ForgetProcessDefinitionVersions(processID string, deletedKeys []int64, restoreID string, restoreEpoch uint64) error {
-	if processID == "" {
-		return &ProcessDefinitionAllocationRejectedError{ProcessID: processID, Reason: "process id must not be empty"}
+// The state keeps the deleted keys, so that an observation of a partition
+// which still holds one of them never brings it back (catchUp): neither that
+// of a deployment which read the partitions before the deletion removed it,
+// nor that of one after a deletion which did not complete, whose content is
+// deployed as a new version. A deletion sent again deletes what it left. Like
+// an allocation, the command is refused while a restore gates the cluster,
+// and where a restore replaced the partitions since the deletion read them; a
+// restore resets the deleted keys with the rest of the state
+// (ResetProcessDefinitions).
+func (c *Cluster) ForgetProcessDefinitionVersions(req ProcessDefinitionForgetRequest) error {
+	if req.ProcessID == "" {
+		return &ProcessDefinitionAllocationRejectedError{ProcessID: req.ProcessID, Reason: "process id must not be empty"}
 	}
 	if c.Restore.GatesCluster() {
 		return &RestoreRejectedError{Reason: "process definitions cannot be forgotten while a restore gates the cluster", Current: c.Restore}
 	}
-	if c.Restore.ID != restoreID || c.Restore.Epoch != restoreEpoch {
+	if c.Restore.ID != req.RestoreID || c.Restore.Epoch != req.RestoreEpoch {
 		return &RestoreRejectedError{Reason: "the deletion read the partitions before a restore replaced them; delete again", Current: c.Restore}
 	}
-	versions, recorded := c.ProcessDefinitions[processID]
-	if !recorded {
+	versions, recorded := c.ProcessDefinitions[req.ProcessID]
+	if !recorded && req.LatestDeletedVersion <= 0 {
 		return nil
 	}
-	if versions.Latest.Exists() && slices.Contains(deletedKeys, versions.Latest.Key) {
+	if versions.Latest.Exists() && slices.Contains(req.DeletedKeys, versions.Latest.Key) {
 		versions.Latest = ProcessDefinitionAllocation{Version: versions.Latest.Version}
 	}
+	if versions.Latest.Version < req.LatestDeletedVersion {
+		versions.Latest = ProcessDefinitionAllocation{Version: req.LatestDeletedVersion}
+	}
 	for tag, allocation := range versions.VersionTags {
-		if slices.Contains(deletedKeys, allocation.Key) {
+		if slices.Contains(req.DeletedKeys, allocation.Key) {
 			delete(versions.VersionTags, tag)
 		}
 	}
-	c.setProcessDefinitionVersions(processID, versions)
+	versions.DeletedKeys = slices.Compact(slices.Sorted(slices.Values(slices.Concat(versions.DeletedKeys, req.DeletedKeys))))
+	c.setProcessDefinitionVersions(req.ProcessID, versions)
 	return nil
 }
 
@@ -235,7 +264,8 @@ func (c *Cluster) ResetProcessDefinitions(definitions []ObservedProcessDefinitio
 }
 
 // catchUp raises the recorded state to the observed definitions, which come
-// from every partition of the cluster: the newest observed version becomes
+// from every partition of the cluster, except those whose keys the deletion
+// of the process forgot (DeletedKeys): the newest observed version becomes
 // the latest when it is newer than the recorded one, and every observed
 // version tag is reserved for the version the partitions hold it on,
 // replacing a tag recorded for an allocation that may never have been
@@ -252,7 +282,10 @@ func (c *Cluster) ResetProcessDefinitions(definitions []ObservedProcessDefinitio
 // visited in a fixed order so that every replica ends up with the same
 // state.
 func (v *ProcessDefinitionVersions) catchUp(observed []ProcessDefinitionAllocation) {
-	ordered := slices.Clone(observed)
+	ordered := slices.DeleteFunc(slices.Clone(observed), func(definition ProcessDefinitionAllocation) bool {
+		_, deleted := slices.BinarySearch(v.DeletedKeys, definition.Key)
+		return deleted
+	})
 	slices.SortFunc(ordered, func(a, b ProcessDefinitionAllocation) int {
 		if c := cmp.Compare(a.Version, b.Version); c != 0 {
 			return c

@@ -81,6 +81,54 @@ func TestDeploymentRPCRejectsObsoleteGenerationBeforeWriting(t *testing.T) {
 	require.Nil(t, resp.GetError(), "the legacy path is not fenced by a generation it cannot know")
 }
 
+// An archival or a deletion which read the versions of a process before a
+// restore replaced the partition is refused as unavailable before the
+// partition is read: sent again, the cluster reads the restored versions.
+func TestDefinitionChangeRPCsRejectAnObsoleteGenerationBeforeReading(t *testing.T) {
+	ctx := t.Context()
+	engine := bpmn.NewEngine(bpmn.EngineWithStorage(inmemory.NewStorage()))
+	t.Cleanup(engine.Stop)
+	guard := &partition.DB{} // reading the definition from it would panic
+	current := partition.RestoreToken{OperationID: "restored", Epoch: 2}
+	guard.EnterRestoreFence(current)
+	guard.LeaveRestoreFence(current)
+	srv := &Server{store: &testStore{}, controller: &deploymentController{
+		engine:    &engine,
+		partition: &partition.ZenPartitionNode{PartitionId: 1, DB: guard},
+	}}
+	for _, old := range []partition.RestoreToken{{}, {OperationID: "previous", Epoch: 1}} {
+		for _, markOnly := range []bool{true, false} {
+			archived, err := srv.ArchiveProcessDefinition(ctx, overTheWire(t, &proto.ArchiveProcessDefinitionRequest{
+				PartitionId: new(uint32(1)), Key: new(int64(501)), ArchivedAt: new(int64(1000)), MarkOnly: new(markOnly),
+				RestoreOperationId: new(old.OperationID), RestoreEpoch: new(old.Epoch),
+			}))
+			require.NoError(t, err)
+			assert.Equal(t, uint32(zenerr.UnavailableCode), archived.GetError().GetCode(), "archival in generation %s, mark only %t", old, markOnly)
+		}
+		for _, checkOnly := range []bool{true, false} {
+			deleted, err := srv.DeleteProcessDefinition(ctx, overTheWire(t, &proto.DeleteProcessDefinitionRequest{
+				PartitionId: new(uint32(1)), Key: new(int64(501)), CheckOnly: new(checkOnly),
+				RestoreOperationId: new(old.OperationID), RestoreEpoch: new(old.Epoch),
+			}))
+			require.NoError(t, err)
+			assert.Equal(t, uint32(zenerr.UnavailableCode), deleted.GetError().GetCode(), "deletion in generation %s, check only %t", old, checkOnly)
+		}
+	}
+}
+
+// overTheWire marshals the request and unmarshals it, as the RPC does.
+func overTheWire[T any, M interface {
+	*T
+	gproto.Message
+}](t *testing.T, req M) M {
+	t.Helper()
+	wire, err := gproto.Marshal(req)
+	require.NoError(t, err)
+	received := M(new(T))
+	require.NoError(t, gproto.Unmarshal(wire, received))
+	return received
+}
+
 // The partition which registers the start events creates the timer of a FEEL
 // expression from what the node which checked the deployment evaluated it to,
 // as the request carries it over the wire. The expression of this definition

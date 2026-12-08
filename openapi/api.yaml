@@ -875,7 +875,8 @@ paths:
 
         The request first reads the versions of the process from the partitions, and deletes those it
         finds one after another, the oldest first. A version deployed after that read is not
-        deleted, even while the request still runs. A process instance which starts while the request runs can
+        deleted, even while the request still runs. A cluster restore which replaces the partitions
+        after that read stops the request with `503`; sent again, it reads the restored versions. A process instance which starts while the request runs can
         leave some versions deleted, or a version deleted on some partitions of the cluster only;
         the request is then answered with `409` and can be sent again, with the key of a version
         which is left, once that process instance is gone. An archived process starts no process
@@ -885,7 +886,10 @@ paths:
         version under a new key, numbered after the deleted versions, and the version tags of the
         deleted versions take other content. While a node of the cluster runs an earlier release,
         which cannot forget them, the request is answered with `502` (or `503` while the node is
-        still starting) and nothing is deleted.
+        still starting) and nothing is deleted. A version which a request cut short leaves on some
+        partitions stays there until the request is sent again. A deployment of the process which
+        runs while it is deleted can deploy a deleted version again under its key; do not deploy a
+        process while it is deleted, and delete it again where that happened.
 
         Reporting built from the change data capture of the storage keeps the definitions.
 
@@ -970,8 +974,10 @@ paths:
 
         A process instance of the process which a call activity of another process started is not
         cancelled, as it is part of that process instance. A request to start a process instance
-        which the engine admitted just before the archival is answered with `201`, and the process
-        instance it returns is `terminated`.
+        which the engine admitted just before the archival is answered with `201`. The process
+        instance it returns is `terminated` where the archival cancelled it before it ran; where it
+        ran first, it is returned in the state its run reached, and the archival cancels it unless it
+        has ended.
 
         The versions keep their process instances and their history and are still listed, with
         `archivedAt`. Once none of its process instances is left, the process can be deleted.
@@ -987,7 +993,9 @@ paths:
         The request first reads the versions of the process from the partitions. Then it marks every
         version archived, the oldest first, so that no version starts a process instance any more,
         and only then cancels the process instances of each version. A version deployed after that
-        read is not archived, even while the request still runs. A request cut short, for instance
+        read is not archived, even while the request still runs. A cluster restore which replaces the
+        partitions after that read stops the request with `503`; sent again, it reads the restored
+        versions. A request cut short, for instance
         as the process has many running process instances, leaves every version it marked stopped.
         A process instance which cannot be cancelled does not stop the cancellation of the others,
         and the request then answers with `500`. The request is idempotent: sent again, it keeps the
@@ -1272,8 +1280,10 @@ paths:
       description: >
         Starts a process instance and runs it until it waits or ends. A process instance which the
         engine admitted just before its process was archived
-        (`POST /process-definitions/{processDefinitionKey}/archive`) is created, answered with `201`,
-        and returned `terminated`: the archival cancels it.
+        (`POST /process-definitions/{processDefinitionKey}/archive`) is created and answered with
+        `201`. It is returned `terminated` where the archival cancelled it before it ran; where it
+        ran first, it is returned in the state its run reached, and the archival cancels it unless it
+        has ended.
       tags:
         - process-instance
       requestBody:

@@ -24,15 +24,16 @@ import (
 // deleteProcessVersions for the steps).
 //
 // The versions are read from the partitions first (processVersions); a version
-// deployed after that read is not deleted. A deletion whose outcome is unknown
-// can be sent again; a partition which does not hold a version any more has
+// deployed after that read is not deleted, and a partition which a cluster
+// restore replaced after it refuses the deletion as unavailable. A deletion
+// whose outcome is unknown can be sent again; a partition which does not hold a version any more has
 // nothing to delete, and a key no partition holds is not found.
 func (node *ZenNode) DeleteProcessDefinition(ctx context.Context, key int64) error {
 	process, err := node.processVersions(ctx, key)
 	if err != nil {
 		return err
 	}
-	return deleteProcessVersions(ctx, process, node.deleteProcessVersionOnPartitions, node.forgetProcessVersions)
+	return deleteProcessVersions(ctx, process, node.deleteProcessVersionOnPartitions(process), node.forgetProcessVersions)
 }
 
 // ArchiveProcessDefinition archives the BPMN process the definition with the
@@ -42,14 +43,15 @@ func (node *ZenNode) DeleteProcessDefinition(ctx context.Context, key int64) err
 // archiveProcessVersions for the steps).
 //
 // The versions are read from the partitions first (processVersions); a version
-// deployed after that read is not archived. A key no partition holds is not
-// found.
+// deployed after that read is not archived, and a partition which a cluster
+// restore replaced after it refuses the archival as unavailable. A key no
+// partition holds is not found.
 func (node *ZenNode) ArchiveProcessDefinition(ctx context.Context, key int64) error {
 	process, err := node.processVersions(ctx, key)
 	if err != nil {
 		return err
 	}
-	return archiveProcessVersions(ctx, process.versions, time.Now().UnixMilli(), node.archiveProcessVersionOnPartitions)
+	return archiveProcessVersions(ctx, process.versions, time.Now().UnixMilli(), node.archiveProcessVersionOnPartitions(process))
 }
 
 // processVersionsRead is what processVersions read of a process.
@@ -172,12 +174,18 @@ type forgetVersions func(ctx context.Context, process processVersionsRead) error
 //     is not deleted on some partitions only.
 //  2. The cluster forgets the versions in its allocation registry, so that a
 //     later deployment of their content is a new version, and their version
-//     tags are free again. A version a partition still holds, as a deletion
-//     cut short leaves it, comes back with the next deployment, which catches
-//     the registry up with the partitions.
+//     tags are free again. The registry keeps their keys, so that no
+//     deployment brings them back, also one which read a partition still
+//     holding them; a version a deletion cut short leaves on a partition stays
+//     there until the deletion is sent again.
 //  3. The versions are deleted one after another, oldest first, so that none
 //     of them takes over the start events of a newer version deleted before
 //     it.
+//
+// A deployment of the process which runs during the deletion, and was
+// allocated a version before step 2, can still deploy it again on a partition
+// after step 3, under its key: only the registry knows the version is
+// deleted. Sending the deletion again deletes it.
 func deleteProcessVersions(ctx context.Context, process processVersionsRead, deleteVersion deleteVersion, forget forgetVersions) error {
 	for _, checkOnly := range []bool{true, false} {
 		if !checkOnly {
@@ -194,17 +202,30 @@ func deleteProcessVersions(ctx context.Context, process processVersionsRead, del
 	return nil
 }
 
-// deleteProcessVersionOnPartitions deletes the version on every partition;
-// with checkOnly it only checks that it could be deleted.
-func (node *ZenNode) deleteProcessVersionOnPartitions(ctx context.Context, key int64, checkOnly bool) error {
-	return node.changeProcessDefinitionOnPartitions(ctx, key, func(ctx context.Context, client proto.ZenServiceClient, partitionID uint32) (*proto.ErrorResult, error) {
-		resp, err := client.DeleteProcessDefinition(ctx, &proto.DeleteProcessDefinitionRequest{
-			PartitionId: new(partitionID),
-			Key:         new(key),
-			CheckOnly:   new(checkOnly),
+// deleteProcessVersionOnPartitions deletes a version of the process on every
+// partition; with checkOnly it only checks that it could be deleted. A
+// partition which a restore replaced since the versions were read refuses it
+// (deleteVersionRequest).
+func (node *ZenNode) deleteProcessVersionOnPartitions(process processVersionsRead) deleteVersion {
+	return func(ctx context.Context, key int64, checkOnly bool) error {
+		return node.changeProcessDefinitionOnPartitions(ctx, key, func(ctx context.Context, client proto.ZenServiceClient, partitionID uint32) (*proto.ErrorResult, error) {
+			resp, err := client.DeleteProcessDefinition(ctx, deleteVersionRequest(process, partitionID, key, checkOnly))
+			return resp.GetError(), err
 		})
-		return resp.GetError(), err
-	})
+	}
+}
+
+// deleteVersionRequest is the deletion of the version with the key on the
+// partition, fenced by the restore generation the versions of the process
+// were read in.
+func deleteVersionRequest(process processVersionsRead, partitionID uint32, key int64, checkOnly bool) *proto.DeleteProcessDefinitionRequest {
+	return &proto.DeleteProcessDefinitionRequest{
+		PartitionId:        new(partitionID),
+		Key:                new(key),
+		CheckOnly:          new(checkOnly),
+		RestoreOperationId: new(process.restoreID),
+		RestoreEpoch:       new(process.restoreEpoch),
+	}
 }
 
 // forgetProcessVersions has the cluster drop the versions of the process from
@@ -223,18 +244,27 @@ func (node *ZenNode) forgetProcessVersions(ctx context.Context, process processV
 		}
 		return zenerr.ClusterError(fmt.Errorf("process %s is not deleted: %w", process.processID, err))
 	}
+	_, err := node.applyProcessDefinitionAllocation(ctx, forgetCommand(process))
+	return err
+}
+
+// forgetCommand is the command which has the cluster forget the versions of
+// the process, fenced by the restore generation they were read in.
+func forgetCommand(process processVersionsRead) *protoc.ProcessDefinitionAllocation {
 	deletedKeys := make([]int64, 0, len(process.versions))
+	var latestDeletedVersion int32
 	for _, version := range process.versions {
 		deletedKeys = append(deletedKeys, version.key)
+		latestDeletedVersion = max(latestDeletedVersion, version.version)
 	}
-	_, err := node.applyProcessDefinitionAllocation(ctx, &protoc.ProcessDefinitionAllocation{
-		Action:             protoc.ProcessDefinitionAllocation_ACTION_FORGET.Enum(),
-		ProcessId:          new(process.processID),
-		DeletedKeys:        deletedKeys,
-		RestoreOperationId: new(process.restoreID),
-		RestoreEpoch:       new(process.restoreEpoch),
-	})
-	return err
+	return &protoc.ProcessDefinitionAllocation{
+		Action:               protoc.ProcessDefinitionAllocation_ACTION_FORGET.Enum(),
+		ProcessId:            new(process.processID),
+		DeletedKeys:          deletedKeys,
+		LatestDeletedVersion: new(latestDeletedVersion),
+		RestoreOperationId:   new(process.restoreID),
+		RestoreEpoch:         new(process.restoreEpoch),
+	}
 }
 
 // archiveVersion archives one version on every partition at archivedAt; with
@@ -250,7 +280,10 @@ type archiveVersion func(ctx context.Context, key int64, archivedAt int64, markO
 //     is done, no version of the process starts an instance.
 //  2. Every version is archived fully: the start events are handed over where
 //     a version which is not archived is left, and the instances are
-//     cancelled.
+//     cancelled. A version which fails, as one with an instance which cannot
+//     be cancelled, does not stop the versions after it: their failures are
+//     returned together once every version was tried, or once the request
+//     ended.
 //
 // An archival cut short, by the request or a failure, leaves no marked version
 // starting instances; sending it again cancels the instances it did not.
@@ -274,12 +307,16 @@ func archiveProcessVersions(ctx context.Context, versions []observedProcessDefin
 			return err
 		}
 	}
+	var failures []error
 	for i, version := range versions {
 		if _, err := archiveVersionAtAgreedMoment(ctx, version.key, archivedAt[i], false, archive); err != nil {
-			return err
+			failures = append(failures, err)
+			if ctx.Err() != nil {
+				break
+			}
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 // archiveVersionAtAgreedMoment archives the version at archivedAt, and again at
@@ -298,25 +335,45 @@ func archiveVersionAtAgreedMoment(ctx context.Context, key int64, archivedAt int
 	}
 }
 
-// archiveProcessVersionOnPartitions archives the version on every partition at
-// archivedAt, or only marks it archived with markOnly, and returns the
-// earliest moment a partition keeps.
-func (node *ZenNode) archiveProcessVersionOnPartitions(ctx context.Context, key int64, archivedAt int64, markOnly bool) (int64, error) {
-	var mu sync.Mutex
-	earliest := archivedAt
-	err := node.changeProcessDefinitionOnPartitions(ctx, key, func(ctx context.Context, client proto.ZenServiceClient, partitionID uint32) (*proto.ErrorResult, error) {
-		resp, err := client.ArchiveProcessDefinition(ctx, &proto.ArchiveProcessDefinitionRequest{
-			PartitionId: new(partitionID),
-			Key:         new(key),
-			ArchivedAt:  new(archivedAt),
-			MarkOnly:    new(markOnly),
+// archiveProcessVersionOnPartitions archives a version of the process on
+// every partition at archivedAt, or only marks it archived with markOnly, and
+// returns the earliest moment a partition keeps. A partition which a restore
+// replaced since the versions were read refuses it (archiveVersionRequest).
+func (node *ZenNode) archiveProcessVersionOnPartitions(process processVersionsRead) archiveVersion {
+	return func(ctx context.Context, key int64, archivedAt int64, markOnly bool) (int64, error) {
+		archival := versionArchival{key: key, archivedAt: archivedAt, markOnly: markOnly}
+		var mu sync.Mutex
+		earliest := archivedAt
+		err := node.changeProcessDefinitionOnPartitions(ctx, key, func(ctx context.Context, client proto.ZenServiceClient, partitionID uint32) (*proto.ErrorResult, error) {
+			resp, err := client.ArchiveProcessDefinition(ctx, archiveVersionRequest(process, partitionID, archival))
+			if err == nil && resp.GetError() == nil && resp.ArchivedAt != nil {
+				mu.Lock()
+				earliest = min(earliest, resp.GetArchivedAt())
+				mu.Unlock()
+			}
+			return resp.GetError(), err
 		})
-		if err == nil && resp.GetError() == nil && resp.ArchivedAt != nil {
-			mu.Lock()
-			earliest = min(earliest, resp.GetArchivedAt())
-			mu.Unlock()
-		}
-		return resp.GetError(), err
-	})
-	return earliest, err
+		return earliest, err
+	}
+}
+
+// versionArchival is the archival of the version with the key at archivedAt;
+// with markOnly it only marks the version archived.
+type versionArchival struct {
+	key        int64
+	archivedAt int64
+	markOnly   bool
+}
+
+// archiveVersionRequest is the archival on the partition, fenced by the
+// restore generation the versions of the process were read in.
+func archiveVersionRequest(process processVersionsRead, partitionID uint32, archival versionArchival) *proto.ArchiveProcessDefinitionRequest {
+	return &proto.ArchiveProcessDefinitionRequest{
+		PartitionId:        new(partitionID),
+		Key:                new(archival.key),
+		ArchivedAt:         new(archival.archivedAt),
+		MarkOnly:           new(archival.markOnly),
+		RestoreOperationId: new(process.restoreID),
+		RestoreEpoch:       new(process.restoreEpoch),
+	}
 }

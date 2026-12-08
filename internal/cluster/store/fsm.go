@@ -204,7 +204,13 @@ func (f *FSM) applyProcessDefinitionAllocation(cmd *proto.ProcessDefinitionAlloc
 	case proto.ProcessDefinitionAllocation_ACTION_RESET:
 		err = newState.ResetProcessDefinitions(observedProcessDefinitionsFromProto(cmd.GetDefinitions()), cmd.GetRestoreOperationId(), cmd.GetRestoreEpoch())
 	case proto.ProcessDefinitionAllocation_ACTION_FORGET:
-		err = newState.ForgetProcessDefinitionVersions(cmd.GetProcessId(), cmd.GetDeletedKeys(), cmd.GetRestoreOperationId(), cmd.GetRestoreEpoch())
+		err = newState.ForgetProcessDefinitionVersions(state.ProcessDefinitionForgetRequest{
+			ProcessID:            cmd.GetProcessId(),
+			DeletedKeys:          cmd.GetDeletedKeys(),
+			LatestDeletedVersion: cmd.GetLatestDeletedVersion(),
+			RestoreID:            cmd.GetRestoreOperationId(),
+			RestoreEpoch:         cmd.GetRestoreEpoch(),
+		})
 	default:
 		// a command written by a newer binary (or by an unreleased revision of this one): refuse it rather than guess
 		err = &state.ProcessDefinitionAllocationRejectedError{

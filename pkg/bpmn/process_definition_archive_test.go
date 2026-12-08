@@ -219,11 +219,7 @@ func TestAnArchivalWaitsForAStartWhichCheckedTheDefinitionBeforeIt(t *testing.T)
 	started := startInstanceInBackground(ctx, &engine, 100)
 	store.flush.await(t) // the start checked the definition, and saves its instance
 	archived := archiveInBackground(ctx, &engine, 100)
-	select {
-	case err := <-archived:
-		t.Fatalf("the archival ended before a start which checked the definition before it saved its instance: %v", err)
-	case <-time.After(200 * time.Millisecond):
-	}
+	awaitArchivalWaitingForAdmission(t, &engine, archived)
 
 	store.flush.release()
 	require.NoError(t, <-archived)
@@ -280,6 +276,27 @@ func archiveInBackground(ctx context.Context, engine *Engine, processDefinitionK
 	archived := make(chan error, 1)
 	go func() { archived <- engine.ArchiveProcessDefinition(ctx, processDefinitionKey, time.Now(), true) }()
 	return archived
+}
+
+// awaitArchivalWaitingForAdmission waits until the archival waits for the
+// admission lock (archivalMu), which a start holds for reading: once a writer
+// waits for it, a new reader is refused.
+func awaitArchivalWaitingForAdmission(t *testing.T, engine *Engine, archived <-chan error) {
+	t.Helper()
+	deadline := time.After(10 * time.Second)
+	for {
+		if !engine.archivalMu.TryRLock() {
+			return
+		}
+		engine.archivalMu.RUnlock()
+		select {
+		case err := <-archived:
+			t.Fatalf("the archival ended while a start holds the admission lock: %v", err)
+		case <-deadline:
+			t.Fatal("the archival does not wait for the admission lock")
+		case <-time.After(time.Millisecond):
+		}
+	}
 }
 
 // pausingStorage holds a step of a start or of an archival, once its pause
@@ -638,11 +655,7 @@ func TestAStartEventFiringDuringTheArchivalLeavesNoActiveSubscription(t *testing
 	go func() { published <- engine.PublishMessageByName(ctx, "start-renewed-start-process", nil, nil) }()
 	store.flush.await(t) // the trigger is consumed and renewed, and the batch is not written yet
 	archived := archiveInBackground(ctx, &engine, 100)
-	select {
-	case err := <-archived:
-		t.Fatalf("the archival ended before a start event which read the definition before it renewed its trigger: %v", err)
-	case <-time.After(200 * time.Millisecond):
-	}
+	awaitArchivalWaitingForAdmission(t, &engine, archived)
 
 	store.flush.release()
 	require.NoError(t, <-archived)

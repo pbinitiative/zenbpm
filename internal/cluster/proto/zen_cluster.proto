@@ -1270,6 +1270,12 @@ message DeleteProcessDefinitionRequest {
   // check_only asks whether the definition could be deleted, which it can
   // while none of its instances is left, and deletes nothing.
   bool check_only = 3;
+  // restore_operation_id and restore_epoch identify the restore operation
+  // the cluster state recorded when the deletion read the versions of the
+  // process (empty and zero when the cluster was never restored). A partition
+  // which a restore replaced since refuses the deletion, like a deployment.
+  string restore_operation_id = 4;
+  uint64 restore_epoch = 5;
 }
 
 message DeleteProcessDefinitionResponse {
@@ -1289,6 +1295,12 @@ message ArchiveProcessDefinitionRequest {
   // cluster marks every version of a process first, and archives them fully
   // only then.
   bool mark_only = 4;
+  // restore_operation_id and restore_epoch identify the restore operation
+  // the cluster state recorded when the archival read the versions of the
+  // process (empty and zero when the cluster was never restored). A partition
+  // which a restore replaced since refuses the archival, like a deployment.
+  string restore_operation_id = 5;
+  uint64 restore_epoch = 6;
 }
 
 message ArchiveProcessDefinitionResponse {

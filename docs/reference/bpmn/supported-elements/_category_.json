@@ -2,7 +2,7 @@
   "label": "Supported elements",
   "position": 1,
   "link": {
-    "type": "generated-index",
-    "description": "Which BPMN 2.0 events, activities and gateways the ZenBPM engine supports, with a page on how each one behaves."
+    "type": "doc",
+    "id": "reference/bpmn/supported-elements/index"
   }
 }

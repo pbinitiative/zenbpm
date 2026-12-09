@@ -3,6 +3,6 @@
   "position": 4,
   "link": {
     "type": "generated-index",
-    "description": "Detailed documentation for using ZenBPM"
+    "description": "Reference for running and integrating ZenBPM: supported BPMN and DMN elements, jobs, variables, configuration, clustering, storage, observability and APIs."
   }
 }

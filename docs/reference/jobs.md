@@ -1,5 +1,6 @@
 ---
 sidebar_position: 3
+description: "How ZenBPM jobs work: how workers receive them over REST or the gRPC job stream, complete or fail them, and how locks, retries and backoff behave."
 ---
 
 import ApiOperation from "@theme/ApiOperation";

@@ -1,5 +1,6 @@
 ---
 sidebar_position: 110
+description: "ZenBPM's official Go and Java client libraries: deploy processes, start instances and run job workers over REST and gRPC, with a Spring Boot starter for Java."
 ---
 # Client Libraries
 

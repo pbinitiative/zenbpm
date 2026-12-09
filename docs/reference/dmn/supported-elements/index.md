@@ -1,5 +1,6 @@
 ---
 sidebar_position: 0
+description: "DMN 1.3 support in ZenBPM: decision tables, literal expressions and decision requirements graphs, plus the elements it ignores or doesn't support."
 ---
 
 # Supported elements

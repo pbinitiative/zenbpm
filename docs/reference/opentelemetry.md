@@ -1,5 +1,6 @@
 ---
 sidebar_position: 110
+description: "How ZenBPM uses OpenTelemetry: traces you can send to a collector of your choice, and the metrics it exposes for Prometheus."
 ---
 # OpenTelemetry
 [OpenTelemetry](https://opentelemetry.io/) is a collection of APIs, SDKs, and tools to instrument, generate, collect, and export telemetry data (metrics, logs, and traces) that help us analyze application performance and behavior.

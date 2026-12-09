@@ -1,3 +1,7 @@
+---
+description: "How to run staticcheck on ZenBPM's Go code, read its HTML and SARIF reports, and find the results in GitHub code scanning."
+---
+
 # Staticcheck Scans
 
 ## Run Locally

@@ -1,5 +1,6 @@
 ---
 sidebar_position: 1
+description: "How ZenBPM's BPMN engine works: it follows BPMN 2.0, aims for Camunda 8 compatibility, runs in the server or as a Go library, and moves tokens through a model."
 ---
 
 import ApiOperation from "@theme/ApiOperation";

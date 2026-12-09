@@ -1,5 +1,6 @@
 ---
 sidebar_position: 3
+description: "How a ZenBPM cluster works: a main Raft cluster tracks the cluster state, and data is split into partitions, each stored in its own replicated rqlite cluster."
 ---
 
 import ApiOperation from "@theme/ApiOperation";

@@ -70,7 +70,7 @@ Diamonds. Where the flow *decides or splits*. An **exclusive gateway** (marked Ã
 The arrows. They define the order in which everything above happens. Tokens can only travel along them.
 
 :::note
-This page explains the *concepts*; the catalog of [supported BPMN elements](../category/supported-elements/) can be found here.
+This page explains the *concepts*; the catalog of [supported BPMN elements](../reference/bpmn/supported-elements/index.mdx) can be found here.
 :::
 
 ## Process variables: the data {#variables}

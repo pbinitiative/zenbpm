@@ -1,6 +1,7 @@
 package otel
 
 import (
+	"context"
 	"math"
 	"testing"
 
@@ -47,4 +48,17 @@ func TestSetupOtelRejectsInvalidSamplerRatioEvenWhenTracingDisabled(t *testing.T
 	})
 	require.Error(t, err)
 	assert.Nil(t, o)
+}
+
+func TestSetupOtelSucceedsWithAValidConfiguration(t *testing.T) {
+	// guards the meter provider resource against schema URL conflicts that
+	// an OpenTelemetry SDK upgrade can bring with a newer semconv schema
+	o, err := SetupOtel(config.Tracing{
+		Enabled:      false,
+		Name:         "test",
+		SamplerRatio: 1.0,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, o)
+	o.Stop(context.Background())
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/go-hclog"
+	"github.com/hashicorp/raft"
 	"github.com/pbinitiative/zenbpm/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,6 +56,73 @@ func TestShouldRecordLeaderChange(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.expected, shouldRecordLeaderChange(tt.previousID, tt.newID))
 		})
+	}
+}
+
+func TestRecordLeaderChangeLabelsTheCountWithPartitionAndNode(t *testing.T) {
+	counter := &cdcRecordingCounter{}
+	zpn := newLeaderChangeTestNode(counter)
+
+	zpn.recordLeaderChange(context.Background())
+
+	measurements := counter.recorded()
+	require.Len(t, measurements, 1)
+	assert.Equal(t, int64(1), measurements[0].value)
+	requirePartitionNodeAttributes(t, measurements[0].attrs, 3, "zen-node-2-partition-3")
+}
+
+func TestStartLeaderChangeCountExposesTheSeriesAtZero(t *testing.T) {
+	counter := &cdcRecordingCounter{}
+	zpn := newLeaderChangeTestNode(counter)
+
+	zpn.startLeaderChangeCount(context.Background())
+
+	measurements := counter.recorded()
+	require.Len(t, measurements, 1)
+	assert.Equal(t, int64(0), measurements[0].value)
+	requirePartitionNodeAttributes(t, measurements[0].attrs, 3, "zen-node-2-partition-3")
+}
+
+func TestLeaderChangeCountWithoutCounterDoesNothing(t *testing.T) {
+	zpn := &ZenPartitionNode{config: &config.RqLite{NodeID: "zen-node-2-partition-3"}}
+
+	assert.NotPanics(t, func() {
+		zpn.startLeaderChangeCount(context.Background())
+		zpn.recordLeaderChange(context.Background())
+	})
+}
+
+func TestHandleLeaderObservationCountsOnlyChangesOfTheLeader(t *testing.T) {
+	counter := &cdcRecordingCounter{}
+	zpn := newLeaderChangeTestNode(counter)
+	var published []raft.ServerID
+	zpn.stateChangeCallbacks.LeaderChange = func(leaderID raft.ServerID) error {
+		published = append(published, leaderID)
+		return nil
+	}
+	observedLeaders := []raft.ServerID{
+		"zen-node-1-partition-3", // first election after start
+		"zen-node-1-partition-3", // same leader again
+		"",                       // leadership lost
+		"zen-node-2-partition-3", // change
+		"zen-node-1-partition-3", // change
+	}
+
+	lastObservedLeaderID := ""
+	for _, leaderID := range observedLeaders {
+		lastObservedLeaderID = zpn.handleLeaderObservation(raft.LeaderObservation{LeaderID: leaderID}, lastObservedLeaderID)
+	}
+
+	assert.Equal(t, int64(2), counter.total())
+	assert.Equal(t, "zen-node-1-partition-3", lastObservedLeaderID)
+	assert.Equal(t, observedLeaders, published)
+}
+
+func newLeaderChangeTestNode(counter *cdcRecordingCounter) *ZenPartitionNode {
+	return &ZenPartitionNode{
+		PartitionId: 3,
+		config:      &config.RqLite{NodeID: "zen-node-2-partition-3"},
+		metrics:     partitionMetrics{leaderChanges: counter},
 	}
 }
 

@@ -20,6 +20,90 @@ Health responses have the shape:
 
 `/system/status` returns the raw cluster state (unchanged from previous releases).
 
+## Scraping a cluster
+
+Every node serves only its own metrics. Scrape each node as a target of its
+own, never through the load balancer, Service or Ingress in front of the REST
+API:
+
+- Behind a shared endpoint every scrape can reach another node, and all nodes
+  share one `instance` label. A counter without a node label, such as
+  `incidents_created_total`, then becomes one series jumping between the
+  nodes' totals. Prometheus takes every drop for a counter reset, so
+  `increase()` and `rate()` report growth that never happened, and alerts such
+  as `IncidentCreated` fire falsely.
+- A counter with a node label, such as `partition_leader_changes_total`, keeps
+  a series per node, but each series gets a sample only from the scrapes that
+  happen to reach its node. `increase()` extrapolates across the gaps and can
+  overstate the growth: `RaftLeaderFlapping` can fire on two leader changes.
+- `TargetDown` can name the node that is down only when each node is a target.
+
+Give every target its own `instance` (the pod name in Kubernetes) and a
+`cluster` label that all nodes of a cluster share, for aggregation across the
+nodes.
+
+With Prometheus' Kubernetes service discovery, scrape the pods, not the
+Service. Match the labels and the port name to your manifests:
+
+```yaml
+scrape_configs:
+  - job_name: zenbpm
+    metrics_path: /system/metrics
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: [zenbpm]
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+        regex: zenbpm
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_container_port_name]
+        regex: http
+        action: keep
+      # Evicted and completed pods would stay targets and fire TargetDown.
+      - source_labels: [__meta_kubernetes_pod_phase]
+        regex: Failed|Succeeded
+        action: drop
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: instance
+      - target_label: cluster
+        replacement: dev
+```
+
+With the Prometheus Operator, a `PodMonitor` does the same. Without `jobLabel`
+the Operator sets `job` to `<namespace>/<PodMonitor name>`, and `TargetDown`
+and the dashboards, which select `job="zenbpm"`, would match nothing.
+`jobLabel` takes `job` from the pod label `app.kubernetes.io/name` instead.
+Create the `PodMonitor` in the pods' namespace (or add a `namespaceSelector`),
+and make sure the `podMonitorSelector` of your `Prometheus` resource selects
+it:
+
+```yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: zenbpm
+  namespace: zenbpm
+spec:
+  jobLabel: app.kubernetes.io/name
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: zenbpm
+  podMetricsEndpoints:
+    - port: http
+      path: /system/metrics
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: instance
+        - targetLabel: cluster
+          replacement: dev
+```
+
+`scripts/prometheus.yml` scrapes the single node of `make run`. For the
+multi-node setup (`make run1`, `make run2`), replace that target with the
+commented-out one, which has a target per node: the `make run` target would
+stay down and fire `TargetDown`.
+
 ## Tracing
 
 - Configured via `tracing` section (`internal/config`): `enabled`, `endpoint`
@@ -96,7 +180,7 @@ histograms a `_milliseconds` suffix).
 | `process_instances_active` | gauge | `partition` | Active process instances. Exported by every replica — deduplicate with `max by(partition)` |
 | `partition_raft_has_leader` | gauge 0/1 | `partition` | Partition raft group has a leader (local raft view; see `partition_has_leader` for the replicated cluster-state view) |
 | `partition_node_is_leader` | gauge 0/1 | `partition` | This node leads the partition raft group |
-| `partition_leader_changes_total` | counter | `partition` | Leader changes observed by this node (the first election after node start, repeated observations of the same leader and leadership-loss observations are not counted) |
+| `partition_leader_changes_total` | counter | `partition`, `node_id` | Leader changes observed by the replica `node_id` (the first election after node start, repeated observations of the same leader and leadership-loss observations are not counted). The series starts at 0 when the partition starts on the node. Every replica counts the same change — count it once with `max by(cluster, partition) (increase(partition_leader_changes_total[10m]))`, not with a `max` of the raw totals, which drops when the replica with the highest total restarts |
 | `rqlite_db_size_bytes` | gauge | `partition` | SQLite files size on disk (db + WAL/SHM) |
 | `rqlite_raft_log_size_bytes` | gauge | `partition` | Physical size of the partition's bbolt raft-log file. bbolt reuses freed pages after logical log truncation, so this file does not normally shrink |
 | `rqlite_snapshot_age_seconds` | gauge | `partition` | Age of the newest completed partition raft snapshot; `-1` until the first snapshot exists |
@@ -106,6 +190,11 @@ histograms a `_milliseconds` suffix).
 | `rqlite_cdc_queue_length` | gauge | `partition`, `node_id` | Entries waiting in the replica's persistent CDC FIFO. Emitted only while CDC is enabled |
 | `rqlite_cdc_endpoint_retries_total` | counter | `partition`, `node_id` | Endpoint delivery retries performed by this CDC service. Every increment follows a failed delivery attempt |
 | `rqlite_cdc_high_watermark` | gauge | `partition`, `node_id` | Highest Raft index confirmed as delivered by the CDC cluster |
+
+In the partition metrics `node_id` is the partition raft server ID of the
+replica, `zen-<node ID>-partition-<partition>` (for example
+`zen-node-1-partition-1`), not the cluster node ID of `node_uptime_seconds` or
+`cluster_node_up` (`node-1`).
 
 ### Job manager
 
@@ -127,7 +216,9 @@ histograms a `_milliseconds` suffix).
 
 `make start-monitoring` starts Prometheus with `scripts/prometheus-rules.yml`
 (technical + business alerts) and an Alertmanager (`scripts/alertmanager.yml`,
-placeholder webhook receiver). Key alerts:
+placeholder webhook receiver). `make test-alert-rules`, also run in CI, runs
+the promtool unit tests of the rules in `scripts/prometheus-rules.test.yml`.
+Key alerts:
 
 - **NoClusterLeader / NoPartitionLeader / PartitionDeficit** (critical) — driven
   by the leadership and partition-count gauges exported by every node, not by
@@ -138,7 +229,12 @@ placeholder webhook receiver). Key alerts:
 - **RqliteCdcQueueBacklog** (warning) — a partition replica's persistent CDC
   queue is non-empty while its delivery high-water mark is stalled or the
   queue keeps growing; inspect its endpoint retry counter and receiver health.
-- **ThroughputDrop, RaftLeaderFlapping, GoroutineLeak**
+- **RaftLeaderFlapping** (warning) — more than 3 leader changes of a partition
+  in 10 minutes, counted once across its replicas. The rule fires at `>= 4`,
+  because `increase()` extrapolates 3 changes to about 3.3. It needs every node
+  scraped as its own target (see [Scraping a cluster](#scraping-a-cluster)):
+  behind a shared endpoint it can fire on two changes.
+- **ThroughputDrop, GoroutineLeak**
 - **IncidentCreated, HighJobFailureRate, JobBacklogGrowing, StuckProcessInstances, NoJobDistribution**
 
 ## Dashboards

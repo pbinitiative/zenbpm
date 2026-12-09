@@ -10,10 +10,26 @@ alerting:
         - targets: ['host.docker.internal:9093']
 
 scrape_configs:
+  # Scrape every ZenBPM node as a target of its own, never through a load
+  # balancer, Service or Ingress that spreads scrapes across the nodes: their
+  # counters would merge into one series that seems to reset, and alerts built
+  # on increase()/rate(), such as IncidentCreated and HighJobFailureRate,
+  # would fire falsely.
+  # Each target keeps its own `instance`; `cluster` is shared by all nodes of
+  # a cluster for aggregation. For Kubernetes see "Scraping a cluster" in
+  # docs/reference/observability.md.
   - job_name: zenbpm
     metrics_path: /system/metrics
     static_configs:
+      # `make run`
       - targets: ['host.docker.internal:8080']
+        labels:
+          cluster: local
+      # `make run1` + `make run2`: one target per node. Replace the `make run`
+      # target with this one, or that target stays down and fires TargetDown.
+      # - targets: ['host.docker.internal:8081', 'host.docker.internal:8082']
+      #   labels:
+      #     cluster: local
 
   # Host CPU / memory / disk usage + disk I/O via node_exporter (see `make start-monitoring`).
   # node_exporter listens on container port 9100, published on host port 9110

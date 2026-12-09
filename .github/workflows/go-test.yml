@@ -20,6 +20,8 @@ jobs:
         run: make validate-version-sync
       - name: test release CI scripts
         run: make test-ci-scripts
+      - name: test Prometheus alert rules
+        run: make test-alert-rules
       - name: Setup go
         uses: actions/setup-go@v5
         with:

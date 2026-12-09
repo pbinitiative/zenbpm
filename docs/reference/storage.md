@@ -1,5 +1,6 @@
 ---
 sidebar_position: 6
+description: "How ZenBPM stores its state in rqlite, a distributed database built on SQLite, and how to stream changes out with rqlite Change Data Capture."
 ---
 # Storage
 [RqLite](https://rqlite.io/) is used as a storage layer. Read more about partitions in [cluster section](./cluster.md)

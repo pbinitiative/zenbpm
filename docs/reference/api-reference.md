@@ -1,5 +1,6 @@
 ---
 sidebar_position: 100
+description: "An overview of ZenBPM's REST and gRPC APIs, with links to the OpenAPI specification, the REST API reference and the Protocol Buffer definitions."
 ---
 
 # API Overview

@@ -1,3 +1,7 @@
+---
+description: "How to run the CodeQL security scan of ZenBPM's Go code on your machine, read its HTML and SARIF reports, and find the results in GitHub code scanning."
+---
+
 # CodeQL Security Scans
 
 ## Run Locally

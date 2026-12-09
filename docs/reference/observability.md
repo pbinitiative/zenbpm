@@ -1,3 +1,7 @@
+---
+description: "How to monitor ZenBPM: health endpoints, Prometheus metrics and OTLP traces, with the full metrics catalog, ready-made alert rules and Grafana dashboards."
+---
+
 # Observability
 
 ZenBPM exposes metrics via a Prometheus endpoint, distributed traces via OTLP

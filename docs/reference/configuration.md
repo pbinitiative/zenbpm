@@ -1,5 +1,6 @@
 ---
 sidebar_position: 120
+description: "Every ZenBPM configuration option, set in a YAML or JSON file or through environment variables, for the REST and gRPC servers, the cluster, jobs and tracing."
 ---
 
 

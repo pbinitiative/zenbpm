@@ -1,5 +1,6 @@
 ---
 sidebar_position: 10
+description: "For contributors: how ZenBPM's Go code wraps errors in ZenError so that its REST API returns the right HTTP status code."
 ---
 
 # Error handling

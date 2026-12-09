@@ -89,6 +89,8 @@ The application version is stored in [`VERSION`](VERSION). During the build, it 
 
 The full documentation is at [zenbpm.pbinitiative.org](https://zenbpm.pbinitiative.org). Good places to start are [Getting Started](https://zenbpm.pbinitiative.org/category/getting-started), [BPM concepts](https://zenbpm.pbinitiative.org/explanation/bpm-concepts) and the [configuration reference](https://zenbpm.pbinitiative.org/reference/configuration).
 
+[How ZenBPM compares](https://zenbpm.pbinitiative.org/compare) sets ZenBPM next to Camunda 8, the Camunda 7 forks, Flowable and Temporal, and the [FAQ](https://zenbpm.pbinitiative.org/faq) answers common questions.
+
 ## Community and contributing
 
 Ask questions in [GitHub Discussions](https://github.com/pbinitiative/zenbpm/discussions) and report bugs in [Issues](https://github.com/pbinitiative/zenbpm/issues). Contributions are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) explains how, and contributors sign a Contributor License Agreement with their first pull request.

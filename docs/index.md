@@ -1,5 +1,5 @@
 ---
-title: "ZenBPM: open-source BPMN and DMN engine in Go"
+title: "Open-source BPMN and DMN engine in Go"
 description: "ZenBPM is an open-source BPMN 2.0 and DMN engine written in Go, with REST and gRPC APIs, Go and Java clients, and durable storage on rqlite."
 sidebar_position: 1
 sidebar_label: Introduction

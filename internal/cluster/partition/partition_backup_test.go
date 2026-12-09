@@ -3,6 +3,7 @@ package partition
 import (
 	ssql "database/sql"
 	"testing"
+	"time"
 
 	"github.com/pbinitiative/zenbpm/internal/cluster/proto"
 	"github.com/pbinitiative/zenbpm/internal/sql"
@@ -75,9 +76,20 @@ func TestListDefinitionRefs(t *testing.T) {
 	keys := map[int64]proto.DefinitionType{}
 	for _, r := range refs {
 		keys[r.GetKey()] = r.GetType()
+		assert.Nil(t, r.ArchivedAt)
 	}
 	assert.Equal(t, proto.DefinitionType_DEFINITION_TYPE_PROCESS, keys[42])
 	assert.Equal(t, proto.DefinitionType_DEFINITION_TYPE_DMN_RESOURCE, keys[99])
+
+	// an archived process definition carries its archival
+	require.NoError(t, db.UpdateProcessDefinitionArchivedAt(ctx, 42, new(time.UnixMilli(1234))))
+	refs, err = db.ListDefinitionRefs(ctx)
+	require.NoError(t, err)
+	for _, r := range refs {
+		if r.GetKey() == 42 {
+			assert.Equal(t, new(int64(1234)), r.ArchivedAt)
+		}
+	}
 }
 
 func TestGetDefinitionResource(t *testing.T) {

@@ -49,6 +49,8 @@ const (
 	ZenService_DeployProcessDefinition_FullMethodName                = "/cluster.ZenService/DeployProcessDefinition"
 	ZenService_AllocateProcessDefinition_FullMethodName              = "/cluster.ZenService/AllocateProcessDefinition"
 	ZenService_GetProcessDefinitionVersions_FullMethodName           = "/cluster.ZenService/GetProcessDefinitionVersions"
+	ZenService_DeleteProcessDefinition_FullMethodName                = "/cluster.ZenService/DeleteProcessDefinition"
+	ZenService_ArchiveProcessDefinition_FullMethodName               = "/cluster.ZenService/ArchiveProcessDefinition"
 	ZenService_ActivateJob_FullMethodName                            = "/cluster.ZenService/ActivateJob"
 	ZenService_PublishMessage_FullMethodName                         = "/cluster.ZenService/PublishMessage"
 	ZenService_PublishMessageStartProcessInstance_FullMethodName     = "/cluster.ZenService/PublishMessageStartProcessInstance"
@@ -145,6 +147,13 @@ type ZenServiceClient interface {
 	// partition leader so that the answer includes every deployment the
 	// partition acknowledged (recipient is the partition leader).
 	GetProcessDefinitionVersions(ctx context.Context, in *GetProcessDefinitionVersionsRequest, opts ...grpc.CallOption) (*GetProcessDefinitionVersionsResponse, error)
+	// DeleteProcessDefinition deletes a BPMN definition none of whose instances
+	// is left on one partition (recipient is the partition leader).
+	DeleteProcessDefinition(ctx context.Context, in *DeleteProcessDefinitionRequest, opts ...grpc.CallOption) (*DeleteProcessDefinitionResponse, error)
+	// ArchiveProcessDefinition archives a BPMN definition, which starts no new
+	// instance, and cancels its instances on one partition (recipient is the
+	// partition leader).
+	ArchiveProcessDefinition(ctx context.Context, in *ArchiveProcessDefinitionRequest, opts ...grpc.CallOption) (*ArchiveProcessDefinitionResponse, error)
 	ActivateJob(ctx context.Context, in *ActivateJobRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ActivateJobResponse], error)
 	// PublishMessage requests a message publish on the engine running on a leader node of partition
 	PublishMessage(ctx context.Context, in *PublishMessageRequest, opts ...grpc.CallOption) (*PublishMessageResponse, error)
@@ -504,6 +513,26 @@ func (c *zenServiceClient) GetProcessDefinitionVersions(ctx context.Context, in 
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetProcessDefinitionVersionsResponse)
 	err := c.cc.Invoke(ctx, ZenService_GetProcessDefinitionVersions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *zenServiceClient) DeleteProcessDefinition(ctx context.Context, in *DeleteProcessDefinitionRequest, opts ...grpc.CallOption) (*DeleteProcessDefinitionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteProcessDefinitionResponse)
+	err := c.cc.Invoke(ctx, ZenService_DeleteProcessDefinition_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *zenServiceClient) ArchiveProcessDefinition(ctx context.Context, in *ArchiveProcessDefinitionRequest, opts ...grpc.CallOption) (*ArchiveProcessDefinitionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ArchiveProcessDefinitionResponse)
+	err := c.cc.Invoke(ctx, ZenService_ArchiveProcessDefinition_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -931,6 +960,13 @@ type ZenServiceServer interface {
 	// partition leader so that the answer includes every deployment the
 	// partition acknowledged (recipient is the partition leader).
 	GetProcessDefinitionVersions(context.Context, *GetProcessDefinitionVersionsRequest) (*GetProcessDefinitionVersionsResponse, error)
+	// DeleteProcessDefinition deletes a BPMN definition none of whose instances
+	// is left on one partition (recipient is the partition leader).
+	DeleteProcessDefinition(context.Context, *DeleteProcessDefinitionRequest) (*DeleteProcessDefinitionResponse, error)
+	// ArchiveProcessDefinition archives a BPMN definition, which starts no new
+	// instance, and cancels its instances on one partition (recipient is the
+	// partition leader).
+	ArchiveProcessDefinition(context.Context, *ArchiveProcessDefinitionRequest) (*ArchiveProcessDefinitionResponse, error)
 	ActivateJob(*ActivateJobRequest, grpc.ServerStreamingServer[ActivateJobResponse]) error
 	// PublishMessage requests a message publish on the engine running on a leader node of partition
 	PublishMessage(context.Context, *PublishMessageRequest) (*PublishMessageResponse, error)
@@ -1068,6 +1104,12 @@ func (UnimplementedZenServiceServer) AllocateProcessDefinition(context.Context, 
 }
 func (UnimplementedZenServiceServer) GetProcessDefinitionVersions(context.Context, *GetProcessDefinitionVersionsRequest) (*GetProcessDefinitionVersionsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetProcessDefinitionVersions not implemented")
+}
+func (UnimplementedZenServiceServer) DeleteProcessDefinition(context.Context, *DeleteProcessDefinitionRequest) (*DeleteProcessDefinitionResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DeleteProcessDefinition not implemented")
+}
+func (UnimplementedZenServiceServer) ArchiveProcessDefinition(context.Context, *ArchiveProcessDefinitionRequest) (*ArchiveProcessDefinitionResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ArchiveProcessDefinition not implemented")
 }
 func (UnimplementedZenServiceServer) ActivateJob(*ActivateJobRequest, grpc.ServerStreamingServer[ActivateJobResponse]) error {
 	return status.Errorf(codes.Unimplemented, "method ActivateJob not implemented")
@@ -1677,6 +1719,42 @@ func _ZenService_GetProcessDefinitionVersions_Handler(srv interface{}, ctx conte
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ZenServiceServer).GetProcessDefinitionVersions(ctx, req.(*GetProcessDefinitionVersionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ZenService_DeleteProcessDefinition_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteProcessDefinitionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ZenServiceServer).DeleteProcessDefinition(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ZenService_DeleteProcessDefinition_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ZenServiceServer).DeleteProcessDefinition(ctx, req.(*DeleteProcessDefinitionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ZenService_ArchiveProcessDefinition_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ArchiveProcessDefinitionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ZenServiceServer).ArchiveProcessDefinition(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ZenService_ArchiveProcessDefinition_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ZenServiceServer).ArchiveProcessDefinition(ctx, req.(*ArchiveProcessDefinitionRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -2399,6 +2477,14 @@ var ZenService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetProcessDefinitionVersions",
 			Handler:    _ZenService_GetProcessDefinitionVersions_Handler,
+		},
+		{
+			MethodName: "DeleteProcessDefinition",
+			Handler:    _ZenService_DeleteProcessDefinition_Handler,
+		},
+		{
+			MethodName: "ArchiveProcessDefinition",
+			Handler:    _ZenService_ArchiveProcessDefinition_Handler,
 		},
 		{
 			MethodName: "PublishMessage",

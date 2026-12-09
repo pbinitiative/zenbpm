@@ -180,6 +180,179 @@ func TestRedeployingOlderContentAfterAnotherRevisionMakesItTheLatestVersion(t *t
 	}
 }
 
+// TestDeployingAnArchivedDefinitionAgainIsRefused verifies that a deployment
+// which would be an archived definition again, as the latest version with the
+// same content or as a version with the same version tag, is refused as a
+// conflict before anything is sent to the partitions, while changed content is
+// deployed as a new version.
+func TestDeployingAnArchivedDefinitionAgainIsRefused(t *testing.T) {
+	for _, archivedVersion := range []string{"latest", "tagged"} {
+		t.Run(archivedVersion, func(t *testing.T) {
+			ctx := context.Background()
+			fc := newFakeDeployCluster(t, 2)
+			archivedContent := deployTestBPMN("archived-again-process", "revision A")
+			if archivedVersion == "tagged" {
+				archivedContent = deployTestBPMNWithTag("archived-again-process", "revision A", "stable")
+			}
+			archivedKey, _, err := fc.deployer().Deploy(ctx, archivedContent, "process.bpmn")
+			require.NoError(t, err)
+			if archivedVersion == "tagged" {
+				_, _, err = fc.deployer().Deploy(ctx, deployTestBPMN("archived-again-process", "revision B"), "process.bpmn")
+				require.NoError(t, err)
+			}
+			// archived on one partition only, as an archival which did not reach the other yet
+			require.NoError(t, fc.engines[1].ArchiveProcessDefinition(ctx, archivedKey, time.Now(), false))
+			sent := len(fc.requests())
+
+			_, _, err = fc.deployer().Deploy(ctx, archivedContent, "process.bpmn")
+			var zerr *zenerr.ZenError
+			require.ErrorAs(t, err, &zerr)
+			assert.Equal(t, zenerr.ConflictCode, zerr.Code)
+			assert.ErrorIs(t, err, bpmn.ErrProcessDefinitionArchived)
+			assert.Len(t, fc.requests(), sent, "nothing is sent to the partitions")
+
+			changedKey, alreadyExisted, err := fc.deployer().Deploy(ctx, deployTestBPMN("archived-again-process", "revision C"), "process.bpmn")
+			require.NoError(t, err)
+			assert.False(t, alreadyExisted)
+			assert.NotEqual(t, archivedKey, changedKey)
+		})
+	}
+}
+
+// A deletion of an archived process cut short after the cluster forgot its
+// versions, and before the partitions deleted them, leaves the archived latest
+// version on the partitions: a deployment of its content is refused as one of
+// an archived definition, while changed content deploys a new version, and so
+// does the same content once the deletion completed.
+func TestADeletionCutShortKeepsTheContentOfTheArchivedProcessRefused(t *testing.T) {
+	cutShortDeletion := func(t *testing.T) (*fakeDeployCluster, []byte, int64) {
+		ctx := t.Context()
+		fc := newFakeDeployCluster(t, 2)
+		content := deployTestBPMN("cut-short-deletion-process", "revision A")
+		archivedKey, _, err := fc.deployer().Deploy(ctx, content, "process.bpmn")
+		require.NoError(t, err)
+		for _, engine := range fc.engines {
+			require.NoError(t, engine.ArchiveProcessDefinition(ctx, archivedKey, time.Now(), false))
+		}
+		require.NoError(t, fc.cluster.ForgetProcessDefinitionVersions(state.ProcessDefinitionForgetRequest{
+			ProcessID:            "cut-short-deletion-process",
+			DeletedKeys:          []int64{archivedKey},
+			LatestDeletedVersion: 1,
+		}))
+		return fc, content, archivedKey
+	}
+
+	t.Run("the same content is refused", func(t *testing.T) {
+		fc, content, archivedKey := cutShortDeletion(t)
+		sent := len(fc.requests())
+
+		_, _, err := fc.deployer().Deploy(t.Context(), content, "process.bpmn")
+		var zerr *zenerr.ZenError
+		require.ErrorAs(t, err, &zerr)
+		assert.Equal(t, zenerr.ConflictCode, zerr.Code)
+		assert.ErrorIs(t, err, bpmn.ErrProcessDefinitionArchived)
+		assert.Len(t, fc.requests(), sent, "nothing is sent to the partitions")
+		for partitionID, mapping := range fc.definitionMappings(t, "cut-short-deletion-process") {
+			assert.Equal(t, versionMapping{1: {key: archivedKey, checksum: md5.Sum(content)}}, mapping, "partition %d", partitionID)
+		}
+	})
+
+	t.Run("changed content deploys a new version", func(t *testing.T) {
+		fc, _, archivedKey := cutShortDeletion(t)
+
+		key, alreadyExisted, err := fc.deployer().Deploy(t.Context(), deployTestBPMN("cut-short-deletion-process", "revision B"), "process.bpmn")
+		require.NoError(t, err)
+		assert.False(t, alreadyExisted)
+		assert.NotEqual(t, archivedKey, key)
+	})
+
+	t.Run("the same content deploys a new version once the deletion completed", func(t *testing.T) {
+		fc, content, archivedKey := cutShortDeletion(t)
+		for _, engine := range fc.engines {
+			require.NoError(t, engine.DeleteProcessDefinition(t.Context(), archivedKey, false))
+		}
+
+		key, alreadyExisted, err := fc.deployer().Deploy(t.Context(), content, "process.bpmn")
+		require.NoError(t, err)
+		assert.False(t, alreadyExisted)
+		assert.NotEqual(t, archivedKey, key)
+		for partitionID, mapping := range fc.definitionMappings(t, "cut-short-deletion-process") {
+			assert.Equal(t, versionMapping{2: {key: key, checksum: md5.Sum(content)}}, mapping, "partition %d", partitionID)
+		}
+	})
+}
+
+// A deployment which the cluster allocated before it deleted the process, and
+// whose fan-out reaches the partitions only after the deletion, does not deploy
+// the deleted definition again: the partitions refuse it, and the deployment
+// is allocated again, as a new version of the process.
+func TestADeploymentAllocatedBeforeTheProcessWasDeletedDeploysANewVersion(t *testing.T) {
+	ctx := context.Background()
+	fc := newFakeDeployCluster(t, 2)
+	content := deployTestBPMN("deleted-meanwhile-process", "revision A")
+	deletedKey, _, err := fc.deployer().Deploy(ctx, content, "process.bpmn")
+	require.NoError(t, err)
+
+	deleted := false
+	fc.beforeDeploy = func(uint32, *proto.DeployProcessDefinitionRequest) {
+		fc.mu.Lock()
+		defer fc.mu.Unlock()
+		if deleted {
+			return
+		}
+		deleted = true
+		// the deletion runs between the allocation and the fan-out
+		require.NoError(t, fc.cluster.ForgetProcessDefinitionVersions(state.ProcessDefinitionForgetRequest{
+			ProcessID:            "deleted-meanwhile-process",
+			DeletedKeys:          []int64{deletedKey},
+			LatestDeletedVersion: 1,
+		}))
+		for _, engine := range fc.engines {
+			require.NoError(t, engine.DeleteProcessDefinition(ctx, deletedKey, false))
+		}
+	}
+
+	key, alreadyExisted, err := fc.deployer().Deploy(ctx, content, "process.bpmn")
+	require.NoError(t, err)
+	assert.False(t, alreadyExisted, "the content is deployed as a new version")
+	assert.NotEqual(t, deletedKey, key)
+	for partitionID, mapping := range fc.definitionMappings(t, "deleted-meanwhile-process") {
+		assert.Equal(t, versionMapping{2: {key: key, checksum: md5.Sum(content)}}, mapping, "partition %d", partitionID)
+	}
+	assert.Equal(t, key, fc.clusterState().ProcessDefinitions["deleted-meanwhile-process"].Latest.Key)
+}
+
+// A deployment repeated after a restore refused its fan-out is refused with a
+// conflict where its content was archived meanwhile, as a deployment which
+// observes the archival at once is.
+func TestADeploymentRepeatedAfterARestoreIsRefusedWhereItWasArchivedMeanwhile(t *testing.T) {
+	content := deployTestBPMN("archived-on-repeat-process", "revision A")
+	checksum := md5.Sum(content)
+	observations := 0
+	deployer := &processDefinitionDeployer{
+		observe: func(context.Context, string) (processObservation, error) {
+			observations++
+			return processObservation{
+				definitions:  []observedProcessDefinition{{key: 10, version: 1, checksum: checksum[:], data: content, archived: observations > 1}},
+				partitionIDs: []uint32{1},
+			}, nil
+		},
+		allocate: func(context.Context, *protoc.ProcessDefinitionAllocation) (int64, int32, bool, error) {
+			return 10, 1, true, nil
+		},
+		deploy: func(context.Context, uint32, *proto.DeployProcessDefinitionRequest) error {
+			return zenerr.Conflict(errors.New("the partition was replaced by a restore since the observation"))
+		},
+	}
+
+	_, _, err := deployer.Deploy(t.Context(), content, "process.bpmn")
+	var zerr *zenerr.ZenError
+	require.ErrorAs(t, err, &zerr)
+	assert.Equal(t, zenerr.ConflictCode, zerr.Code)
+	assert.ErrorIs(t, err, bpmn.ErrProcessDefinitionArchived)
+	assert.Equal(t, 2, observations, "the deployment is repeated once")
+}
+
 // TestTaggedRetryAfterAnotherRevisionCompletesTheOriginalAllocation verifies
 // that a tagged deployment which failed on one partition is completed by a
 // retry with its original key and version even though another revision was
@@ -614,6 +787,7 @@ func (fc *fakeDeployCluster) observe(ctx context.Context, processId string) (pro
 				version:    definition.Version,
 				checksum:   definition.BpmnChecksum[:],
 				versionTag: definition.VersionTag,
+				archived:   definition.ArchivedAt != nil,
 			}
 			if definition == latest {
 				entry.data = []byte(definition.BpmnData)
@@ -704,8 +878,9 @@ func (fc *fakeDeployCluster) deploy(ctx context.Context, partitionId uint32, req
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, partition.ErrDeploymentGenerationChanged) {
+		if errors.Is(err, partition.ErrDeploymentGenerationChanged) || errors.Is(err, bpmn.ErrProcessDefinitionDeleted) {
 			// what the server answers for a fan-out that predates a restore
+			// or the deletion of the process (deployError)
 			return zenerr.Conflict(err)
 		}
 		return err

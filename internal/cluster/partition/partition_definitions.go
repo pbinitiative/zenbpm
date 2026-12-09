@@ -3,6 +3,7 @@ package partition
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/pbinitiative/zenbpm/internal/sql"
 )
@@ -17,12 +18,19 @@ type ProcessDefinitionVersion struct {
 	// Data holds the BPMN bytes when they were asked for; only the latest
 	// version of a process carries them.
 	Data []byte
+	// ArchivedAt is the moment the definition was archived, nil while it is
+	// not archived.
+	ArchivedAt *time.Time
 }
 
 // ProcessDefinitionVersionsQuery selects what ListProcessDefinitionVersions answers.
 type ProcessDefinitionVersionsQuery struct {
 	// ProcessID restricts the answer to one process; empty lists every process.
 	ProcessID string
+	// DefinitionKey restricts the answer to the process of the definition with
+	// this key, none where the partition does not hold it; zero does not
+	// restrict it.
+	DefinitionKey int64
 	// LatestData includes the BPMN bytes of the latest version of every listed process.
 	LatestData bool
 	// LatestAndTaggedOnly restricts the answer to the latest version of every
@@ -44,6 +52,9 @@ func (rq *DB) ListProcessDefinitionVersions(ctx context.Context, q ProcessDefini
 	if q.ProcessID != "" {
 		params.BpmnProcessID = q.ProcessID
 	}
+	if q.DefinitionKey != 0 {
+		params.DefinitionKey = q.DefinitionKey
+	}
 	rows, err := rq.LinearizableQueries.ListProcessDefinitionVersions(ctx, params)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list process definition versions: %w", err)
@@ -56,6 +67,7 @@ func (rq *DB) ListProcessDefinitionVersions(ctx context.Context, q ProcessDefini
 			Version:    int32(row.Version), // #nosec G115 -- definition versions are small counters
 			Checksum:   row.BpmnChecksum,
 			VersionTag: row.VersionTag,
+			ArchivedAt: processDefinitionArchivedAt(row.ArchivedAt),
 		}
 		if row.BpmnData != "" {
 			version.Data = []byte(row.BpmnData)

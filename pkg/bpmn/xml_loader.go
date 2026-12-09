@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/md5" // #nosec G501 -- MD5 is a content fingerprint for change detection, not a security primitive
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"os"
 
@@ -60,7 +61,8 @@ func (engine *Engine) load(ctx context.Context, xmlData []byte, key int64) (*run
 
 // loadLocked stores the parsed definition as the next version of its process
 // unless the latest version already has the same content, which is returned
-// with existing=true. It holds definitionMu for the read-check-save.
+// with existing=true; one which is archived is refused with
+// ErrProcessDefinitionArchived. It holds definitionMu for the read-check-save.
 func (engine *Engine) loadLocked(ctx context.Context, processInfo runtime.ProcessDefinition, xmlData []byte) (*runtime.ProcessDefinition, bool, error) {
 	engine.definitionMu.Lock()
 	defer engine.definitionMu.Unlock()
@@ -80,11 +82,14 @@ func (engine *Engine) loadLocked(ctx context.Context, processInfo runtime.Proces
 			return nil, false, fmt.Errorf("failed to compare BPMN content for process %s: %w", processId, err)
 		}
 		if sameContent {
+			if latest.ArchivedAt != nil {
+				return nil, false, archivedContentError(*latest)
+			}
 			return latest, true, nil
 		}
 		processInfo.Version = latest.Version + 1
 	}
-	stored, err := engine.storeProcessDefinitionVersion(ctx, processInfo, processes, true)
+	stored, err := engine.storeProcessDefinitionVersion(ctx, processInfo, processes, definitionWrite{retirePrevious: true})
 	if err != nil {
 		return nil, false, err
 	}
@@ -97,7 +102,10 @@ func (engine *Engine) loadLocked(ctx context.Context, processInfo runtime.Proces
 // both once, so every partition ends up with the same (process id, version)
 // → definition mapping regardless of the order deployments arrive in. The
 // call is idempotent: a definition already stored under key is returned as is,
-// which makes retries after partial failures and leader changes safe.
+// which makes retries after partial failures and leader changes safe. One which
+// was archived (ArchiveProcessDefinition) stays archived: the cluster refuses to
+// deploy the content of an archived definition, and one archived since the
+// cluster checked is archived after the deployment.
 //
 // A different definition of the same process that already holds the version
 // (or the version tag) means the partition diverged from the cluster
@@ -109,6 +117,14 @@ func (engine *Engine) loadLocked(ctx context.Context, processInfo runtime.Proces
 // deployment does. The subscriptions of the new version are not registered:
 // only one partition owns them, which deploys with
 // DeployProcessDefinitionWithSubscriptions instead.
+//
+// A key whose definition was deleted (DeleteProcessDefinition), and not put
+// back or imported since, is refused with ErrProcessDefinitionDeleted and
+// nothing is written: the cluster allocated the deployment before it deleted
+// the process, and forgot the key since, so the deployment allocated again is
+// a new version. The storage refuses the key in the write as well, so that a
+// deletion on another node, which led the partition between the check of the
+// key and the write, does not let the definition back.
 //
 // The timer expressions of the definition are not checked again: the cluster
 // checked them before it allocated the key and version (see
@@ -172,7 +188,11 @@ func (engine *Engine) deployAllocated(ctx context.Context, xmlData []byte, key i
 
 // deployLocked stores the definition under the key and version it carries,
 // or returns the definition already stored under its key with existing=true.
-// It holds definitionMu for the read-check-save.
+// A key whose definition was deleted is refused with
+// ErrProcessDefinitionDeleted. It holds definitionMu for the read-check-save,
+// which DeleteProcessDefinition holds as well. The mutex does not order it
+// with a deletion on another node, which led the partition between the check
+// and the save: the storage refuses the key in the save itself.
 func (engine *Engine) deployLocked(ctx context.Context, processInfo runtime.ProcessDefinition, retirePrevious bool) (*runtime.ProcessDefinition, bool, error) {
 	engine.definitionMu.Lock()
 	defer engine.definitionMu.Unlock()
@@ -185,29 +205,53 @@ func (engine *Engine) deployLocked(ctx context.Context, processInfo runtime.Proc
 			return &processes[i], true, nil
 		}
 	}
-	stored, err := engine.storeProcessDefinitionVersion(ctx, processInfo, processes, retirePrevious)
+	// read after the definitions: a storage which no longer holds the key
+	// deleted it in the transaction which recorded the deletion
+	deleted, err := engine.persistence.IsProcessDefinitionDeleted(ctx, processInfo.Key)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to find the deletion of process definition %d: %w", processInfo.Key, err)
+	}
+	if deleted {
+		return nil, false, errors.Join(newEngineErrorf("process definition %d (%s, version %d) is deleted: deploy the process again, which deploys it as a new version", processInfo.Key, processInfo.BpmnProcessId, processInfo.Version), ErrProcessDefinitionDeleted)
+	}
+	stored, err := engine.storeProcessDefinitionVersion(ctx, processInfo, processes, definitionWrite{retirePrevious: retirePrevious})
 	if err != nil {
 		return nil, false, err
 	}
 	return stored, false, nil
 }
 
+// definitionWrite says how storeProcessDefinitionVersion stores a definition.
+type definitionWrite struct {
+	// retirePrevious retires the definition-level subscriptions of the older
+	// versions where the definition becomes the newest version of its process
+	retirePrevious bool
+	// restoresDeleted stores the definition under the key of a definition the
+	// storage deleted as well, forgetting the deletion: a definition put back
+	// after its deletion failed, or one a restore imports. Otherwise the
+	// storage refuses such a key with ErrProcessDefinitionDeleted.
+	restoresDeleted bool
+}
+
 // storeProcessDefinitionVersion saves definition under the key and version it
-// carries, next to the existing definitions of the same process. Another
+// carries, archived where it carries ArchivedAt, next to the existing
+// definitions of the same process. Another
 // definition holding the same version or version tag is refused with
 // storage.ErrUniqueConstraint before anything is written. When the definition
-// becomes the newest version of its process the definition-level
-// subscriptions of every older one are retired with it, unless retirePrevious
-// is false: the caller then registers the subscriptions of the new version,
-// which retires them (handOverProcessDefinitionSubscriptions). A version
-// before the previously newest one holds subscriptions when the registration
-// of a version since failed.
+// becomes the newest version of its process which is not archived, the
+// definition-level subscriptions of every other one are retired with it, unless
+// write.retirePrevious is false: the caller then registers the subscriptions
+// of the new version, which retires them
+// (handOverProcessDefinitionSubscriptions). A version before the previously
+// newest one holds subscriptions when the registration of a version since
+// failed. The key of a deleted definition is refused with
+// ErrProcessDefinitionDeleted, unless write.restoresDeleted.
 //
 // The callers hold definitionMu. Reporting the deployment to the exporters is
 // left to them, once the mutex is released: an exporter runs arbitrary code,
 // which may call back into the engine (RegisterProcessDefinitionSubscriptions
 // takes the same mutex).
-func (engine *Engine) storeProcessDefinitionVersion(ctx context.Context, definition runtime.ProcessDefinition, existing []runtime.ProcessDefinition, retirePrevious bool) (*runtime.ProcessDefinition, error) {
+func (engine *Engine) storeProcessDefinitionVersion(ctx context.Context, definition runtime.ProcessDefinition, existing []runtime.ProcessDefinition, write definitionWrite) (*runtime.ProcessDefinition, error) {
 	for i := range existing {
 		other := &existing[i]
 		if other.Version == definition.Version {
@@ -221,8 +265,11 @@ func (engine *Engine) storeProcessDefinitionVersion(ctx context.Context, definit
 	// the retirement of the previous subscriptions and the save go in one
 	// batch, so neither can land without the other
 	batch := engine.persistence.NewBatch()
-	if previousLatest := latestProcessDefinition(existing); retirePrevious && previousLatest != nil && previousLatest.Version < definition.Version {
-		// every stored version is older than the new newest one
+	// the subscriptions belong to the newest version which is not archived: a
+	// newer version which is archived holds none
+	newest := latestUnarchivedProcessDefinition(existing)
+	if write.retirePrevious && len(existing) > 0 && (newest == nil || newest.Version < definition.Version) {
+		// every stored version which is not archived is older than the new one
 		olderKeys := make([]int64, 0, len(existing))
 		for i := range existing {
 			olderKeys = append(olderKeys, existing[i].Key)
@@ -231,8 +278,18 @@ func (engine *Engine) storeProcessDefinitionVersion(ctx context.Context, definit
 			return nil, err
 		}
 	}
+	if write.restoresDeleted {
+		if err := batch.ForgetProcessDefinitionDeletion(ctx, definition.Key); err != nil {
+			return nil, fmt.Errorf("failed to save process definition: %w", err)
+		}
+	}
 	if err := batch.SaveProcessDefinition(ctx, definition); err != nil {
 		return nil, fmt.Errorf("failed to save process definition: %w", err)
+	}
+	if definition.ArchivedAt != nil {
+		if err := batch.UpdateProcessDefinitionArchivedAt(ctx, definition.Key, definition.ArchivedAt); err != nil {
+			return nil, fmt.Errorf("failed to save process definition: %w", err)
+		}
 	}
 	if err := batch.Flush(ctx); err != nil {
 		return nil, fmt.Errorf("failed to save process definition: %w", err)

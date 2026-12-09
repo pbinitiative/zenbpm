@@ -42,7 +42,13 @@ CREATE TABLE IF NOT EXISTS reporting.process_definition (
     bpmn_data TEXT NOT NULL,
     bpmn_checksum BYTEA NOT NULL,
     bpmn_process_name TEXT NOT NULL,
-    version_tag TEXT NOT NULL DEFAULT ''
+    version_tag TEXT NOT NULL DEFAULT '',
+    archived_at BIGINT
+);
+
+CREATE TABLE IF NOT EXISTS reporting.process_definition_deletion (
+    key BIGINT PRIMARY KEY,
+    deleted_at BIGINT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS reporting.process_instance (
@@ -378,6 +384,7 @@ DECLARE
         'decision_definition',
         'message_subscription_pointer',
         'process_definition',
+        'process_definition_deletion',
         'process_instance',
         'decision_instance',
         'element_scope',

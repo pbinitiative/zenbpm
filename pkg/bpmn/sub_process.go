@@ -86,8 +86,11 @@ func (engine *Engine) resolveCalledProcessDefinition(ctx context.Context, proces
 		}
 		return processDefinition, nil
 	}
-	processDefinition, err := engine.persistence.FindLatestProcessDefinitionById(ctx, processID)
+	processDefinition, err := engine.findLatestProcessDefinitionToStart(ctx, processID)
 	if err != nil {
+		if errors.Is(err, ErrProcessDefinitionArchived) {
+			return runtime.ProcessDefinition{}, err
+		}
 		if errors.Is(err, storage.ErrNotFound) {
 			return runtime.ProcessDefinition{}, errors.Join(newEngineErrorf("no deployed process with id=%s was found", processID), err)
 		}

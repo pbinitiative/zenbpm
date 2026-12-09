@@ -569,11 +569,17 @@ type processObservation struct {
 // observedProcessDefinition is a definition of a process as a partition holds
 // it; data is only carried by the latest version.
 type observedProcessDefinition struct {
+	processID  string
 	key        int64
 	version    int32
 	checksum   []byte
 	versionTag string
 	data       []byte
+	// archived is set where a partition holds the definition archived
+	archived bool
+	// archivedAt is the earliest moment of archival (unix millis) a partition
+	// holds the definition archived at, zero where none does
+	archivedAt int64
 }
 
 // latestObservedProcessDefinition returns the newest observed definition, nil
@@ -600,16 +606,17 @@ func (d *processDefinitionDeployer) Deploy(ctx context.Context, data []byte, res
 		return 0, false, zenerr.BadRequest(fmt.Errorf("failed to get process definition id: process id is empty"))
 	}
 	key, existing, err := d.deployOnce(ctx, identity, data, resourceName)
-	if err == nil || !zenerr.IsConflict(err) {
+	if err == nil || !zenerr.IsConflict(err) || errors.Is(err, bpmn.ErrProcessDefinitionArchived) {
 		return key, existing, err
 	}
-	// A cluster restore replaced the partitions between the observation and
-	// the fan-out, and the partitions refused the allocation made from it.
-	// The request is still valid: observe and allocate again against the
-	// restored partitions.
+	// The partitions refused the allocation: a cluster restore replaced them
+	// between the observation and the fan-out, or the process was deleted
+	// after the allocation and the allocated definition with it. The request
+	// is still valid: observe and allocate again, against the restored
+	// partitions, or as a new version of the deleted process.
 	key, existing, err = d.deployOnce(ctx, identity, data, resourceName)
-	if err != nil && zenerr.IsConflict(err) {
-		return 0, false, zenerr.ClusterError(fmt.Errorf("the partitions were replaced by a cluster restore while process %s was being deployed; deploy again: %w", identity.ProcessId, err))
+	if err != nil && zenerr.IsConflict(err) && !errors.Is(err, bpmn.ErrProcessDefinitionArchived) {
+		return 0, false, zenerr.ClusterError(fmt.Errorf("the partitions were replaced by a cluster restore, or the process deleted, while process %s was being deployed; deploy again: %w", identity.ProcessId, err))
 	}
 	return key, existing, err
 }
@@ -627,7 +634,10 @@ func refusedDeploymentError(err error) *zenerr.ZenError {
 
 // deployOnce runs one observation, allocation and fan-out. A fan-out refused
 // by a partition because a restore replaced the partitions since the
-// observation is reported as a zenerr.ConflictCode error.
+// observation, or because the partition deleted the allocated definition since
+// the allocation, is reported as a zenerr.ConflictCode error, and so is a
+// deployment which would be an archived definition again
+// (bpmn.ErrProcessDefinitionArchived), which nothing is sent for.
 func (d *processDefinitionDeployer) deployOnce(ctx context.Context, identity bpmn.ProcessDefinitionIdentity, data []byte, resourceName string) (int64, bool, error) {
 	observation, err := d.observe(ctx, identity.ProcessId)
 	if err != nil {
@@ -646,6 +656,14 @@ func (d *processDefinitionDeployer) deployOnce(ctx context.Context, identity bpm
 		sameContent, err := xmlutil.SameContent(latest.checksum, checksum, latest.data, data)
 		if err != nil {
 			return 0, false, zenerr.TechnicalError(fmt.Errorf("failed to compare BPMN content for process %s: %w", identity.ProcessId, err))
+		}
+		if sameContent && latest.archived {
+			// Refused before the allocation, which may not answer this
+			// definition: a deletion of the process cut short after the
+			// cluster forgot its versions leaves the definition archived on
+			// the partition, and the allocation, which no longer knows it,
+			// would deploy its content as a new version which is not archived.
+			return 0, false, archivedContentError(latest.key)
 		}
 		if sameContent {
 			data, checksum, versionTag = latest.data, latest.checksum, latest.versionTag
@@ -672,6 +690,10 @@ func (d *processDefinitionDeployer) deployOnce(ctx context.Context, identity bpm
 	definitionKey, version, existing, err := d.allocate(ctx, allocation)
 	if err != nil {
 		return 0, false, err
+	}
+	if existing && observedArchived(observed, definitionKey) {
+		// the deployment is the definition again, which stays archived
+		return 0, false, archivedContentError(definitionKey)
 	}
 
 	// what the timer expressions of the start events evaluated to in the
@@ -711,6 +733,23 @@ func (d *processDefinitionDeployer) deployOnce(ctx context.Context, identity bpm
 	return definitionKey, existing, nil
 }
 
+// archivedContentError refuses a deployment which would be the archived
+// definition with the key again.
+func archivedContentError(key int64) error {
+	return zenerr.Conflict(fmt.Errorf("process definition %d of this content is archived: change the content, and the version tag where it carries one, to deploy it as a new version, or, where a deletion of the process was cut short, delete the process again first: %w", key, bpmn.ErrProcessDefinitionArchived))
+}
+
+// observedArchived tells whether a partition holds the definition with the key
+// archived.
+func observedArchived(observed []observedProcessDefinition, key int64) bool {
+	for i := range observed {
+		if observed[i].key == key && observed[i].archived {
+			return true
+		}
+	}
+	return false
+}
+
 // observeProcessDefinition reads what the partitions hold of the process: on
 // every partition leader its latest version, with the BPMN bytes, and every
 // version carrying a version tag, merged across the partitions. The leaders
@@ -739,7 +778,8 @@ func (node *ZenNode) observeProcessDefinition(ctx context.Context, processId str
 	group, groupCtx := errgroup.WithContext(ctx)
 	for i, partitionId := range partitionIds {
 		group.Go(func() error {
-			observed, err := node.observeProcessDefinitionOnPartition(groupCtx, partitionId, processId)
+			// only the latest version and the tagged ones decide an allocation
+			observed, err := node.observeProcessDefinitionOnPartition(groupCtx, partitionId, processVersionsQuery{processID: processId})
 			perPartition[i] = observed
 			return err
 		})
@@ -751,38 +791,54 @@ func (node *ZenNode) observeProcessDefinition(ctx context.Context, processId str
 	return observation, nil
 }
 
+// processVersionsQuery selects what observeProcessDefinitionOnPartition reads
+// of a process.
+type processVersionsQuery struct {
+	// processID selects the process by its id.
+	processID string
+	// definitionKey selects the process by the key of one of its definitions.
+	definitionKey int64
+	// allVersions reads every version, without the BPMN bytes. Otherwise the
+	// read is what a deployment decides by: the latest version with its BPMN
+	// bytes, and the versions carrying a version tag.
+	allVersions bool
+}
+
 // observeProcessDefinitionOnPartition reads the process on the current leader
 // of the partition, following leadership changes like a deployment does.
-func (node *ZenNode) observeProcessDefinitionOnPartition(ctx context.Context, partitionId uint32, processId string) ([]observedProcessDefinition, error) {
+func (node *ZenNode) observeProcessDefinitionOnPartition(ctx context.Context, partitionID uint32, query processVersionsQuery) ([]observedProcessDefinition, error) {
 	var observed []observedProcessDefinition
 	err := node.retryDeploy(ctx, func() error {
 		clusterState := node.store.ClusterState()
-		leaderId := clusterState.Partitions[partitionId].LeaderId
-		if leaderId == "" {
-			return fmt.Errorf("%w: partition %d has no leader", errTransientDeploy, partitionId)
+		leaderID := clusterState.Partitions[partitionID].LeaderId
+		if leaderID == "" {
+			return fmt.Errorf("%w: partition %d has no leader", errTransientDeploy, partitionID)
 		}
-		client, err := node.client.For(clusterState.Nodes[leaderId].Addr)
+		client, err := node.client.For(clusterState.Nodes[leaderID].Addr)
 		if err != nil {
 			return zenerr.TechnicalError(fmt.Errorf("failed to get client: %w", err))
 		}
-		// only the latest version and the tagged ones decide an allocation
 		resp, err := client.GetProcessDefinitionVersions(ctx, &proto.GetProcessDefinitionVersionsRequest{
-			PartitionId:         new(partitionId),
-			ProcessId:           new(processId),
-			IncludeLatestData:   new(true),
-			LatestAndTaggedOnly: new(true),
+			PartitionId:         new(partitionID),
+			ProcessId:           new(query.processID),
+			DefinitionKey:       new(query.definitionKey),
+			IncludeLatestData:   new(!query.allVersions),
+			LatestAndTaggedOnly: new(!query.allVersions),
 		})
 		if err != nil {
-			return callFailure(ctx, fmt.Errorf("client call to read process definition %s on partition %d failed: %w", processId, partitionId, err))
+			return callFailure(ctx, fmt.Errorf("client call to read the versions of a process definition on partition %d failed: %w", partitionID, err))
 		}
 		observed = observed[:0]
 		for _, version := range resp.GetVersions() {
 			observed = append(observed, observedProcessDefinition{
+				processID:  version.GetProcessId(),
 				key:        version.GetKey(),
 				version:    version.GetVersion(),
 				checksum:   version.GetChecksum(),
 				versionTag: version.GetVersionTag(),
 				data:       version.GetData(),
+				archived:   version.ArchivedAt != nil,
+				archivedAt: version.GetArchivedAt(),
 			})
 		}
 		return nil
@@ -795,7 +851,8 @@ func (node *ZenNode) observeProcessDefinitionOnPartition(ctx context.Context, pa
 
 // mergeObservedProcessDefinitions unites the observations of every partition
 // by definition key, keeping the BPMN bytes wherever a partition reported
-// them.
+// them, and the archival wherever a partition holds the definition archived,
+// at the earliest moment a partition holds.
 func mergeObservedProcessDefinitions(perPartition [][]observedProcessDefinition) []observedProcessDefinition {
 	var merged []observedProcessDefinition
 	byKey := map[int64]int{}
@@ -804,6 +861,10 @@ func mergeObservedProcessDefinitions(perPartition [][]observedProcessDefinition)
 			if i, seen := byKey[definition.key]; seen {
 				if merged[i].data == nil {
 					merged[i].data = definition.data
+				}
+				merged[i].archived = merged[i].archived || definition.archived
+				if definition.archivedAt != 0 && (merged[i].archivedAt == 0 || definition.archivedAt < merged[i].archivedAt) {
+					merged[i].archivedAt = definition.archivedAt
 				}
 				continue
 			}
@@ -1326,6 +1387,7 @@ func (node *ZenNode) GetProcessDefinitions(ctx context.Context, bpmnProcessId *s
 			ProcessId:   &def.BpmnProcessID,
 			ProcessName: &def.BpmnProcessName,
 			VersionTag:  &def.VersionTag,
+			ArchivedAt:  archivedAtMillis(def.ArchivedAt.Valid, def.ArchivedAt.Int64),
 		})
 	}
 	return proto.ProcessDefinitionsPage{
@@ -1377,7 +1439,73 @@ func (node *ZenNode) GetProcessDefinition(ctx context.Context, key int64) (proto
 		Definition:  []byte(def.BpmnData),
 		ProcessName: &def.BpmnProcessName,
 		VersionTag:  &def.VersionTag,
+		ArchivedAt:  archivedAtMillis(def.ArchivedAt.Valid, def.ArchivedAt.Int64),
 	}, nil
+}
+
+// archivedAtMillis is the archived_at of a process definition for the API:
+// unset while the definition is not archived.
+func archivedAtMillis(archived bool, millis int64) *int64 {
+	if !archived {
+		return nil
+	}
+	return &millis
+}
+
+// changeProcessDefinitionOnPartitions sends a change of the definition with
+// the key to the leader of every partition, following leadership changes like
+// a deployment does. A partition which answers that it does not hold the
+// definition has nothing to change.
+//
+// The change is not ordered against a deployment of the definition which is
+// still being sent to the partitions: a partition the deployment reaches only
+// afterwards stores the definition as it is deployed, not archived, or again
+// after a deletion. With one partition, the only count the cluster supports
+// yet (config.Cluster.ValidateDesiredPartitions), the deployment has reached
+// the partition the version was read from. Several partitions need the
+// archival and the deletion recorded where the deployment allocates the
+// version, in the allocation registry.
+func (node *ZenNode) changeProcessDefinitionOnPartitions(
+	ctx context.Context,
+	key int64,
+	call func(ctx context.Context, client proto.ZenServiceClient, partitionID uint32) (*proto.ErrorResult, error),
+) error {
+	if err := node.rejectIfRestoring(); err != nil {
+		return err
+	}
+	partitionIDs, err := formedPartitionIds(node.store.ClusterState())
+	if err != nil {
+		return err
+	}
+	group, groupCtx := errgroup.WithContext(ctx)
+	for _, partitionID := range partitionIDs {
+		group.Go(func() error {
+			return node.retryDeploy(groupCtx, func() error {
+				clusterState := node.store.ClusterState()
+				leaderID := clusterState.Partitions[partitionID].LeaderId
+				if leaderID == "" {
+					return fmt.Errorf("%w: partition %d has no leader", errTransientDeploy, partitionID)
+				}
+				client, err := node.client.For(clusterState.Nodes[leaderID].Addr)
+				if err != nil {
+					return zenerr.TechnicalError(fmt.Errorf("failed to get client: %w", err))
+				}
+				errorResult, err := call(groupCtx, client, partitionID)
+				if err != nil {
+					return callFailure(groupCtx, fmt.Errorf("client call to change process definition %d on partition %d failed: %w", key, partitionID, err))
+				}
+				if errorResult == nil {
+					return nil
+				}
+				zerr := zenerr.ToZenError(errorResult, fmt.Errorf("failed to change process definition %d on partition %d", key, partitionID))
+				if zerr.Code == zenerr.NotFoundCode {
+					return nil
+				}
+				return zerr
+			})
+		})
+	}
+	return group.Wait()
 }
 
 // GetProcessDefinitionElementStatistics will contact follower nodes and return process definition element statistics from all partitions

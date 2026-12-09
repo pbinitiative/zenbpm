@@ -33,6 +33,23 @@ func TestMissingDefinitions(t *testing.T) {
 	assert.NotContains(t, missing, uint32(1))
 }
 
+// A definition which partitions restored from snapshots of different moments
+// hold archived and not, or archived at different moments, is copied with the
+// earliest archival; one no partition holds archived is copied as it is.
+func TestEarliestArchival(t *testing.T) {
+	ref := func(key int64, archivedAt *int64) *proto.DefinitionRef {
+		return &proto.DefinitionRef{Key: new(key), Type: proto.DefinitionType_DEFINITION_TYPE_PROCESS.Enum(), ArchivedAt: archivedAt}
+	}
+	perPartition := map[uint32][]*proto.DefinitionRef{
+		1: {ref(100, new(int64(2000))), ref(200, nil)},
+		2: {ref(100, nil), ref(200, nil)},
+		3: {ref(100, new(int64(1000)))},
+	}
+	assert.Equal(t, new(int64(1000)), earliestArchival(perPartition, 100))
+	assert.Nil(t, earliestArchival(perPartition, 200))
+	assert.Nil(t, earliestArchival(perPartition, 300))
+}
+
 func TestPlanPointerRebuild(t *testing.T) {
 	// deterministic fake hash: route by first byte of correlationKey (or name)
 	home := func(name, ck string) uint32 {

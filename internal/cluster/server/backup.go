@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/pbinitiative/zenbpm/internal/cluster/backup"
 	protoc "github.com/pbinitiative/zenbpm/internal/cluster/command/proto"
@@ -172,7 +173,11 @@ func (s *Server) ImportDefinition(ctx context.Context, req *proto.ImportDefiniti
 	defer importer.Close()
 	switch req.GetType() {
 	case proto.DefinitionType_DEFINITION_TYPE_PROCESS:
-		err = importer.ImportProcessDefinition(ctx, req.GetKey(), req.GetVersion(), req.GetData(), req.GetRegisterProcessDefinitionSubscriptions())
+		var archivedAt *time.Time
+		if req.ArchivedAt != nil {
+			archivedAt = new(time.UnixMilli(req.GetArchivedAt()))
+		}
+		err = importer.ImportProcessDefinition(ctx, req.GetKey(), req.GetVersion(), req.GetData(), req.GetRegisterProcessDefinitionSubscriptions(), archivedAt)
 	case proto.DefinitionType_DEFINITION_TYPE_DMN_RESOURCE:
 		decisionVersions := make(map[string]int32, len(req.GetDecisions()))
 		for _, d := range req.GetDecisions() {

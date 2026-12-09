@@ -75,6 +75,13 @@ service ZenService {
   // partition leader so that the answer includes every deployment the
   // partition acknowledged (recipient is the partition leader).
   rpc GetProcessDefinitionVersions(GetProcessDefinitionVersionsRequest) returns (GetProcessDefinitionVersionsResponse);
+  // DeleteProcessDefinition deletes a BPMN definition none of whose instances
+  // is left on one partition (recipient is the partition leader).
+  rpc DeleteProcessDefinition(DeleteProcessDefinitionRequest) returns (DeleteProcessDefinitionResponse);
+  // ArchiveProcessDefinition archives a BPMN definition, which starts no new
+  // instance, and cancels its instances on one partition (recipient is the
+  // partition leader).
+  rpc ArchiveProcessDefinition(ArchiveProcessDefinitionRequest) returns (ArchiveProcessDefinitionResponse);
   rpc ActivateJob(ActivateJobRequest) returns (stream ActivateJobResponse);
   // PublishMessage requests a message publish on the engine running on a leader node of partition
   rpc PublishMessage(PublishMessageRequest) returns (PublishMessageResponse);
@@ -268,6 +275,9 @@ message ProcessDefinition {
   bytes definition = 4;
   string process_name = 5;
   string version_tag = 6;
+  // archived_at is the unix millis at which the definition was archived,
+  // unset while it is not.
+  int64 archived_at = 7;
 }
 
 message ProcessDefinitionsPage {
@@ -458,6 +468,9 @@ message GetProcessDefinitionVersionsRequest {
   // process and the versions carrying a version tag: what a deployment
   // needs, whatever the length of the history.
   bool latest_and_tagged_only = 4;
+  // definition_key restricts the answer to the process of the definition with
+  // this key: none where the partition does not hold it.
+  int64 definition_key = 5;
 }
 
 // ProcessDefinitionVersion identifies one stored version of a BPMN process.
@@ -470,6 +483,9 @@ message ProcessDefinitionVersion {
   string version_tag = 5;
   // data carries the BPMN bytes of the latest version when they were asked for.
   bytes data = 6;
+  // archived_at is the unix millis of the archival of the definition; unset
+  // while it is not archived.
+  int64 archived_at = 7;
 }
 
 message GetProcessDefinitionVersionsResponse {
@@ -1076,6 +1092,9 @@ enum DefinitionType {
 message DefinitionRef {
   int64 key = 1;
   DefinitionType type = 2;
+  // archived_at is the unix millis of the archival of a process definition;
+  // unset while it is not archived.
+  int64 archived_at = 3;
 }
 message ListDefinitionsRequest { uint32 partition_id = 1; }
 message ListDefinitionsResponse {
@@ -1138,6 +1157,10 @@ message ImportDefinitionRequest {
   int32 version = 9;
   // decisions carries the decision definition versions of a DMN resource.
   repeated DecisionDefinitionRef decisions = 10;
+  // archived_at is the unix millis of the archival of a process definition
+  // which a partition holding it archived; unset where none does. The copy is
+  // stored archived then.
+  int64 archived_at = 11;
 }
 message ImportDefinitionResponse { ErrorResult error = 1; }
 
@@ -1237,4 +1260,52 @@ message GetProcessInstanceErrorSubscriptionsResponse {
   ErrorResult error = 1;
   repeated ProtoErrorSubscription items = 2;
   int32 total_count = 3;
+}
+
+message DeleteProcessDefinitionRequest {
+  // partition_id is the partition the deletion is addressed to, which the
+  // receiving node must lead.
+  uint32 partition_id = 1;
+  int64 key = 2;
+  // check_only asks whether the definition could be deleted, which it can
+  // while none of its instances is left, and deletes nothing.
+  bool check_only = 3;
+  // restore_operation_id and restore_epoch identify the restore operation
+  // the cluster state recorded when the deletion read the versions of the
+  // process (empty and zero when the cluster was never restored). A partition
+  // which a restore replaced since refuses the deletion, like a deployment.
+  string restore_operation_id = 4;
+  uint64 restore_epoch = 5;
+}
+
+message DeleteProcessDefinitionResponse {
+  ErrorResult error = 1;
+}
+
+message ArchiveProcessDefinitionRequest {
+  // partition_id is the partition the archival is addressed to, which the
+  // receiving node must lead.
+  uint32 partition_id = 1;
+  int64 key = 2;
+  // archived_at is the unix millis of the archival. A partition which keeps
+  // a later one takes this one: every partition ends with the earliest one.
+  int64 archived_at = 3;
+  // mark_only writes the archival mark and retires the start events of the
+  // definition, and neither hands them over nor cancels the instances. The
+  // cluster marks every version of a process first, and archives them fully
+  // only then.
+  bool mark_only = 4;
+  // restore_operation_id and restore_epoch identify the restore operation
+  // the cluster state recorded when the archival read the versions of the
+  // process (empty and zero when the cluster was never restored). A partition
+  // which a restore replaced since refuses the archival, like a deployment.
+  string restore_operation_id = 5;
+  uint64 restore_epoch = 6;
+}
+
+message ArchiveProcessDefinitionResponse {
+  ErrorResult error = 1;
+  // archived_at is the unix millis of the archival the partition keeps: the
+  // earliest one it was sent.
+  int64 archived_at = 2;
 }

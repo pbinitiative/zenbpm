@@ -15,6 +15,7 @@ import (
 type Storage interface {
 	ProcessDefinitionStorageReader
 	ProcessDefinitionStorageWriter
+	ProcessDefinitionDeleter
 	ProcessInstanceStorageReader
 	ProcessInstanceStorageWriter
 	TimerStorageReader
@@ -134,8 +135,34 @@ type ProcessDefinitionStorageReader interface {
 
 type ProcessDefinitionStorageWriter interface {
 	// SaveProcessDefinition persists a ProcessDefinition
-	// and potentially overwrites prior data stored with the given ProcessKey
+	// and potentially overwrites prior data stored with the given ProcessKey.
+	// The key of a definition the storage deleted is refused with
+	// ErrProcessDefinitionDeleted by the write itself, so that a deletion
+	// between a check of the key and the write does not let the definition
+	// back; ForgetProcessDefinitionDeletion before the save stores it again.
 	SaveProcessDefinition(ctx context.Context, definition bpmnruntime.ProcessDefinition) error
+	// ForgetProcessDefinitionDeletion forgets that the storage deleted the
+	// process definition with the key, so that a definition is stored under
+	// the key again: one put back after its deletion failed, or one a restore
+	// imports.
+	ForgetProcessDefinitionDeletion(ctx context.Context, processDefinitionKey int64) error
+	// UpdateProcessDefinitionArchivedAt marks the process definition archived
+	// at archivedAt, or takes the mark back with nil.
+	UpdateProcessDefinitionArchivedAt(ctx context.Context, processDefinitionKey int64, archivedAt *time.Time) error
+}
+
+// ProcessDefinitionDeleter deletes a process definition none of whose process
+// instances is left.
+type ProcessDefinitionDeleter interface {
+	// DeleteProcessDefinition deletes the process definition with its
+	// definition-level timers and message subscriptions, and records that its
+	// key is deleted. It deletes nothing and reports false while an instance of
+	// the definition, in whatever state, is left.
+	DeleteProcessDefinition(ctx context.Context, processDefinitionKey int64) (bool, error)
+	// IsProcessDefinitionDeleted tells whether the process definition with the
+	// key was deleted, and the deletion not forgotten since
+	// (ForgetProcessDefinitionDeletion).
+	IsProcessDefinitionDeleted(ctx context.Context, processDefinitionKey int64) (bool, error)
 }
 
 type ProcessInstanceStorageReader interface {
@@ -146,6 +173,13 @@ type ProcessInstanceStorageReader interface {
 	// FindActiveProcessInstancesByDefinitionKeyAndStartElementId returns all process instances of the given
 	// process definition that are still alive (Active or Ready state) and were created from the supplied starting element.
 	FindActiveProcessInstancesByDefinitionKeyAndStartElementId(ctx context.Context, processDefinitionKey int64, startElementId string) ([]bpmnruntime.ProcessInstance, error)
+	// FindCancellableRootProcessInstanceKeys returns, ordered by key, up to
+	// limit keys greater than afterKey of the root process instances (not
+	// started by a call activity, a sub process or a multi instance activity)
+	// of the given process definition which a cancellation ends: the active
+	// ones, the failed ones and the ready ones, which started but have not run
+	// yet.
+	FindCancellableRootProcessInstanceKeys(ctx context.Context, processDefinitionKey int64, afterKey int64, limit int) ([]int64, error)
 	RefreshProcessInstance(ctx context.Context, processInstance bpmnruntime.ProcessInstance) (err error)
 }
 

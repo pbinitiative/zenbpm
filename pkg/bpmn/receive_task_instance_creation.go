@@ -219,6 +219,15 @@ func (engine *Engine) rearmInstantiatingReceiveTaskSubscription(ctx context.Cont
 }
 
 func (engine *Engine) queueInstantiatingReceiveTaskRearm(ctx context.Context, batch storage.Batch, processDefinition *runtime.ProcessDefinition, receiveTask *bpmn20.TReceiveTask) (bool, error) {
+	// the definition an instance carries may predate the archival of the
+	// definition, which is read again: an archived definition starts no instance
+	current, err := engine.persistence.FindProcessDefinitionByKey(ctx, processDefinition.Key)
+	if err != nil {
+		return false, errors.Join(newEngineErrorf("failed to look up process definition %d before re-arming receive task %s", processDefinition.Key, receiveTask.GetId()), err)
+	}
+	if current.ArchivedAt != nil {
+		return false, nil
+	}
 	subscription, err := engine.newReceiveTaskDefinitionSubscription(*processDefinition, receiveTask)
 	if err != nil {
 		return false, err

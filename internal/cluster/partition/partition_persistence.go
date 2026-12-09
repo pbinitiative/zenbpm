@@ -294,6 +294,86 @@ func (rq *DB) dataCleanupWithLimit(ctx context.Context, currTime time.Time, hist
 	return false, nil
 }
 
+var _ storage.ProcessDefinitionDeleter = &DB{}
+
+func (rq *DB) DeleteProcessDefinition(ctx context.Context, processDefinitionKey int64) (bool, error) {
+	hasInstances, err := rq.Queries.HasProcessInstancesOfDefinition(ctx, processDefinitionKey)
+	if err != nil {
+		return false, fmt.Errorf("failed to find process instances of process definition %d: %w", processDefinitionKey, err)
+	}
+	if hasInstances != 0 {
+		return false, nil
+	}
+	storageBatch := rq.NewBatch()
+	batch, ok := storageBatch.(*DBBatch)
+	if !ok {
+		return false, fmt.Errorf("expected *DBBatch from NewBatch, got %T", storageBatch)
+	}
+	keys := []int64{processDefinitionKey}
+	err = errors.Join(
+		batch.queries.DeleteProcessDefinitionsTimers(ctx, keys),
+		batch.queries.DeleteProcessDefinitionsMessageSubscriptionPointers(ctx, keys),
+		batch.queries.DeleteProcessDefinitionsMessageSubscriptions(ctx, keys),
+		// the foreign keys refuse it if an instance was started meanwhile
+		batch.queries.DeleteProcessDefinition(ctx, processDefinitionKey),
+		// recorded in the transaction which deletes it: a partition which no
+		// longer holds the key knows it is deleted, so that a deployment does
+		// not store it again (bpmn.Engine.DeployProcessDefinition)
+		batch.queries.SaveProcessDefinitionDeletion(ctx, sql.SaveProcessDefinitionDeletionParams{
+			Key:       processDefinitionKey,
+			DeletedAt: time.Now().UnixMilli(),
+		}),
+	)
+	if err != nil {
+		return false, fmt.Errorf("failed to queue deletes of process definition %d: %w", processDefinitionKey, err)
+	}
+	batch.AddPreFlushAction(ctx, func() error {
+		rq.pdCache.Remove(processDefinitionKey)
+		return nil
+	})
+	batch.changedProcessDefinitions = append(batch.changedProcessDefinitions, processDefinitionKey)
+	if err := batch.Flush(ctx); err != nil {
+		if hasInstances, checkErr := rq.Queries.HasProcessInstancesOfDefinition(ctx, processDefinitionKey); checkErr == nil && hasInstances != 0 {
+			// the foreign keys refused the delete: an instance was started meanwhile
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to delete process definition %d: %w", processDefinitionKey, err)
+	}
+	return true, nil
+}
+
+// ForgetProcessDefinitionDeletion forgets that the partition deleted the
+// process definition with the key, so that a definition is stored under the
+// key again (storage.ProcessDefinitionStorageWriter).
+func (rq *DB) ForgetProcessDefinitionDeletion(ctx context.Context, processDefinitionKey int64) error {
+	return ForgetProcessDefinitionDeletionWith(ctx, rq.Queries, processDefinitionKey)
+}
+
+// ForgetProcessDefinitionDeletionWith removes the record of the deletion of
+// the process definition with the key, which refuses a definition stored under
+// the key (migration 0023).
+func ForgetProcessDefinitionDeletionWith(ctx context.Context, db *sql.Queries, processDefinitionKey int64) error {
+	if err := db.DeleteProcessDefinitionDeletion(ctx, processDefinitionKey); err != nil {
+		return fmt.Errorf("failed to forget the deletion of process definition %d: %w", processDefinitionKey, err)
+	}
+	return nil
+}
+
+func (rq *DB) IsProcessDefinitionDeleted(ctx context.Context, processDefinitionKey int64) (bool, error) {
+	deleted, err := rq.Queries.IsProcessDefinitionDeleted(ctx, processDefinitionKey)
+	if err != nil {
+		return false, fmt.Errorf("failed to find the deletion of process definition %d: %w", processDefinitionKey, err)
+	}
+	return deleted != 0, nil
+}
+
+// ForgetCachedProcessDefinitions drops the process definitions cached by the
+// DB. A definition archived or deleted while another node led the partition
+// was dropped from the cache of that node only.
+func (rq *DB) ForgetCachedProcessDefinitions() {
+	rq.pdCache.Purge()
+}
+
 // ExecuteStatements runs a write batch against the partition store. The
 // restore fence is held (read) for the complete write, so entering or leaving
 // the fence waits for writes that were already admitted.
@@ -333,6 +413,22 @@ func (rq *DB) executeStatementsUnfenced(ctx context.Context, statements []*proto
 		return nil, resultsErr
 	}
 	return results, nil
+}
+
+// processDefinitionDeletedMessage is the error of a statement which stores a
+// process definition under the key of a deleted one: the trigger
+// process_definition_not_deleted (migration 0023) raises it.
+const processDefinitionDeletedMessage = "process definition is deleted"
+
+// statementError is the error of the statement at index i of a batch, which
+// failed with message. A statement which the deletion of a process definition
+// refused reports storage.ErrProcessDefinitionDeleted.
+func statementError(i int, message string) error {
+	err := fmt.Errorf("statement %d error: %s", i, message)
+	if strings.Contains(message, processDefinitionDeletedMessage) {
+		return errors.Join(err, storage.ErrProcessDefinitionDeleted)
+	}
+	return err
 }
 
 func statementErrorMessage(response *proto.ExecuteQueryResponse) string {
@@ -944,6 +1040,8 @@ func (rq *DB) FindDecisionInstanceByKey(ctx context.Context, key int64) (dmnrunt
 var _ storage.ProcessDefinitionStorageReader = &DB{}
 
 func (rq *DB) FindLatestProcessDefinitionById(ctx context.Context, processDefinitionId string) (bpmnruntime.ProcessDefinition, error) {
+	// a definition archived or deleted meanwhile is not cached as it was read
+	cacheGeneration := rq.pdCache.Generation()
 	var res bpmnruntime.ProcessDefinition
 	dbDefinition, err := rq.Queries.FindLatestProcessDefinitionById(ctx, processDefinitionId)
 	if err != nil {
@@ -973,14 +1071,17 @@ func (rq *DB) FindLatestProcessDefinitionById(ctx context.Context, processDefini
 		BpmnProcessName: dbDefinition.BpmnProcessName,
 		BpmnChecksum:    [16]byte(dbDefinition.BpmnChecksum),
 		VersionTag:      dbDefinition.VersionTag,
+		ArchivedAt:      processDefinitionArchivedAt(dbDefinition.ArchivedAt),
 	}
 
-	rq.pdCache.Add(dbDefinition.Key, res)
+	rq.pdCache.AddIfUnchanged(cacheGeneration, dbDefinition.Key, res)
 
 	return res, nil
 }
 
 func (rq *DB) FindProcessDefinitionByIDAndVersion(ctx context.Context, processDefinitionID string, version int32) (bpmnruntime.ProcessDefinition, error) {
+	// a definition archived or deleted meanwhile is not cached as it was read
+	cacheGeneration := rq.pdCache.Generation()
 	var res bpmnruntime.ProcessDefinition
 	dbDefinition, err := rq.Queries.FindProcessDefinitionByIdAndVersion(ctx, sql.FindProcessDefinitionByIdAndVersionParams{
 		BpmnProcessID: processDefinitionID,
@@ -1012,13 +1113,16 @@ func (rq *DB) FindProcessDefinitionByIDAndVersion(ctx context.Context, processDe
 		BpmnProcessName: dbDefinition.BpmnProcessName,
 		BpmnChecksum:    [16]byte(dbDefinition.BpmnChecksum),
 		VersionTag:      dbDefinition.VersionTag,
+		ArchivedAt:      processDefinitionArchivedAt(dbDefinition.ArchivedAt),
 	}
 
-	rq.pdCache.Add(dbDefinition.Key, res)
+	rq.pdCache.AddIfUnchanged(cacheGeneration, dbDefinition.Key, res)
 	return res, nil
 }
 
 func (rq *DB) FindLatestProcessDefinitionByIDAndVersionTag(ctx context.Context, processDefinitionID string, versionTag string) (bpmnruntime.ProcessDefinition, error) {
+	// a definition archived or deleted meanwhile is not cached as it was read
+	cacheGeneration := rq.pdCache.Generation()
 	var res bpmnruntime.ProcessDefinition
 	dbDefinition, err := rq.Queries.FindLatestProcessDefinitionByIdAndVersionTag(ctx, sql.FindLatestProcessDefinitionByIdAndVersionTagParams{
 		BpmnProcessID: processDefinitionID,
@@ -1050,9 +1154,10 @@ func (rq *DB) FindLatestProcessDefinitionByIDAndVersionTag(ctx context.Context, 
 		BpmnProcessName: dbDefinition.BpmnProcessName,
 		BpmnChecksum:    [16]byte(dbDefinition.BpmnChecksum),
 		VersionTag:      dbDefinition.VersionTag,
+		ArchivedAt:      processDefinitionArchivedAt(dbDefinition.ArchivedAt),
 	}
 
-	rq.pdCache.Add(dbDefinition.Key, res)
+	rq.pdCache.AddIfUnchanged(cacheGeneration, dbDefinition.Key, res)
 	return res, nil
 }
 
@@ -1061,6 +1166,8 @@ func (rq *DB) FindProcessDefinitionByKey(ctx context.Context, processDefinitionK
 	if ok {
 		return pd, nil
 	}
+	// a definition archived or deleted meanwhile is not cached as it was read
+	cacheGeneration := rq.pdCache.Generation()
 
 	var res bpmnruntime.ProcessDefinition
 	dbDefinition, err := rq.Queries.FindProcessDefinitionByKey(ctx, processDefinitionKey)
@@ -1086,14 +1193,17 @@ func (rq *DB) FindProcessDefinitionByKey(ctx context.Context, processDefinitionK
 		BpmnProcessName: dbDefinition.BpmnProcessName,
 		BpmnChecksum:    [16]byte(dbDefinition.BpmnChecksum),
 		VersionTag:      dbDefinition.VersionTag,
+		ArchivedAt:      processDefinitionArchivedAt(dbDefinition.ArchivedAt),
 	}
 
-	rq.pdCache.Add(processDefinitionKey, res)
+	rq.pdCache.AddIfUnchanged(cacheGeneration, processDefinitionKey, res)
 
 	return res, nil
 }
 
 func (rq *DB) FindProcessDefinitionsById(ctx context.Context, processId string) ([]bpmnruntime.ProcessDefinition, error) {
+	// a definition archived or deleted meanwhile is not cached as it was read
+	cacheGeneration := rq.pdCache.Generation()
 	dbDefinitions, err := rq.Queries.FindProcessDefinitionsById(ctx, processId)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find process definitions by id %s: %w", processId, err)
@@ -1122,14 +1232,17 @@ func (rq *DB) FindProcessDefinitionsById(ctx context.Context, processId string) 
 			BpmnProcessName: def.BpmnProcessName,
 			BpmnChecksum:    [16]byte(def.BpmnChecksum),
 			VersionTag:      def.VersionTag,
+			ArchivedAt:      processDefinitionArchivedAt(def.ArchivedAt),
 		}
 
-		rq.pdCache.Add(def.Key, res[i])
+		rq.pdCache.AddIfUnchanged(cacheGeneration, def.Key, res[i])
 	}
 	return res, nil
 }
 
 func (rq *DB) FindAllProcessDefinitions(ctx context.Context) ([]bpmnruntime.ProcessDefinition, error) {
+	// a definition archived or deleted meanwhile is not cached as it was read
+	cacheGeneration := rq.pdCache.Generation()
 	dbDefinitions, err := rq.Queries.FindAllProcessDefinitions(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find all process definitions: %w", err)
@@ -1158,19 +1271,63 @@ func (rq *DB) FindAllProcessDefinitions(ctx context.Context) ([]bpmnruntime.Proc
 			BpmnProcessName: def.BpmnProcessName,
 			BpmnChecksum:    [16]byte(def.BpmnChecksum),
 			VersionTag:      def.VersionTag,
+			ArchivedAt:      processDefinitionArchivedAt(def.ArchivedAt),
 		}
 
-		rq.pdCache.Add(def.Key, res[i])
+		rq.pdCache.AddIfUnchanged(cacheGeneration, def.Key, res[i])
 	}
 	return res, nil
 }
 
 var _ storage.ProcessDefinitionStorageWriter = &DB{}
 
+// SaveProcessDefinition stores the definition and forgets a deletion of its
+// key in one transaction (see SaveProcessDefinitionWith).
 func (rq *DB) SaveProcessDefinition(ctx context.Context, definition bpmnruntime.ProcessDefinition) error {
-	return SaveProcessDefinitionWith(ctx, rq.Queries, definition)
+	batch := rq.NewBatch()
+	if err := batch.SaveProcessDefinition(ctx, definition); err != nil {
+		return err
+	}
+	return batch.Flush(ctx)
 }
 
+// UpdateProcessDefinitionArchivedAt marks the process definition archived, or
+// takes the mark back with nil. The cached copy of the definition carries the
+// mark, so it is dropped as well.
+func (rq *DB) UpdateProcessDefinitionArchivedAt(ctx context.Context, processDefinitionKey int64, archivedAt *time.Time) error {
+	rq.pdCache.Remove(processDefinitionKey)
+	defer rq.pdCache.Remove(processDefinitionKey)
+	return UpdateProcessDefinitionArchivedAtWith(ctx, rq.Queries, processDefinitionKey, archivedAt)
+}
+
+func UpdateProcessDefinitionArchivedAtWith(ctx context.Context, db *sql.Queries, processDefinitionKey int64, archivedAt *time.Time) error {
+	var archivedAtMillis ssql.NullInt64
+	if archivedAt != nil {
+		archivedAtMillis = ssql.NullInt64{Int64: archivedAt.UnixMilli(), Valid: true}
+	}
+	err := db.UpdateProcessDefinitionArchivedAt(ctx, sql.UpdateProcessDefinitionArchivedAtParams{
+		ArchivedAt: archivedAtMillis,
+		Key:        processDefinitionKey,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to update the archival of process definition %d: %w", processDefinitionKey, err)
+	}
+	return nil
+}
+
+// processDefinitionArchivedAt reads the archived_at column of a process
+// definition: nil while the definition is not archived.
+func processDefinitionArchivedAt(archivedAt ssql.NullInt64) *time.Time {
+	if !archivedAt.Valid {
+		return nil
+	}
+	return new(time.UnixMilli(archivedAt.Int64))
+}
+
+// SaveProcessDefinitionWith stores the definition. The key of a deleted
+// definition is refused by the insert itself (the trigger
+// process_definition_not_deleted of migration 0023), unless the deletion was
+// forgotten before (ForgetProcessDefinitionDeletionWith).
 func SaveProcessDefinitionWith(ctx context.Context, db *sql.Queries, definition bpmnruntime.ProcessDefinition) error {
 	err := db.SaveProcessDefinition(ctx, sql.SaveProcessDefinitionParams{
 		Key:             definition.Key,
@@ -1428,6 +1585,18 @@ func (rq *DB) FindActiveProcessInstancesByDefinitionKeyAndStartElementId(ctx con
 		res = append(res, inst)
 	}
 	return res, nil
+}
+
+func (rq *DB) FindCancellableRootProcessInstanceKeys(ctx context.Context, processDefinitionKey int64, afterKey int64, limit int) ([]int64, error) {
+	keys, err := rq.Queries.FindCancellableRootProcessInstanceKeysByDefinitionKey(ctx, sql.FindCancellableRootProcessInstanceKeysByDefinitionKeyParams{
+		ProcessDefinitionKey: processDefinitionKey,
+		AfterKey:             afterKey,
+		Limit:                int64(limit),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to find cancellable root process instances of process definition %d: %w", processDefinitionKey, err)
+	}
+	return keys, nil
 }
 
 var _ storage.ProcessInstanceStorageWriter = &DB{}
@@ -3346,6 +3515,11 @@ type DBBatch struct {
 	preFlushActions         []func() error
 	logger                  hclog.Logger
 	flowNodeCountOperations []flowNodeCountOperation
+	// changedProcessDefinitions are the keys of the process definitions the
+	// batch changes. Their cached copies are dropped once the batch was sent,
+	// also where the storage reports an error: the write may be made all the
+	// same, after a read which cached the copy it changes.
+	changedProcessDefinitions []int64
 }
 
 func (b *DBBatch) getQueries() *sql.Queries {
@@ -3418,7 +3592,9 @@ func (b *DBBatch) Flush(ctx context.Context) error {
 		execSpan.End()
 	}()
 	resp, err := b.db.ExecuteStatements(ctx, b.stmtToRun)
-	_ = resp
+	for _, key := range b.changedProcessDefinitions {
+		b.db.pdCache.Remove(key)
+	}
 	if err != nil {
 		b.logger.Error(fmt.Sprintf("failed to flush statements: %s", err))
 		return err
@@ -3426,7 +3602,7 @@ func (b *DBBatch) Flush(ctx context.Context) error {
 	var stmtErr error
 	for i, res := range resp {
 		if message := statementErrorMessage(res); message != "" {
-			stmtErr = errors.Join(fmt.Errorf("statement %d error: %s", i, message))
+			stmtErr = errors.Join(stmtErr, statementError(i, message))
 		}
 	}
 	if stmtErr != nil {
@@ -3443,6 +3619,26 @@ var _ storage.ProcessDefinitionStorageWriter = &DBBatch{}
 
 func (b *DBBatch) SaveProcessDefinition(ctx context.Context, definition bpmnruntime.ProcessDefinition) error {
 	return SaveProcessDefinitionWith(ctx, b.queries, definition)
+}
+
+// ForgetProcessDefinitionDeletion queues the removal of the record of the
+// deletion of the process definition with the key: a definition the batch
+// stores under the key after it is not refused.
+func (b *DBBatch) ForgetProcessDefinitionDeletion(ctx context.Context, processDefinitionKey int64) error {
+	return ForgetProcessDefinitionDeletionWith(ctx, b.queries, processDefinitionKey)
+}
+
+// UpdateProcessDefinitionArchivedAt queues the update of the archival mark of
+// the process definition. The cached copy of the definition is dropped before
+// the batch is written and again once it is, so that a read in between does not
+// keep the copy from before.
+func (b *DBBatch) UpdateProcessDefinitionArchivedAt(ctx context.Context, processDefinitionKey int64, archivedAt *time.Time) error {
+	b.preFlushActions = append(b.preFlushActions, func() error {
+		b.db.pdCache.Remove(processDefinitionKey)
+		return nil
+	})
+	b.changedProcessDefinitions = append(b.changedProcessDefinitions, processDefinitionKey)
+	return UpdateProcessDefinitionArchivedAtWith(ctx, b.queries, processDefinitionKey, archivedAt)
 }
 
 var _ storage.DmnResourceDefinitionStorageWriter = &DBBatch{}

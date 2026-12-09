@@ -3,6 +3,7 @@ package bpmn
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
 	"github.com/pbinitiative/zenbpm/pkg/storage"
@@ -161,6 +162,28 @@ func TestImportProcessDefinitionWithoutRegistrationRetiresEveryOlderVersion(t *t
 	}
 }
 
+// A newer version which is archived holds no subscriptions: an import which
+// registers none and stores the newest version which is not archived retires
+// those of the older versions, as it does without the archived one.
+func TestImportProcessDefinitionWithoutRegistrationRetiresOlderVersionsBelowAnArchivedOne(t *testing.T) {
+	store := inmemory.NewStorage()
+	engine := NewEngine(EngineWithStorage(store))
+	defer engine.Stop()
+	ctx := t.Context()
+
+	_, err := engine.ImportProcessDefinition(ctx, timerStartXML("below-archived-process", "PT1H"), 100, 1, true)
+	require.NoError(t, err)
+	_, err = engine.ImportArchivedProcessDefinition(ctx, timerStartXML("below-archived-process", "PT3H"), 300, 3, time.Now())
+	require.NoError(t, err)
+	require.Len(t, timersOf(t, store, 100), 1, "version 1 keeps its timer")
+
+	_, err = engine.ImportProcessDefinition(ctx, timerStartXML("below-archived-process", "PT2H"), 200, 2, false)
+	require.NoError(t, err)
+	assert.Empty(t, timersOf(t, store, 100), "the timer of version 1 goes with the save of the newest version which is not archived")
+	assert.Empty(t, timersOf(t, store, 200))
+	assert.Empty(t, timersOf(t, store, 300))
+}
+
 func TestImportProcessDefinitionDoesNotRegisterSubscriptionsWhenNotAsked(t *testing.T) {
 	store := inmemory.NewStorage()
 	engine := NewEngine(EngineWithStorage(store))
@@ -191,4 +214,49 @@ func timersOf(t *testing.T, store *inmemory.Storage, definitionKey int64) []runt
 	timers, err := store.FindProcessDefinitionTimers(t.Context(), definitionKey, runtime.TimerStateCreated)
 	require.NoError(t, err)
 	return timers
+}
+
+// A definition which a partition holds archived is imported archived: it takes
+// no subscriptions, and the version before keeps its own.
+func TestAnArchivedProcessDefinitionIsImportedArchived(t *testing.T) {
+	store := inmemory.NewStorage()
+	engine := NewEngine(EngineWithStorage(store))
+	defer engine.Stop()
+	ctx := t.Context()
+
+	_, err := engine.ImportProcessDefinition(ctx, timerStartXML("imported-archived-process", "PT1H"), 100, 1, true)
+	require.NoError(t, err)
+	archivedAt := time.UnixMilli(time.Now().UnixMilli())
+	imported, err := engine.ImportArchivedProcessDefinition(ctx, timerStartXML("imported-archived-process", "PT2H"), 200, 2, archivedAt)
+	require.NoError(t, err)
+	require.NotNil(t, imported.ArchivedAt)
+
+	stored, err := store.FindProcessDefinitionByKey(ctx, 200)
+	require.NoError(t, err)
+	require.NotNil(t, stored.ArchivedAt)
+	assert.True(t, archivedAt.Equal(*stored.ArchivedAt))
+	assert.Empty(t, timersOf(t, store, 200), "an archived definition takes no subscriptions")
+	assert.Len(t, timersOf(t, store, 100), 1, "the version before keeps its subscriptions")
+	_, err = engine.CreateInstanceByKey(ctx, 200, nil)
+	assert.ErrorIs(t, err, ErrProcessDefinitionArchived)
+}
+
+// A version imported next to a newer one which is archived is the newest
+// version which is not archived, and takes the definition-level subscriptions.
+func TestAProcessDefinitionImportedBeforeAnArchivedOneTakesTheSubscriptions(t *testing.T) {
+	store := inmemory.NewStorage()
+	engine := NewEngine(EngineWithStorage(store))
+	defer engine.Stop()
+	ctx := t.Context()
+
+	_, err := engine.ImportArchivedProcessDefinition(ctx, timerStartXML("imported-before-archived-process", "PT2H"), 200, 2, time.Now())
+	require.NoError(t, err)
+	_, err = engine.ImportProcessDefinition(ctx, timerStartXML("imported-before-archived-process", "PT1H"), 100, 1, true)
+	require.NoError(t, err)
+
+	latest, err := store.FindLatestProcessDefinitionById(ctx, "imported-before-archived-process")
+	require.NoError(t, err)
+	assert.Equal(t, int64(100), latest.Key)
+	assert.Len(t, timersOf(t, store, 100), 1, "the newest version which is not archived owns the timer start subscription")
+	assert.Empty(t, timersOf(t, store, 200))
 }

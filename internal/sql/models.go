@@ -159,13 +159,19 @@ type Migration struct {
 }
 
 type ProcessDefinition struct {
-	Key             int64  `json:"key"`
-	Version         int64  `json:"version"`
-	BpmnProcessID   string `json:"bpmn_process_id"`
-	BpmnData        string `json:"bpmn_data"`
-	BpmnChecksum    []byte `json:"bpmn_checksum"`
-	BpmnProcessName string `json:"bpmn_process_name"`
-	VersionTag      string `json:"version_tag"`
+	Key             int64         `json:"key"`
+	Version         int64         `json:"version"`
+	BpmnProcessID   string        `json:"bpmn_process_id"`
+	BpmnData        string        `json:"bpmn_data"`
+	BpmnChecksum    []byte        `json:"bpmn_checksum"`
+	BpmnProcessName string        `json:"bpmn_process_name"`
+	VersionTag      string        `json:"version_tag"`
+	ArchivedAt      sql.NullInt64 `json:"archived_at"`
+}
+
+type ProcessDefinitionDeletion struct {
+	Key       int64 `json:"key"`
+	DeletedAt int64 `json:"deleted_at"`
 }
 
 type ProcessInstance struct {

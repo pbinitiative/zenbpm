@@ -1,0 +1,2 @@
+DROP TRIGGER process_definition_not_deleted;
+DROP TABLE process_definition_deletion;

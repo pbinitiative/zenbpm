@@ -1134,8 +1134,10 @@ type PartitionedPageMetadata struct {
 
 // ProcessDefinitionDetail defines model for ProcessDefinitionDetail.
 type ProcessDefinitionDetail struct {
-	BpmnData      *string `json:"bpmnData,omitempty"`
-	BpmnProcessId string  `json:"bpmnProcessId"`
+	// ArchivedAt When the process definition was archived (`POST /process-definitions/{processDefinitionKey}/archive`); absent while it is not. No new process instance starts from an archived process definition.
+	ArchivedAt    *time.Time `json:"archivedAt,omitempty"`
+	BpmnData      *string    `json:"bpmnData,omitempty"`
+	BpmnProcessId string     `json:"bpmnProcessId"`
 
 	// BpmnProcessName Process name from BPMN
 	BpmnProcessName *string `json:"bpmnProcessName,omitempty"`
@@ -1148,7 +1150,9 @@ type ProcessDefinitionDetail struct {
 
 // ProcessDefinitionSimple defines model for ProcessDefinitionSimple.
 type ProcessDefinitionSimple struct {
-	BpmnProcessId string `json:"bpmnProcessId"`
+	// ArchivedAt When the process definition was archived (`POST /process-definitions/{processDefinitionKey}/archive`); absent while it is not. No new process instance starts from an archived process definition.
+	ArchivedAt    *time.Time `json:"archivedAt,omitempty"`
+	BpmnProcessId string     `json:"bpmnProcessId"`
 
 	// BpmnProcessName Process name from BPMN
 	BpmnProcessName *string `json:"bpmnProcessName,omitempty"`
@@ -1536,7 +1540,7 @@ type GetProcessDefinitionsParams struct {
 	// Size Number of items per page (max 100)
 	Size *int32 `form:"size,omitempty" json:"size,omitempty"`
 
-	// OnlyLatest If true, returns only the latest version of each process definition grouped by bpmnProcessId
+	// OnlyLatest If true, returns only the latest version of each process definition grouped by bpmnProcessId, archived or not (see `archivedAt`)
 	OnlyLatest *bool `form:"onlyLatest,omitempty" json:"onlyLatest,omitempty"`
 
 	// SortBy Sort field. When omitted, the newest key comes first.
@@ -1952,8 +1956,14 @@ type ClientInterface interface {
 	// GetProcessDefinitionStatistics request
 	GetProcessDefinitionStatistics(ctx context.Context, params *GetProcessDefinitionStatisticsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// DeleteProcessDefinition request
+	DeleteProcessDefinition(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetProcessDefinition request
 	GetProcessDefinition(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ArchiveProcessDefinition request
+	ArchiveProcessDefinition(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetProcessDefinitionElementStatistics request
 	GetProcessDefinitionElementStatistics(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -2383,8 +2393,32 @@ func (c *Client) GetProcessDefinitionStatistics(ctx context.Context, params *Get
 	return c.Client.Do(req)
 }
 
+func (c *Client) DeleteProcessDefinition(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteProcessDefinitionRequest(c.Server, processDefinitionKey)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) GetProcessDefinition(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetProcessDefinitionRequest(c.Server, processDefinitionKey)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ArchiveProcessDefinition(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewArchiveProcessDefinitionRequest(c.Server, processDefinitionKey)
 	if err != nil {
 		return nil, err
 	}
@@ -3995,6 +4029,40 @@ func NewGetProcessDefinitionStatisticsRequest(server string, params *GetProcessD
 	return req, nil
 }
 
+// NewDeleteProcessDefinitionRequest generates requests for DeleteProcessDefinition
+func NewDeleteProcessDefinitionRequest(server string, processDefinitionKey int64) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "processDefinitionKey", processDefinitionKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "integer", Format: "int64"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/process-definitions/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGetProcessDefinitionRequest generates requests for GetProcessDefinition
 func NewGetProcessDefinitionRequest(server string, processDefinitionKey int64) (*http.Request, error) {
 	var err error
@@ -4022,6 +4090,40 @@ func NewGetProcessDefinitionRequest(server string, processDefinitionKey int64) (
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewArchiveProcessDefinitionRequest generates requests for ArchiveProcessDefinition
+func NewArchiveProcessDefinitionRequest(server string, processDefinitionKey int64) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "processDefinitionKey", processDefinitionKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "integer", Format: "int64"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/process-definitions/%s/archive", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -5304,8 +5406,14 @@ type ClientWithResponsesInterface interface {
 	// GetProcessDefinitionStatisticsWithResponse request
 	GetProcessDefinitionStatisticsWithResponse(ctx context.Context, params *GetProcessDefinitionStatisticsParams, reqEditors ...RequestEditorFn) (*GetProcessDefinitionStatisticsResponse, error)
 
+	// DeleteProcessDefinitionWithResponse request
+	DeleteProcessDefinitionWithResponse(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*DeleteProcessDefinitionResponse, error)
+
 	// GetProcessDefinitionWithResponse request
 	GetProcessDefinitionWithResponse(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*GetProcessDefinitionResponse, error)
+
+	// ArchiveProcessDefinitionWithResponse request
+	ArchiveProcessDefinitionWithResponse(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*ArchiveProcessDefinitionResponse, error)
 
 	// GetProcessDefinitionElementStatisticsWithResponse request
 	GetProcessDefinitionElementStatisticsWithResponse(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*GetProcessDefinitionElementStatisticsResponse, error)
@@ -6006,6 +6114,7 @@ type StartProcessInstanceOnElementsResponse struct {
 	JSON400      *Error
 	JSON404      *Error
 	JSON405      *MethodNotAllowed
+	JSON409      *Error
 	JSON413      *PayloadTooLarge
 	JSON415      *UnsupportedMediaType
 	JSON500      *Error
@@ -6082,6 +6191,7 @@ type CreateProcessDefinitionResponse struct {
 	}
 	JSON400 *Error
 	JSON405 *MethodNotAllowed
+	JSON409 *Error
 	JSON413 *PayloadTooLarge
 	JSON415 *UnsupportedMediaType
 	JSON500 *Error
@@ -6148,6 +6258,42 @@ func (r GetProcessDefinitionStatisticsResponse) ContentType() string {
 	return ""
 }
 
+type DeleteProcessDefinitionResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON400      *Error
+	JSON404      *Error
+	JSON405      *MethodNotAllowed
+	JSON409      *Error
+	JSON500      *Error
+	JSON502      *Error
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteProcessDefinitionResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteProcessDefinitionResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeleteProcessDefinitionResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type GetProcessDefinitionResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -6177,6 +6323,41 @@ func (r GetProcessDefinitionResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r GetProcessDefinitionResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ArchiveProcessDefinitionResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON400      *Error
+	JSON404      *Error
+	JSON405      *MethodNotAllowed
+	JSON500      *Error
+	JSON502      *Error
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r ArchiveProcessDefinitionResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ArchiveProcessDefinitionResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ArchiveProcessDefinitionResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -6261,6 +6442,7 @@ type CreateProcessInstanceResponse struct {
 	JSON400      *Error
 	JSON404      *Error
 	JSON405      *MethodNotAllowed
+	JSON409      *Error
 	JSON413      *PayloadTooLarge
 	JSON415      *UnsupportedMediaType
 	JSON500      *Error
@@ -7049,6 +7231,15 @@ func (c *ClientWithResponses) GetProcessDefinitionStatisticsWithResponse(ctx con
 	return ParseGetProcessDefinitionStatisticsResponse(rsp)
 }
 
+// DeleteProcessDefinitionWithResponse request returning *DeleteProcessDefinitionResponse
+func (c *ClientWithResponses) DeleteProcessDefinitionWithResponse(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*DeleteProcessDefinitionResponse, error) {
+	rsp, err := c.DeleteProcessDefinition(ctx, processDefinitionKey, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteProcessDefinitionResponse(rsp)
+}
+
 // GetProcessDefinitionWithResponse request returning *GetProcessDefinitionResponse
 func (c *ClientWithResponses) GetProcessDefinitionWithResponse(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*GetProcessDefinitionResponse, error) {
 	rsp, err := c.GetProcessDefinition(ctx, processDefinitionKey, reqEditors...)
@@ -7056,6 +7247,15 @@ func (c *ClientWithResponses) GetProcessDefinitionWithResponse(ctx context.Conte
 		return nil, err
 	}
 	return ParseGetProcessDefinitionResponse(rsp)
+}
+
+// ArchiveProcessDefinitionWithResponse request returning *ArchiveProcessDefinitionResponse
+func (c *ClientWithResponses) ArchiveProcessDefinitionWithResponse(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*ArchiveProcessDefinitionResponse, error) {
+	rsp, err := c.ArchiveProcessDefinition(ctx, processDefinitionKey, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseArchiveProcessDefinitionResponse(rsp)
 }
 
 // GetProcessDefinitionElementStatisticsWithResponse request returning *GetProcessDefinitionElementStatisticsResponse
@@ -8533,6 +8733,13 @@ func ParseStartProcessInstanceOnElementsResponse(rsp *http.Response) (*StartProc
 		}
 		response.JSON405 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
 		var dest PayloadTooLarge
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -8673,6 +8880,13 @@ func ParseCreateProcessDefinitionResponse(rsp *http.Response) (*CreateProcessDef
 		}
 		response.JSON405 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
 		var dest PayloadTooLarge
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -8774,6 +8988,74 @@ func ParseGetProcessDefinitionStatisticsResponse(rsp *http.Response) (*GetProces
 	return response, nil
 }
 
+// ParseDeleteProcessDefinitionResponse parses an HTTP response from a DeleteProcessDefinitionWithResponse call
+func ParseDeleteProcessDefinitionResponse(rsp *http.Response) (*DeleteProcessDefinitionResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteProcessDefinitionResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 405:
+		var dest MethodNotAllowed
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON405 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseGetProcessDefinitionResponse parses an HTTP response from a GetProcessDefinitionWithResponse call
 func ParseGetProcessDefinitionResponse(rsp *http.Response) (*GetProcessDefinitionResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -8822,6 +9104,67 @@ func ParseGetProcessDefinitionResponse(rsp *http.Response) (*GetProcessDefinitio
 			return nil, err
 		}
 		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseArchiveProcessDefinitionResponse parses an HTTP response from a ArchiveProcessDefinitionWithResponse call
+func ParseArchiveProcessDefinitionResponse(rsp *http.Response) (*ArchiveProcessDefinitionResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ArchiveProcessDefinitionResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 405:
+		var dest MethodNotAllowed
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON405 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
 		var dest ServiceUnavailable
@@ -9005,6 +9348,13 @@ func ParseCreateProcessInstanceResponse(rsp *http.Response) (*CreateProcessInsta
 			return nil, err
 		}
 		response.JSON405 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
 		var dest PayloadTooLarge

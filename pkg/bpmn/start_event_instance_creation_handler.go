@@ -63,6 +63,51 @@ func (engine *Engine) handleStartEventInstanceCreation(ctx context.Context, t st
 	// Look up the process definition + start event so we can evaluate the output mapping and renew the
 	// trigger. A failed lookup does NOT abort here: the consumption below must still be flushed so that a
 	// trigger pointing at a missing definition/element does not get re-fired forever.
+	consumed, err := engine.consumeStartEventTrigger(ctx, t)
+	if err != nil {
+		return err
+	}
+
+	// NOTE: from this point on the original trigger has been persisted as "consumed" and the renewed
+	// trigger (if any) has been persisted as Active. If the lookups below or the instance creation
+	// itself fail we return an error to the caller, but the consumption is intentionally not rolled
+	// back — re-firing the trigger would risk duplicate process instances. Callers (REST/gRPC) will
+	// surface the error to the client even though the subscription/timer state has advanced.
+	if consumed.definitionErr != nil {
+		return errors.Join(newEngineErrorf("no process definition with key %d", t.processDefinitionKey), consumed.definitionErr)
+	}
+	if consumed.startEvent == nil {
+		return fmt.Errorf("failed to find start event %q on process definition %d", t.elementId, t.processDefinitionKey)
+	}
+
+	if _, err := engine.CreateInstanceWithStartingElements(ctx, t.processDefinitionKey, []string{t.elementId}, consumed.instanceVariables, nil); err != nil {
+		return fmt.Errorf("failed to create process instance for start event %s of definition %d: %w", t.elementId, t.processDefinitionKey, err)
+	}
+
+	return nil
+}
+
+// consumedStartEventTrigger is what the instance a consumed trigger starts is
+// created from.
+type consumedStartEventTrigger struct {
+	// startEvent is the start event the trigger fired, nil where its
+	// definition or the element is not found.
+	startEvent *bpmn20.TStartEvent
+	// definitionErr tells why the definition of the trigger is not found.
+	definitionErr     error
+	instanceVariables map[string]any
+}
+
+// consumeStartEventTrigger marks the trigger consumed and renews it, in one
+// flushed batch, and returns what the new instance is created from. It holds
+// archivalMu from the read of the definition until the batch is flushed, like
+// the start of an instance (admitInstance): an archival which writes its mark
+// meanwhile waits, so that a renewal of an archived definition's trigger is
+// not written after the archival retired its subscriptions.
+func (engine *Engine) consumeStartEventTrigger(ctx context.Context, t startEventInstanceCreationTrigger) (consumedStartEventTrigger, error) {
+	engine.archivalMu.RLock()
+	defer engine.archivalMu.RUnlock()
+
 	processDefinition, pdErr := engine.persistence.FindProcessDefinitionByKey(ctx, t.processDefinitionKey)
 	var startEvent *bpmn20.TStartEvent
 	if pdErr == nil {
@@ -75,9 +120,10 @@ func (engine *Engine) handleStartEventInstanceCreation(ctx context.Context, t st
 	// replayable instead of being dropped with neither a process instance nor an incident to show for it.
 	instanceVariables := t.inputVariables
 	if startEvent != nil && isMessageStartEvent(startEvent) {
+		var err error
 		instanceVariables, err = engine.mapStartEventTriggerVariables(*startEvent, t.inputVariables)
 		if err != nil {
-			return fmt.Errorf("failed to apply output mappings for start event %s of definition %d: %w", t.elementId, t.processDefinitionKey, err)
+			return consumedStartEventTrigger{}, fmt.Errorf("failed to apply output mappings for start event %s of definition %d: %w", t.elementId, t.processDefinitionKey, err)
 		}
 	}
 
@@ -87,36 +133,21 @@ func (engine *Engine) handleStartEventInstanceCreation(ctx context.Context, t st
 	// This prevents the same trigger from being processed twice if a concurrent
 	// publisher races with us, or if instance creation later fails.
 	if err := t.markConsumed(ctx, batch); err != nil {
-		return err
+		return consumedStartEventTrigger{}, err
 	}
 
-	if startEvent != nil {
+	// a trigger of an archived definition which fired before its retirement is
+	// consumed but not renewed, and starts no instance (CreateInstanceWithStartingElements)
+	if startEvent != nil && processDefinition.ArchivedAt == nil {
 		if renewErr := engine.renewStartEventTrigger(ctx, batch, processDefinition, *startEvent, t.inFlightTriggeredTimerKey); renewErr != nil {
-			return renewErr
+			return consumedStartEventTrigger{}, renewErr
 		}
 	}
 
 	if err := batch.Flush(ctx); err != nil {
-		return fmt.Errorf("failed to flush start event trigger consumption batch (trigger=%d, definition=%d): %w", t.triggerKey, t.processDefinitionKey, err)
+		return consumedStartEventTrigger{}, fmt.Errorf("failed to flush start event trigger consumption batch (trigger=%d, definition=%d): %w", t.triggerKey, t.processDefinitionKey, err)
 	}
-
-	// NOTE: from this point on the original trigger has been persisted as "consumed" and the renewed
-	// trigger (if any) has been persisted as Active. If the lookups below or the instance creation
-	// itself fail we return an error to the caller, but the consumption is intentionally not rolled
-	// back — re-firing the trigger would risk duplicate process instances. Callers (REST/gRPC) will
-	// surface the error to the client even though the subscription/timer state has advanced.
-	if pdErr != nil {
-		return errors.Join(newEngineErrorf("no process definition with key %d", t.processDefinitionKey), pdErr)
-	}
-	if startEvent == nil {
-		return fmt.Errorf("failed to find start event %q on process definition %d", t.elementId, t.processDefinitionKey)
-	}
-
-	if _, err := engine.CreateInstanceWithStartingElements(ctx, t.processDefinitionKey, []string{t.elementId}, instanceVariables, nil); err != nil {
-		return fmt.Errorf("failed to create process instance for start event %s of definition %d: %w", t.elementId, t.processDefinitionKey, err)
-	}
-
-	return nil
+	return consumedStartEventTrigger{startEvent: startEvent, definitionErr: pdErr, instanceVariables: instanceVariables}, nil
 }
 
 func (engine *Engine) mapStartEventTriggerVariables(startEvent bpmn20.TStartEvent, inputVariables map[string]any) (map[string]any, error) {

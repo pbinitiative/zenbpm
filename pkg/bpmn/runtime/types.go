@@ -16,6 +16,7 @@ type ProcessDefinition struct {
 	BpmnProcessName string              // the name of the process
 	BpmnChecksum    [16]byte            // internal checksum to identify different versions
 	VersionTag      string              // optional version tag supplied at deployment time; empty means no tag
+	ArchivedAt      *time.Time          // when the definition was archived; nil while it is not. No new instance starts from an archived definition
 }
 
 type CatchEvent struct {

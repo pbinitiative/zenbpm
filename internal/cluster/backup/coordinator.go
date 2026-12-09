@@ -823,6 +823,7 @@ func (run *restoreRun) syncDefinitions(ctx context.Context, ids []uint32) error 
 	if err != nil {
 		return err
 	}
+	run.warnOfDivergedArchivals(perPartition)
 	missing := MissingDefinitions(perPartition)
 	targets := make([]uint32, 0, len(missing))
 	for part := range missing {
@@ -973,6 +974,53 @@ func (run *restoreRun) scanDefinitions(ctx context.Context, ids []uint32) (map[u
 	return perPartition, nil
 }
 
+// earliestArchival returns the unix millis of the earliest archival of the
+// process definition with the key among the partitions which hold it, nil where
+// none holds it archived.
+func earliestArchival(perPartition map[uint32][]*proto.DefinitionRef, key int64) *int64 {
+	var earliest *int64
+	for _, refs := range perPartition {
+		for _, ref := range refs {
+			if ref.GetKey() != key || ref.GetType() != proto.DefinitionType_DEFINITION_TYPE_PROCESS || ref.ArchivedAt == nil {
+				continue
+			}
+			if earliest == nil || ref.GetArchivedAt() < *earliest {
+				earliest = new(ref.GetArchivedAt())
+			}
+		}
+	}
+	return earliest
+}
+
+// warnOfDivergedArchivals logs every process definition which some partitions
+// hold archived and others not, as snapshots taken before and after its
+// archival leave it. The partitions which do not hold it archived still start
+// its instances; archiving it again archives it there and cancels them.
+func (run *restoreRun) warnOfDivergedArchivals(perPartition map[uint32][]*proto.DefinitionRef) {
+	archived := map[int64]bool{}
+	notArchived := map[int64][]uint32{}
+	for part, refs := range perPartition {
+		for _, ref := range refs {
+			if ref.GetType() != proto.DefinitionType_DEFINITION_TYPE_PROCESS {
+				continue
+			}
+			if ref.ArchivedAt != nil {
+				archived[ref.GetKey()] = true
+			} else {
+				notArchived[ref.GetKey()] = append(notArchived[ref.GetKey()], part)
+			}
+		}
+	}
+	for key, parts := range notArchived {
+		if !archived[key] {
+			continue
+		}
+		slices.Sort(parts)
+		log.Warn("restore %s: process definition %d is archived on some partitions, but not on partitions %v; archive it again to archive it there and cancel its instances",
+			run.identity.id, key, parts)
+	}
+}
+
 // importDefinition copies one definition from a partition that holds it into
 // part, preserving its key and versions. A target that already holds another
 // definition at the same version refuses the copy; that is returned as a
@@ -1006,6 +1054,8 @@ func (run *restoreRun) importDefinition(ctx context.Context, perPartition map[ui
 			return "", fmt.Errorf("failed to read process id of definition %d: %w", ref.GetKey(), err)
 		}
 		req.RegisterProcessDefinitionSubscriptions = new(run.clusterState().DefinitionSubscriptionPartition(processID) == part)
+		// the copy is archived where a partition holds the definition archived
+		req.ArchivedAt = earliestArchival(perPartition, ref.GetKey())
 	}
 	resp, err := target.ImportDefinition(ctx, req)
 	if status.Code(err) == codes.AlreadyExists {

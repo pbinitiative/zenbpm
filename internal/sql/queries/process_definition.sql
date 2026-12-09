@@ -9,6 +9,7 @@ SELECT
   pd.bpmn_process_id,
   pd.bpmn_process_name,
   pd.version_tag,
+  pd.archived_at,
   COUNT(*) OVER() AS total_count
 FROM process_definition AS pd
 WHERE
@@ -72,12 +73,14 @@ WHERE
     key = @key;
 
 -- name: FindLatestProcessDefinitionById :one
+-- Returns the newest version of the process which is not archived.
 SELECT
     *
 FROM
     process_definition
 WHERE
     bpmn_process_id = @bpmn_process_id
+    AND archived_at IS NULL
 ORDER BY
     version DESC,
     "key" DESC
@@ -285,16 +288,19 @@ OFFSET @offset;
 -- name: ListProcessDefinitionVersions :many
 -- Lists the versions of process definitions, ordered by process id and
 -- version, as a deployment observes them. bpmn_process_id restricts the
--- answer to one process (NULL lists every process); latest_data (1/0)
--- includes the BPMN bytes of the latest version of every listed process;
--- latest_and_tagged_only (1/0) keeps only the latest version of every
--- process and the versions carrying a version tag.
+-- answer to one process (NULL lists every process), and so does
+-- definition_key, to the process of the definition with that key (NULL
+-- does not restrict it); latest_data (1/0) includes the BPMN bytes of the
+-- latest version of every listed process; latest_and_tagged_only (1/0) keeps
+-- only the latest version of every process and the versions carrying a
+-- version tag.
 SELECT
     d."key",
     d.version,
     d.bpmn_process_id,
     d.bpmn_checksum,
     d.version_tag,
+    d.archived_at,
     CASE WHEN @latest_data <> 0 AND d.version = latest.version THEN d.bpmn_data ELSE '' END AS bpmn_data
 FROM
     process_definition AS d
@@ -305,14 +311,67 @@ FROM
         FROM
             process_definition
         WHERE
-            sqlc.narg('bpmn_process_id') IS NULL
-            OR bpmn_process_id = sqlc.narg('bpmn_process_id')
+            (sqlc.narg('bpmn_process_id') IS NULL OR bpmn_process_id = sqlc.narg('bpmn_process_id'))
+            AND (sqlc.narg('definition_key') IS NULL OR bpmn_process_id = (
+                SELECT p.bpmn_process_id FROM process_definition AS p WHERE p."key" = sqlc.narg('definition_key')
+            ))
         GROUP BY
             bpmn_process_id
     ) AS latest ON latest.bpmn_process_id = d.bpmn_process_id
 WHERE
     (sqlc.narg('bpmn_process_id') IS NULL OR d.bpmn_process_id = sqlc.narg('bpmn_process_id'))
+    AND (sqlc.narg('definition_key') IS NULL OR d.bpmn_process_id = (
+        SELECT p.bpmn_process_id FROM process_definition AS p WHERE p."key" = sqlc.narg('definition_key')
+    ))
     AND (@latest_and_tagged_only = 0 OR d.version_tag <> '' OR d.version = latest.version)
 ORDER BY
     d.bpmn_process_id ASC,
     d.version ASC;
+
+-- name: HasProcessInstancesOfDefinition :one
+SELECT
+    EXISTS (
+        SELECT
+            1
+        FROM
+            process_instance
+        WHERE
+            process_definition_key = @key);
+
+-- name: UpdateProcessDefinitionArchivedAt :exec
+-- Marks the process definition archived at archived_at (unix millis), or takes
+-- the mark back with NULL.
+UPDATE process_definition
+SET archived_at = @archived_at
+WHERE key = @key;
+
+-- name: DeleteProcessDefinition :exec
+-- The foreign keys refuse the delete while an instance, a timer or a message
+-- subscription of the definition is left.
+DELETE FROM process_definition
+WHERE key = @key;
+
+-- name: SaveProcessDefinitionDeletion :exec
+-- Records the deletion of the process definition; a deletion recorded already
+-- keeps its moment.
+INSERT INTO process_definition_deletion(key, deleted_at)
+    VALUES (@key, @deleted_at)
+ON CONFLICT (key)
+    DO NOTHING;
+
+-- name: DeleteProcessDefinitionDeletion :exec
+-- Forgets the deletion of the process definition, before a definition put back
+-- or imported by a restore is stored under its key again, which the trigger
+-- process_definition_not_deleted refuses otherwise.
+DELETE FROM process_definition_deletion
+WHERE key = @key;
+
+-- name: IsProcessDefinitionDeleted :one
+SELECT
+    EXISTS (
+        SELECT
+            1
+        FROM
+            process_definition_deletion
+        WHERE
+            key = @key);

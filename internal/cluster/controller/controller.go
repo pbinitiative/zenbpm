@@ -1050,6 +1050,9 @@ func (c *Controller) createEngine(ctx context.Context, db *partition.DB, feelRun
 	// take one snapshot at first use: cheaper, and every definition in the
 	// pass is routed against the same partition set.
 	clusterState := sync.OnceValue(c.store.ClusterState)
+	// definitions deleted while another node led the partition are still in
+	// the copies this node cached while it led before
+	db.ForgetCachedProcessDefinitions()
 	c.logger.Info(fmt.Sprintf("Engine created for partition %d", db.Partition))
 	return new(bpmn.NewEngine(
 		bpmn.EngineWithStorageAndFeel(db, feelRuntime),

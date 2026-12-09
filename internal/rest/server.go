@@ -642,7 +642,8 @@ func (s *Server) CreateProcessDefinition(ctx context.Context, request public.Cre
 }
 
 // createProcessDefinitionErrorResponse answers a deployment which failed. A
-// resource the node refuses is a bad request. A deployment which cannot be
+// resource the node refuses is a bad request, and one which would be an
+// archived definition again a conflict. A deployment which cannot be
 // taken at the moment (zenerr.UnavailableCode) answers 503: the same request
 // is accepted later. A partition which cannot serve it, as one which had no
 // leader for as long as the deployment is retried, is an expected condition
@@ -659,6 +660,8 @@ func createProcessDefinitionErrorResponse(ctx context.Context, err error) public
 	switch zerr.Code {
 	case zenerr.BadRequestCode:
 		return public.CreateProcessDefinition400JSONResponse(zerr.ToApiError())
+	case zenerr.ConflictCode:
+		return public.CreateProcessDefinition409JSONResponse(zerr.ToApiError())
 	case zenerr.ClusterErrorCode:
 		return public.CreateProcessDefinition502JSONResponse(zerr.ToApiError())
 	case zenerr.UnavailableCode:
@@ -787,6 +790,7 @@ func (s *Server) GetProcessDefinitions(ctx context.Context, request public.GetPr
 		if versionTag := p.GetVersionTag(); versionTag != "" {
 			processDefinitionSimple.VersionTag = &versionTag
 		}
+		processDefinitionSimple.ArchivedAt = archivedAt(p)
 		items[i] = processDefinitionSimple
 	}
 	result.Items = items
@@ -835,7 +839,80 @@ func (s *Server) GetProcessDefinition(ctx context.Context, request public.GetPro
 	if versionTag := definition.GetVersionTag(); versionTag != "" {
 		response.ProcessDefinitionSimple.VersionTag = &versionTag
 	}
+	response.ProcessDefinitionSimple.ArchivedAt = archivedAt(&definition)
 	return response, nil
+}
+
+// archivedAt is when the process definition was archived, nil while it is not.
+func archivedAt(definition *proto.ProcessDefinition) *time.Time {
+	if definition.ArchivedAt == nil {
+		return nil
+	}
+	return new(time.UnixMilli(definition.GetArchivedAt()).UTC())
+}
+
+func (s *Server) DeleteProcessDefinition(ctx context.Context, request public.DeleteProcessDefinitionRequestObject) (public.DeleteProcessDefinitionResponseObject, error) {
+	if request.ProcessDefinitionKey <= 0 {
+		return public.DeleteProcessDefinition400JSONResponse(zenerr.BadRequest(fmt.Errorf("processDefinitionKey must be > 0, got %d", request.ProcessDefinitionKey)).ToApiError()), nil
+	}
+	err := s.node.DeleteProcessDefinition(ctx, request.ProcessDefinitionKey)
+	if err != nil {
+		var zerr *zenerr.ZenError
+		if errors.As(err, &zerr) {
+			switch zerr.Code {
+			case zenerr.NotFoundCode:
+				return public.DeleteProcessDefinition404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.ConflictCode:
+				return public.DeleteProcessDefinition409JSONResponse(zerr.ToApiError()), nil
+			case zenerr.BadRequestCode:
+				return public.DeleteProcessDefinition400JSONResponse(zerr.ToApiError()), nil
+			case zenerr.ClusterErrorCode:
+				return public.DeleteProcessDefinition502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.DeleteProcessDefinition503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
+			default:
+				return public.DeleteProcessDefinition500JSONResponse(trackInternalServerError(ctx, zerr)), nil
+			}
+		}
+		return public.DeleteProcessDefinition500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
+	}
+	return public.DeleteProcessDefinition204Response{}, nil
+}
+
+func (s *Server) ArchiveProcessDefinition(ctx context.Context, request public.ArchiveProcessDefinitionRequestObject) (public.ArchiveProcessDefinitionResponseObject, error) {
+	if request.ProcessDefinitionKey <= 0 {
+		return public.ArchiveProcessDefinition400JSONResponse(zenerr.BadRequest(fmt.Errorf("processDefinitionKey must be > 0, got %d", request.ProcessDefinitionKey)).ToApiError()), nil
+	}
+	err := s.node.ArchiveProcessDefinition(ctx, request.ProcessDefinitionKey)
+	if err != nil {
+		return archiveProcessDefinitionFailure(ctx, err), nil
+	}
+	return public.ArchiveProcessDefinition204Response{}, nil
+}
+
+// archiveProcessDefinitionFailure is the response to an archival which failed
+// with err. The archival of a process archives each of its versions, and
+// several of them may fail (cluster.ZenNode.ArchiveProcessDefinition): the response
+// has the status of the first failure, and the message of all of them.
+func archiveProcessDefinitionFailure(ctx context.Context, err error) public.ArchiveProcessDefinitionResponseObject {
+	var zerr *zenerr.ZenError
+	if !errors.As(err, &zerr) {
+		return public.ArchiveProcessDefinition500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err)))
+	}
+	apiError := zerr.ToApiError()
+	apiError.Message = err.Error()
+	switch zerr.Code {
+	case zenerr.NotFoundCode:
+		return public.ArchiveProcessDefinition404JSONResponse(apiError)
+	case zenerr.BadRequestCode:
+		return public.ArchiveProcessDefinition400JSONResponse(apiError)
+	case zenerr.ClusterErrorCode:
+		return public.ArchiveProcessDefinition502JSONResponse(apiError)
+	case zenerr.UnavailableCode:
+		return public.ArchiveProcessDefinition503JSONResponse{ServiceUnavailableJSONResponse: public.ServiceUnavailableJSONResponse(apiError)}
+	default:
+		return public.ArchiveProcessDefinition500JSONResponse(trackInternalServerErrorResponse(ctx, err, apiError))
+	}
 }
 
 func (s *Server) GetProcessDefinitionElementStatistics(ctx context.Context, request public.GetProcessDefinitionElementStatisticsRequestObject) (public.GetProcessDefinitionElementStatisticsResponseObject, error) {
@@ -1080,6 +1157,8 @@ func (s *Server) CreateProcessInstance(ctx context.Context, request public.Creat
 				return public.CreateProcessInstance502JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.CreateProcessInstance404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.ConflictCode:
+				return public.CreateProcessInstance409JSONResponse(zerr.ToApiError()), nil
 			case zenerr.UnavailableCode:
 				return public.CreateProcessInstance503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
@@ -1149,6 +1228,8 @@ func (s *Server) StartProcessInstanceOnElements(ctx context.Context, request pub
 				return public.StartProcessInstanceOnElements400JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.StartProcessInstanceOnElements404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.ConflictCode:
+				return public.StartProcessInstanceOnElements409JSONResponse(zerr.ToApiError()), nil
 			case zenerr.UnavailableCode:
 				return public.StartProcessInstanceOnElements503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:

@@ -87,17 +87,17 @@ func TestDefinitionImporterImportsWithoutStartingExecution(t *testing.T) {
 	fencedCtx := WithRestoreToken(ctx, token)
 
 	importer := partition.NewDefinitionImporter()
-	require.NoError(t, importer.ImportProcessDefinition(fencedCtx, 4711, 1, startEnd, false))
-	require.NoError(t, importer.ImportProcessDefinition(fencedCtx, 4712, 1, timerStart, true))
+	require.NoError(t, importer.ImportProcessDefinition(fencedCtx, 4711, 1, startEnd, false, nil))
+	require.NoError(t, importer.ImportProcessDefinition(fencedCtx, 4712, 1, timerStart, true, nil))
 	require.NoError(t, importer.ImportDmnResourceDefinition(fencedCtx, 4713, 1, dmn, map[string]int32{"example_canAutoLiquidateRule": 1}))
 	// importing is idempotent: the same key is a no-op
-	require.NoError(t, importer.ImportProcessDefinition(fencedCtx, 4711, 1, startEnd, false))
+	require.NoError(t, importer.ImportProcessDefinition(fencedCtx, 4711, 1, startEnd, false, nil))
 	importer.Close()
 
 	// the fence held: an import without the owner's token is refused
 	simpleTask := readFixture(t, "..", "..", "..", "pkg", "bpmn", "test-cases", "simple_task.bpmn")
 	unfenced := partition.NewDefinitionImporter()
-	err := unfenced.ImportProcessDefinition(ctx, 4714, 1, simpleTask, false)
+	err := unfenced.ImportProcessDefinition(ctx, 4714, 1, simpleTask, false, nil)
 	unfenced.Close()
 	require.ErrorIs(t, err, ErrPartitionFenced)
 
@@ -207,7 +207,7 @@ func TestDefinitionImporterRegistersMessageStartWithoutPointerRPC(t *testing.T) 
 	db.EnterRestoreFence(token)
 	importer := partition.NewDefinitionImporter()
 	defer importer.Close()
-	require.NoError(t, importer.ImportProcessDefinition(WithRestoreToken(ctx, token), 4721, 1, messageStart, true))
+	require.NoError(t, importer.ImportProcessDefinition(WithRestoreToken(ctx, token), 4721, 1, messageStart, true, nil))
 
 	assert.Equal(t, int64(1), queryCount(t, db, "SELECT COUNT(*) FROM message_subscription WHERE process_definition_key = 4721"),
 		"the definition-level message subscription is stored on the owning partition")
@@ -234,8 +234,8 @@ func TestDefinitionImporterKeepsHistoricalVersionsHistorical(t *testing.T) {
 	importer := partition.NewDefinitionImporter()
 	defer importer.Close()
 
-	require.NoError(t, importer.ImportProcessDefinition(fencedCtx, 4802, 2, timerStart, true))
-	require.NoError(t, importer.ImportProcessDefinition(fencedCtx, 4801, 1, timerStart, true))
+	require.NoError(t, importer.ImportProcessDefinition(fencedCtx, 4802, 2, timerStart, true, nil))
+	require.NoError(t, importer.ImportProcessDefinition(fencedCtx, 4801, 1, timerStart, true, nil))
 
 	v1, err := db.FindProcessDefinitionByKey(ctx, 4801)
 	require.NoError(t, err)
@@ -251,7 +251,7 @@ func TestDefinitionImporterKeepsHistoricalVersionsHistorical(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, timers, "a historical version registers no subscriptions")
 
-	err = importer.ImportProcessDefinition(fencedCtx, 4803, 2, timerStart, true)
+	err = importer.ImportProcessDefinition(fencedCtx, 4803, 2, timerStart, true, nil)
 	require.ErrorIs(t, err, storage.ErrUniqueConstraint, "version 2 is already held by another definition")
 	assert.Equal(t, int64(2), queryCount(t, db, "SELECT COUNT(*) FROM process_definition"))
 }
@@ -403,9 +403,28 @@ func TestDefinitionVersionsQueryFiltersOneProcess(t *testing.T) {
 	assert.Empty(t, versions[0].Data)
 	assert.Equal(t, int32(3), versions[1].Version)
 	assert.Equal(t, []byte("C"), versions[1].Data)
+	assert.Nil(t, versions[1].ArchivedAt)
 	all, err := pn.DB.ListProcessDefinitionVersions(ctx, ProcessDefinitionVersionsQuery{})
 	require.NoError(t, err)
 	assert.Len(t, all, 4)
+
+	require.NoError(t, pn.DB.UpdateProcessDefinitionArchivedAt(ctx, 3, new(time.UnixMilli(1234))))
+	versions, err = pn.DB.ListProcessDefinitionVersions(ctx, ProcessDefinitionVersionsQuery{ProcessID: "target", LatestAndTaggedOnly: true})
+	require.NoError(t, err)
+	require.Len(t, versions, 2)
+	require.NotNil(t, versions[1].ArchivedAt, "an archived version carries its archival")
+	assert.Equal(t, int64(1234), versions[1].ArchivedAt.UnixMilli())
+
+	byDefinition, err := pn.DB.ListProcessDefinitionVersions(ctx, ProcessDefinitionVersionsQuery{DefinitionKey: 2})
+	require.NoError(t, err)
+	keys := make([]int64, 0, len(byDefinition))
+	for _, version := range byDefinition {
+		keys = append(keys, version.Key)
+	}
+	assert.Equal(t, []int64{1, 2, 3}, keys, "every version of the process of the definition")
+	unknown, err := pn.DB.ListProcessDefinitionVersions(ctx, ProcessDefinitionVersionsQuery{DefinitionKey: 99})
+	require.NoError(t, err)
+	assert.Empty(t, unknown, "no process for a definition the partition does not hold")
 }
 
 func readFixture(t *testing.T, parts ...string) []byte {

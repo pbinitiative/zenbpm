@@ -35,6 +35,7 @@ func (st *StorageTester) GetTests() map[string]StorageTestFunc {
 		st.TestProcessDefinitionStorageReaderBasic,
 		st.TestProcessDefinitionVersionTagLookup,
 		st.TestProcessDefinitionVersionTagIsUnique,
+		st.TestProcessDefinitionArchival,
 		// st.TestProcessDefinitionStorageReaderFind,
 		st.TestProcessInstanceStorageWriter,
 		st.TestProcessInstanceStorageReader,
@@ -272,6 +273,183 @@ func (st *StorageTester) TestProcessDefinitionVersionTagLookup(s storage.Storage
 
 		_, err = tagReader.FindLatestProcessDefinitionByIDAndVersionTag(t.Context(), processID, "missing")
 		assert.ErrorIs(t, err, storage.ErrNotFound)
+	}
+}
+
+// TestFindCancellableRootProcessInstanceKeys verifies that the active, the
+// failed and the ready root instances of a definition are found by key, page by
+// page. It
+// stores process instances, so it is not one of GetTests, which are run on
+// shared data, but is run after them, as TestHasActiveSubProcessInstance is.
+func (st *StorageTester) TestFindCancellableRootProcessInstanceKeys(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		ctx := t.Context()
+		definition := getProcessDefinition(s.GenerateId())
+		require.NoError(t, s.SaveProcessDefinition(ctx, definition))
+		other := getProcessDefinition(s.GenerateId())
+		require.NoError(t, s.SaveProcessDefinition(ctx, other))
+
+		var cancellable []int64
+		for _, state := range []bpmnruntime.ActivityState{bpmnruntime.ActivityStateActive, bpmnruntime.ActivityStateFailed, bpmnruntime.ActivityStateReady} {
+			instance := getProcessInstance(s.GenerateId(), definition)
+			instance.ProcessInstance().State = state
+			require.NoError(t, s.SaveProcessInstance(ctx, instance))
+			cancellable = append(cancellable, instance.ProcessInstance().Key)
+		}
+		slices.Sort(cancellable)
+		completed := getProcessInstance(s.GenerateId(), definition)
+		completed.ProcessInstance().State = bpmnruntime.ActivityStateCompleted
+		require.NoError(t, s.SaveProcessInstance(ctx, completed))
+		require.NoError(t, s.SaveProcessInstance(ctx, getProcessInstance(s.GenerateId(), other)))
+
+		first, err := s.FindCancellableRootProcessInstanceKeys(ctx, definition.Key, 0, 2)
+		require.NoError(t, err)
+		assert.Equal(t, cancellable[:2], first)
+		rest, err := s.FindCancellableRootProcessInstanceKeys(ctx, definition.Key, first[len(first)-1], 2)
+		require.NoError(t, err)
+		assert.Equal(t, cancellable[2:], rest)
+	}
+}
+
+// TestProcessDefinitionArchival verifies that an archived process definition
+// carries the moment it was archived, also where the storage cached it before,
+// that the latest version of its process is the newest one which is not
+// archived, and that the mark can be taken back.
+func (st *StorageTester) TestProcessDefinitionArchival(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		ctx := t.Context()
+		processID := fmt.Sprintf("archived-process-%d", s.GenerateId())
+		first := getProcessDefinition(s.GenerateId())
+		first.BpmnProcessId = processID
+		require.NoError(t, s.SaveProcessDefinition(ctx, first))
+		second := getProcessDefinition(s.GenerateId())
+		second.BpmnProcessId = processID
+		second.Version = 2
+		require.NoError(t, s.SaveProcessDefinition(ctx, second))
+		latest, err := s.FindLatestProcessDefinitionById(ctx, processID)
+		require.NoError(t, err)
+		require.Equal(t, second.Key, latest.Key)
+		require.Nil(t, latest.ArchivedAt)
+
+		archivedAt := time.UnixMilli(time.Now().UnixMilli())
+		batch := s.NewBatch()
+		require.NoError(t, batch.UpdateProcessDefinitionArchivedAt(ctx, second.Key, &archivedAt))
+		require.NoError(t, batch.Flush(ctx))
+
+		archived, err := s.FindProcessDefinitionByKey(ctx, second.Key)
+		require.NoError(t, err)
+		require.NotNil(t, archived.ArchivedAt)
+		assert.True(t, archivedAt.Equal(*archived.ArchivedAt))
+		latest, err = s.FindLatestProcessDefinitionById(ctx, processID)
+		require.NoError(t, err)
+		assert.Equal(t, first.Key, latest.Key, "the latest version is the newest one which is not archived")
+		versions, err := s.FindProcessDefinitionsById(ctx, processID)
+		require.NoError(t, err)
+		assert.Len(t, versions, 2, "an archived definition is still listed")
+
+		require.NoError(t, s.UpdateProcessDefinitionArchivedAt(ctx, second.Key, nil))
+		restored, err := s.FindProcessDefinitionByKey(ctx, second.Key)
+		require.NoError(t, err)
+		assert.Nil(t, restored.ArchivedAt)
+		latest, err = s.FindLatestProcessDefinitionById(ctx, processID)
+		require.NoError(t, err)
+		assert.Equal(t, second.Key, latest.Key)
+	}
+}
+
+// TestProcessDefinitionDeletion verifies that a process definition is deleted
+// only while none of its instances, in whatever state, is left, after which
+// the version before is the latest version of its process. It stores process
+// instances, so it is run after GetTests, as TestHasActiveSubProcessInstance is.
+func (st *StorageTester) TestProcessDefinitionDeletion(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		ctx := t.Context()
+		processID := fmt.Sprintf("deleted-process-%d", s.GenerateId())
+		first := getProcessDefinition(s.GenerateId())
+		first.BpmnProcessId = processID
+		require.NoError(t, s.SaveProcessDefinition(ctx, first))
+		second := getProcessDefinition(s.GenerateId())
+		second.BpmnProcessId = processID
+		second.Version = 2
+		require.NoError(t, s.SaveProcessDefinition(ctx, second))
+		completed := getProcessInstance(s.GenerateId(), first)
+		completed.ProcessInstance().State = bpmnruntime.ActivityStateCompleted
+		require.NoError(t, s.SaveProcessInstance(ctx, completed))
+		// a copy the storage keeps of the definition must not outlive it
+		_, err := s.FindProcessDefinitionByKey(ctx, second.Key)
+		require.NoError(t, err)
+
+		deleted, err := s.DeleteProcessDefinition(ctx, first.Key)
+		require.NoError(t, err)
+		assert.False(t, deleted, "a definition an instance of which is left is not deleted")
+		_, err = s.FindProcessDefinitionByKey(ctx, first.Key)
+		require.NoError(t, err)
+
+		deleted, err = s.DeleteProcessDefinition(ctx, second.Key)
+		require.NoError(t, err)
+		assert.True(t, deleted)
+		_, err = s.FindProcessDefinitionByKey(ctx, second.Key)
+		assert.ErrorIs(t, err, storage.ErrNotFound)
+		latest, err := s.FindLatestProcessDefinitionById(ctx, processID)
+		require.NoError(t, err)
+		assert.Equal(t, first.Key, latest.Key)
+	}
+}
+
+// TestProcessDefinitionDeletionIsRecorded verifies that the storage records
+// the key of a deleted process definition, only of one it deleted, refuses to
+// store a definition under the key, also in a batch, and stores one under it
+// again once it forgot the deletion.
+func (st *StorageTester) TestProcessDefinitionDeletionIsRecorded(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		ctx := t.Context()
+		definition := getProcessDefinition(s.GenerateId())
+		definition.BpmnProcessId = fmt.Sprintf("recorded-deletion-%d", s.GenerateId())
+		require.NoError(t, s.SaveProcessDefinition(ctx, definition))
+		inUse := getProcessDefinition(s.GenerateId())
+		inUse.BpmnProcessId = definition.BpmnProcessId
+		inUse.Version = 2
+		require.NoError(t, s.SaveProcessDefinition(ctx, inUse))
+		require.NoError(t, s.SaveProcessInstance(ctx, getProcessInstance(s.GenerateId(), inUse)))
+
+		deleted, err := s.IsProcessDefinitionDeleted(ctx, definition.Key)
+		require.NoError(t, err)
+		assert.False(t, deleted, "a stored definition is not deleted")
+
+		removed, err := s.DeleteProcessDefinition(ctx, inUse.Key)
+		require.NoError(t, err)
+		require.False(t, removed)
+		deleted, err = s.IsProcessDefinitionDeleted(ctx, inUse.Key)
+		require.NoError(t, err)
+		assert.False(t, deleted, "a definition the storage did not delete is not recorded")
+
+		removed, err = s.DeleteProcessDefinition(ctx, definition.Key)
+		require.NoError(t, err)
+		require.True(t, removed)
+		deleted, err = s.IsProcessDefinitionDeleted(ctx, definition.Key)
+		require.NoError(t, err)
+		assert.True(t, deleted)
+
+		assert.ErrorIs(t, s.SaveProcessDefinition(ctx, definition), storage.ErrProcessDefinitionDeleted)
+		refused := s.NewBatch()
+		require.NoError(t, refused.SaveProcessDefinition(ctx, definition))
+		assert.ErrorIs(t, refused.Flush(ctx), storage.ErrProcessDefinitionDeleted)
+		_, err = s.FindProcessDefinitionByKey(ctx, definition.Key)
+		assert.ErrorIs(t, err, storage.ErrNotFound, "the key of a deleted definition is refused")
+		deleted, err = s.IsProcessDefinitionDeleted(ctx, definition.Key)
+		require.NoError(t, err)
+		assert.True(t, deleted)
+
+		restored := s.NewBatch()
+		require.NoError(t, restored.ForgetProcessDefinitionDeletion(ctx, definition.Key))
+		require.NoError(t, restored.SaveProcessDefinition(ctx, definition))
+		require.NoError(t, restored.Flush(ctx))
+		stored, err := s.FindProcessDefinitionByKey(ctx, definition.Key)
+		require.NoError(t, err, "a definition whose deletion is forgotten is stored")
+		assert.Equal(t, definition.Key, stored.Key)
+		deleted, err = s.IsProcessDefinitionDeleted(ctx, definition.Key)
+		require.NoError(t, err)
+		assert.False(t, deleted, "a definition stored again is not deleted")
 	}
 }
 

@@ -126,6 +126,11 @@ func (in *ProcessDefinitionVersions) DeepCopyInto(out *ProcessDefinitionVersions
 			(*out)[key] = val
 		}
 	}
+	if in.DeletedKeys != nil {
+		in, out := &in.DeletedKeys, &out.DeletedKeys
+		*out = make([]int64, len(*in))
+		copy(*out, *in)
+	}
 	return
 }
 

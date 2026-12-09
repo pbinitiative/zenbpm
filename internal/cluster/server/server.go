@@ -414,6 +414,10 @@ func (s *Server) CreateInstance(ctx context.Context, req *proto.CreateInstanceRe
 		instance, err = engine.CreateInstanceById(ctx, startBy.LatestProcessId, vars)
 	}
 
+	if errors.Is(err, bpmn.ErrProcessDefinitionArchived) {
+		zerr := zenerr.Conflict(fmt.Errorf("failed to create process instance: %w", err))
+		return &proto.CreateInstanceResponse{Error: zerr.ToProtoError()}, nil
+	}
 	if err != nil && instance == nil {
 		var zerr *zenerr.ZenError
 		if isErrNotFound(err) {
@@ -480,9 +484,12 @@ func (s *Server) StartProcessInstanceOnElements(ctx context.Context, req *proto.
 	instance, err := engine.CreateInstanceWithStartingElements(ctx, req.GetDefinitionKey(), req.StartingElementIds, vars, nil)
 	if err != nil {
 		var zerr *zenerr.ZenError
-		if isErrNotFound(err) {
+		switch {
+		case isErrNotFound(err):
 			zerr = zenerr.NotFound(fmt.Errorf("process definition %d not found: %w", req.GetDefinitionKey(), err))
-		} else {
+		case errors.Is(err, bpmn.ErrProcessDefinitionArchived):
+			zerr = zenerr.Conflict(fmt.Errorf("failed to create process instance on elements from process definition %d: %w", req.GetDefinitionKey(), err))
+		default:
 			zerr = partition.Failure(fmt.Errorf("failed to create process instance on elements from process definition %d: %w", req.GetDefinitionKey(), err))
 		}
 		return &proto.StartInstanceOnElementIdsResponse{Error: zerr.ToProtoError()}, nil
@@ -834,6 +841,7 @@ func (s *Server) GetProcessDefinitionVersions(ctx context.Context, req *proto.Ge
 	}
 	versions, err := partitionNode.DB.ListProcessDefinitionVersions(ctx, partition.ProcessDefinitionVersionsQuery{
 		ProcessID:           req.GetProcessId(),
+		DefinitionKey:       req.GetDefinitionKey(),
 		LatestData:          req.GetIncludeLatestData(),
 		LatestAndTaggedOnly: req.GetLatestAndTaggedOnly(),
 	})
@@ -862,6 +870,7 @@ func (s *Server) GetProcessDefinitionVersions(ctx context.Context, req *proto.Ge
 			Checksum:   version.Checksum,
 			VersionTag: new(version.VersionTag),
 			Data:       version.Data,
+			ArchivedAt: archivedAtUnixMilli(version.ArchivedAt),
 		})
 	}
 	return resp, nil
@@ -945,6 +954,166 @@ func (s *Server) DeployProcessDefinition(ctx context.Context, req *proto.DeployP
 	return &proto.DeployProcessDefinitionResponse{}, nil
 }
 
+// DeleteProcessDefinition deletes a BPMN definition none of whose instances is
+// left on the partition the request addresses, which this node must lead (see
+// bpmn.Engine.DeleteProcessDefinition). With check_only it tells whether the
+// definition could be deleted, and deletes nothing. A partition this node does
+// not lead is unavailable, which the caller retries against the current leader.
+func (s *Server) DeleteProcessDefinition(ctx context.Context, req *proto.DeleteProcessDefinitionRequest) (*proto.DeleteProcessDefinitionResponse, error) {
+	target := definitionTarget{
+		partitionID: req.GetPartitionId(),
+		key:         req.GetKey(),
+		generation:  partition.RestoreToken{OperationID: req.GetRestoreOperationId(), Epoch: req.GetRestoreEpoch()},
+	}
+	err := s.runOnLedDefinitionPartition(ctx, target, func(engine *bpmn.Engine, db *partition.DB, definition runtime.ProcessDefinition, ownsSubscriptions bool) error {
+		if !req.GetCheckOnly() {
+			return engine.DeleteProcessDefinition(ctx, definition.Key, ownsSubscriptions)
+		}
+		hasInstances, err := db.Queries.HasProcessInstancesOfDefinition(ctx, definition.Key)
+		if err != nil {
+			return fmt.Errorf("failed to find process instances of process definition %d: %w", definition.Key, err)
+		}
+		if hasInstances != 0 {
+			return fmt.Errorf("process definition %d (%s) is not deleted: %w", definition.Key, definition.BpmnProcessId, bpmn.ErrProcessDefinitionInUse)
+		}
+		return nil
+	})
+	if err != nil {
+		return &proto.DeleteProcessDefinitionResponse{Error: err.ToProtoError()}, nil
+	}
+	return &proto.DeleteProcessDefinitionResponse{}, nil
+}
+
+// ArchiveProcessDefinition archives a BPMN definition and cancels its
+// instances on the partition the request addresses, which this node must lead
+// (see bpmn.Engine.ArchiveProcessDefinition); with mark_only it only marks the
+// definition archived (bpmn.Engine.MarkProcessDefinitionArchived). A partition
+// this node does not lead is unavailable, which the caller retries against
+// the current leader.
+func (s *Server) ArchiveProcessDefinition(ctx context.Context, req *proto.ArchiveProcessDefinitionRequest) (*proto.ArchiveProcessDefinitionResponse, error) {
+	var keptAt *int64
+	target := definitionTarget{
+		partitionID: req.GetPartitionId(),
+		key:         req.GetKey(),
+		generation:  partition.RestoreToken{OperationID: req.GetRestoreOperationId(), Epoch: req.GetRestoreEpoch()},
+	}
+	err := s.runOnLedDefinitionPartition(ctx, target, func(engine *bpmn.Engine, db *partition.DB, definition runtime.ProcessDefinition, ownsSubscriptions bool) error {
+		archivedAt := time.UnixMilli(req.GetArchivedAt())
+		if req.GetMarkOnly() {
+			kept, err := engine.MarkProcessDefinitionArchived(ctx, definition.Key, archivedAt)
+			if err != nil {
+				return err
+			}
+			keptAt = new(kept.UnixMilli())
+			return nil
+		}
+		if err := engine.ArchiveProcessDefinition(ctx, definition.Key, archivedAt, ownsSubscriptions); err != nil {
+			return err
+		}
+		archived, err := db.FindProcessDefinitionByKey(ctx, definition.Key)
+		if err != nil {
+			return fmt.Errorf("failed to read the archival of process definition %d: %w", definition.Key, err)
+		}
+		keptAt = archivedAtUnixMilli(archived.ArchivedAt)
+		return nil
+	})
+	if err != nil {
+		return &proto.ArchiveProcessDefinitionResponse{Error: err.ToProtoError()}, nil
+	}
+	return &proto.ArchiveProcessDefinitionResponse{ArchivedAt: keptAt}, nil
+}
+
+// archivedAtUnixMilli is the archival of a process definition as the cluster
+// API carries it: unset while the definition is not archived.
+func archivedAtUnixMilli(archivedAt *time.Time) *int64 {
+	if archivedAt == nil {
+		return nil
+	}
+	return new(archivedAt.UnixMilli())
+}
+
+// definitionTarget is the definition a change addresses: the key on the
+// partition, as the cluster read it in the restore generation.
+type definitionTarget struct {
+	partitionID uint32
+	key         int64
+	generation  partition.RestoreToken
+}
+
+// runOnLedDefinitionPartition runs change on the definition the target
+// addresses, on its partition, which this node must lead, ordered against a
+// restore like a deployment: a partition which a restore replaced since the
+// generation of the target refuses the change as unavailable, and the cluster
+// reads the definition again when the request is sent again.
+// ownsSubscriptions tells whether the partition owns the definition-level
+// subscriptions of the process of the definition.
+func (s *Server) runOnLedDefinitionPartition(
+	ctx context.Context,
+	target definitionTarget,
+	change func(engine *bpmn.Engine, db *partition.DB, definition runtime.ProcessDefinition, ownsSubscriptions bool) error,
+) *zenerr.ZenError {
+	engine, led := s.controller.Engines(ctx)[target.partitionID]
+	partitionNode := s.controller.GetPartition(ctx, target.partitionID)
+	if !led || partitionNode == nil || partitionNode.DB == nil {
+		return zenerr.Unavailable(fmt.Errorf("partition %d is not led by this node", target.partitionID))
+	}
+	// the definition is read once the partition admitted the generation: a
+	// partition which a restore replaced is not read for a change it refuses
+	var lookupErr error
+	err := partitionNode.DB.RunDeployment(ctx, target.generation, func() error {
+		definition, err := partitionNode.DB.FindProcessDefinitionByKey(ctx, target.key)
+		if err != nil {
+			lookupErr = err
+			return err
+		}
+		ownsSubscriptions := s.store.ClusterState().DefinitionSubscriptionPartition(definition.BpmnProcessId) == target.partitionID
+		return change(engine, partitionNode.DB, definition, ownsSubscriptions)
+	})
+	if err == nil {
+		return nil
+	}
+	if lookupErr != nil {
+		return processDefinitionChangeError(lookupErr)
+	}
+	return changedDefinitionError(err, func() error {
+		_, findErr := partitionNode.DB.FindProcessDefinitionByKey(ctx, target.key)
+		return findErr
+	})
+}
+
+// changedDefinitionError classifies a failed change of a definition which was
+// found before the change. The caller takes a definition which is not found
+// for a partition with nothing to change, so a change which did not find
+// something is not found only where findDefinition confirms that the
+// definition is gone, deleted meanwhile. Otherwise the change failed, also
+// where the lookup cannot tell.
+func changedDefinitionError(err error, findDefinition func() error) *zenerr.ZenError {
+	if !isErrNotFound(err) {
+		return processDefinitionChangeError(err)
+	}
+	findErr := findDefinition()
+	if isErrNotFound(findErr) {
+		return zenerr.NotFound(err)
+	}
+	return partition.Failure(errors.Join(err, findErr))
+}
+
+// processDefinitionChangeError classifies a failed deletion or archival of a
+// definition. A restore which fences the partition, or replaced it since the
+// change was admitted, passes: the change is unavailable until it is done.
+func processDefinitionChangeError(err error) *zenerr.ZenError {
+	switch {
+	case isErrNotFound(err):
+		return zenerr.NotFound(err)
+	case errors.Is(err, bpmn.ErrProcessDefinitionInUse):
+		return zenerr.Conflict(err)
+	case errors.Is(err, partition.ErrPartitionFenced), errors.Is(err, partition.ErrDeploymentGenerationChanged):
+		return zenerr.Unavailable(err)
+	default:
+		return partition.Failure(err)
+	}
+}
+
 // resolvedStartTimers reads what the timer expressions of the start events
 // evaluated to on the node which checked the deployment.
 func resolvedStartTimers(req *proto.DeployProcessDefinitionRequest) []bpmn.ResolvedStartTimer {
@@ -960,13 +1129,14 @@ func resolvedStartTimers(req *proto.DeployProcessDefinitionRequest) []bpmn.Resol
 }
 
 // deployError classifies a deploy failure: a deployment that observed the
-// partitions before a restore replaced them is a conflict the deployer
-// resolves by observing and allocating again, any other failure is one of the
-// partition. The caller may retry an unavailable partition against its current
-// leader: a deploy is idempotent on its key, also one which was applied after
-// all.
+// partitions before a restore replaced them, or that the cluster allocated
+// before it deleted the process (bpmn.ErrProcessDefinitionDeleted), is a
+// conflict the deployer resolves by observing and allocating again; any other
+// failure is one of the partition. The caller may retry an unavailable
+// partition against its current leader: a deploy is idempotent on its key,
+// also one which was applied after all.
 func deployError(err error) *zenerr.ZenError {
-	if errors.Is(err, partition.ErrDeploymentGenerationChanged) {
+	if errors.Is(err, partition.ErrDeploymentGenerationChanged) || errors.Is(err, bpmn.ErrProcessDefinitionDeleted) {
 		return zenerr.Conflict(err)
 	}
 	return partition.Failure(err)

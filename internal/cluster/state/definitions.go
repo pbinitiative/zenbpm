@@ -191,10 +191,12 @@ type ProcessDefinitionForgetRequest struct {
 // which still holds one of them never brings it back (catchUp): neither that
 // of a deployment which read the partitions before the deletion removed it,
 // nor that of one after a deletion which did not complete, whose content is
-// deployed as a new version. A deletion sent again deletes what it left. A
-// deployment allocated before the deletion does not deploy a deleted version
-// again either: a partition refuses the key of a definition it deleted, and
-// the deployment is allocated again. Like
+// deployed as a new version, unless the deletion left it as the archived
+// latest version, whose content the deployer refuses as before the deletion.
+// A deletion sent again deletes what it left. A deployment allocated before
+// the deletion does not deploy a deleted version again either: a partition
+// refuses the key of a definition it deleted, in the write itself, and the
+// deployment is allocated again. Like
 // an allocation, the command is refused while a restore gates the cluster,
 // and where a restore replaced the partitions since the deletion read them; a
 // restore resets the deleted keys with the rest of the state

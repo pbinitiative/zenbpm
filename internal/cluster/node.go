@@ -657,6 +657,14 @@ func (d *processDefinitionDeployer) deployOnce(ctx context.Context, identity bpm
 		if err != nil {
 			return 0, false, zenerr.TechnicalError(fmt.Errorf("failed to compare BPMN content for process %s: %w", identity.ProcessId, err))
 		}
+		if sameContent && latest.archived {
+			// Refused before the allocation, which may not answer this
+			// definition: a deletion of the process cut short after the
+			// cluster forgot its versions leaves the definition archived on
+			// the partition, and the allocation, which no longer knows it,
+			// would deploy its content as a new version which is not archived.
+			return 0, false, archivedContentError(latest.key)
+		}
 		if sameContent {
 			data, checksum, versionTag = latest.data, latest.checksum, latest.versionTag
 		}
@@ -685,7 +693,7 @@ func (d *processDefinitionDeployer) deployOnce(ctx context.Context, identity bpm
 	}
 	if existing && observedArchived(observed, definitionKey) {
 		// the deployment is the definition again, which stays archived
-		return 0, false, zenerr.Conflict(fmt.Errorf("process definition %d of this content is archived: change the content, and the version tag where it carries one, to deploy it as a new version: %w", definitionKey, bpmn.ErrProcessDefinitionArchived))
+		return 0, false, archivedContentError(definitionKey)
 	}
 
 	// what the timer expressions of the start events evaluated to in the
@@ -723,6 +731,12 @@ func (d *processDefinitionDeployer) deployOnce(ctx context.Context, identity bpm
 		return definitionKey, existing, waitErr
 	}
 	return definitionKey, existing, nil
+}
+
+// archivedContentError refuses a deployment which would be the archived
+// definition with the key again.
+func archivedContentError(key int64) error {
+	return zenerr.Conflict(fmt.Errorf("process definition %d of this content is archived: change the content, and the version tag where it carries one, to deploy it as a new version, or, where a deletion of the process was cut short, delete the process again first: %w", key, bpmn.ErrProcessDefinitionArchived))
 }
 
 // observedArchived tells whether a partition holds the definition with the key

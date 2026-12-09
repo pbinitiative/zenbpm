@@ -135,8 +135,17 @@ type ProcessDefinitionStorageReader interface {
 
 type ProcessDefinitionStorageWriter interface {
 	// SaveProcessDefinition persists a ProcessDefinition
-	// and potentially overwrites prior data stored with the given ProcessKey
+	// and potentially overwrites prior data stored with the given ProcessKey.
+	// The key of a definition the storage deleted is refused with
+	// ErrProcessDefinitionDeleted by the write itself, so that a deletion
+	// between a check of the key and the write does not let the definition
+	// back; ForgetProcessDefinitionDeletion before the save stores it again.
 	SaveProcessDefinition(ctx context.Context, definition bpmnruntime.ProcessDefinition) error
+	// ForgetProcessDefinitionDeletion forgets that the storage deleted the
+	// process definition with the key, so that a definition is stored under
+	// the key again: one put back after its deletion failed, or one a restore
+	// imports.
+	ForgetProcessDefinitionDeletion(ctx context.Context, processDefinitionKey int64) error
 	// UpdateProcessDefinitionArchivedAt marks the process definition archived
 	// at archivedAt, or takes the mark back with nil.
 	UpdateProcessDefinitionArchivedAt(ctx context.Context, processDefinitionKey int64, archivedAt *time.Time) error
@@ -151,8 +160,8 @@ type ProcessDefinitionDeleter interface {
 	// the definition, in whatever state, is left.
 	DeleteProcessDefinition(ctx context.Context, processDefinitionKey int64) (bool, error)
 	// IsProcessDefinitionDeleted tells whether the process definition with the
-	// key was deleted and not stored again since: storing a definition
-	// (SaveProcessDefinition) forgets the deletion of its key.
+	// key was deleted, and the deletion not forgotten since
+	// (ForgetProcessDefinitionDeletion).
 	IsProcessDefinitionDeleted(ctx context.Context, processDefinitionKey int64) (bool, error)
 }
 

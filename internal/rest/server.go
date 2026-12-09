@@ -885,24 +885,34 @@ func (s *Server) ArchiveProcessDefinition(ctx context.Context, request public.Ar
 	}
 	err := s.node.ArchiveProcessDefinition(ctx, request.ProcessDefinitionKey)
 	if err != nil {
-		var zerr *zenerr.ZenError
-		if errors.As(err, &zerr) {
-			switch zerr.Code {
-			case zenerr.NotFoundCode:
-				return public.ArchiveProcessDefinition404JSONResponse(zerr.ToApiError()), nil
-			case zenerr.BadRequestCode:
-				return public.ArchiveProcessDefinition400JSONResponse(zerr.ToApiError()), nil
-			case zenerr.ClusterErrorCode:
-				return public.ArchiveProcessDefinition502JSONResponse(zerr.ToApiError()), nil
-			case zenerr.UnavailableCode:
-				return public.ArchiveProcessDefinition503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
-			default:
-				return public.ArchiveProcessDefinition500JSONResponse(trackInternalServerError(ctx, zerr)), nil
-			}
-		}
-		return public.ArchiveProcessDefinition500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
+		return archiveProcessDefinitionFailure(ctx, err), nil
 	}
 	return public.ArchiveProcessDefinition204Response{}, nil
+}
+
+// archiveProcessDefinitionFailure is the response to an archival which failed
+// with err. The archival of a process archives each of its versions, and
+// several of them may fail (cluster.ZenNode.ArchiveProcessDefinition): the response
+// has the status of the first failure, and the message of all of them.
+func archiveProcessDefinitionFailure(ctx context.Context, err error) public.ArchiveProcessDefinitionResponseObject {
+	var zerr *zenerr.ZenError
+	if !errors.As(err, &zerr) {
+		return public.ArchiveProcessDefinition500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err)))
+	}
+	apiError := zerr.ToApiError()
+	apiError.Message = err.Error()
+	switch zerr.Code {
+	case zenerr.NotFoundCode:
+		return public.ArchiveProcessDefinition404JSONResponse(apiError)
+	case zenerr.BadRequestCode:
+		return public.ArchiveProcessDefinition400JSONResponse(apiError)
+	case zenerr.ClusterErrorCode:
+		return public.ArchiveProcessDefinition502JSONResponse(apiError)
+	case zenerr.UnavailableCode:
+		return public.ArchiveProcessDefinition503JSONResponse{ServiceUnavailableJSONResponse: public.ServiceUnavailableJSONResponse(apiError)}
+	default:
+		return public.ArchiveProcessDefinition500JSONResponse(trackInternalServerErrorResponse(ctx, err, apiError))
+	}
 }
 
 func (s *Server) GetProcessDefinitionElementStatistics(ctx context.Context, request public.GetProcessDefinitionElementStatisticsRequestObject) (public.GetProcessDefinitionElementStatisticsResponseObject, error) {

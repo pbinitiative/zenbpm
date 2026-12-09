@@ -85,7 +85,9 @@ func (engine *Engine) importProcessDefinition(ctx context.Context, xmlData []byt
 	// those of the older versions, in the batch which writes the new ones; an
 	// archived definition leaves them to the older versions
 	retirePrevious := archivedAt == nil && (!registerSubscriptions || !latest)
-	if _, err := engine.storeProcessDefinitionVersion(ctx, definition, existing, retirePrevious); err != nil {
+	// a restore stores a definition the partition deleted again as well
+	write := definitionWrite{retirePrevious: retirePrevious, restoresDeleted: true}
+	if _, err := engine.storeProcessDefinitionVersion(ctx, definition, existing, write); err != nil {
 		return nil, fmt.Errorf("failed to import process definition %d: %w", key, err)
 	}
 	if definition.Definitions.RunsExecutionListeners() {

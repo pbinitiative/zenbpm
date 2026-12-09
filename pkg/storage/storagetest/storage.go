@@ -397,8 +397,9 @@ func (st *StorageTester) TestProcessDefinitionDeletion(s storage.Storage, _ *tes
 }
 
 // TestProcessDefinitionDeletionIsRecorded verifies that the storage records
-// the key of a deleted process definition, only of one it deleted, and forgets
-// it once a definition is stored under the key again.
+// the key of a deleted process definition, only of one it deleted, refuses to
+// store a definition under the key, also in a batch, and stores one under it
+// again once it forgot the deletion.
 func (st *StorageTester) TestProcessDefinitionDeletionIsRecorded(s storage.Storage, _ *testing.T) func(t *testing.T) {
 	return func(t *testing.T) {
 		ctx := t.Context()
@@ -429,9 +430,23 @@ func (st *StorageTester) TestProcessDefinitionDeletionIsRecorded(s storage.Stora
 		require.NoError(t, err)
 		assert.True(t, deleted)
 
-		batch := s.NewBatch()
-		require.NoError(t, batch.SaveProcessDefinition(ctx, definition))
-		require.NoError(t, batch.Flush(ctx))
+		assert.ErrorIs(t, s.SaveProcessDefinition(ctx, definition), storage.ErrProcessDefinitionDeleted)
+		refused := s.NewBatch()
+		require.NoError(t, refused.SaveProcessDefinition(ctx, definition))
+		assert.ErrorIs(t, refused.Flush(ctx), storage.ErrProcessDefinitionDeleted)
+		_, err = s.FindProcessDefinitionByKey(ctx, definition.Key)
+		assert.ErrorIs(t, err, storage.ErrNotFound, "the key of a deleted definition is refused")
+		deleted, err = s.IsProcessDefinitionDeleted(ctx, definition.Key)
+		require.NoError(t, err)
+		assert.True(t, deleted)
+
+		restored := s.NewBatch()
+		require.NoError(t, restored.ForgetProcessDefinitionDeletion(ctx, definition.Key))
+		require.NoError(t, restored.SaveProcessDefinition(ctx, definition))
+		require.NoError(t, restored.Flush(ctx))
+		stored, err := s.FindProcessDefinitionByKey(ctx, definition.Key)
+		require.NoError(t, err, "a definition whose deletion is forgotten is stored")
+		assert.Equal(t, definition.Key, stored.Key)
 		deleted, err = s.IsProcessDefinitionDeleted(ctx, definition.Key)
 		require.NoError(t, err)
 		assert.False(t, deleted, "a definition stored again is not deleted")

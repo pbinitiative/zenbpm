@@ -342,6 +342,23 @@ func (rq *DB) DeleteProcessDefinition(ctx context.Context, processDefinitionKey 
 	return true, nil
 }
 
+// ForgetProcessDefinitionDeletion forgets that the partition deleted the
+// process definition with the key, so that a definition is stored under the
+// key again (storage.ProcessDefinitionStorageWriter).
+func (rq *DB) ForgetProcessDefinitionDeletion(ctx context.Context, processDefinitionKey int64) error {
+	return ForgetProcessDefinitionDeletionWith(ctx, rq.Queries, processDefinitionKey)
+}
+
+// ForgetProcessDefinitionDeletionWith removes the record of the deletion of
+// the process definition with the key, which refuses a definition stored under
+// the key (migration 0023).
+func ForgetProcessDefinitionDeletionWith(ctx context.Context, db *sql.Queries, processDefinitionKey int64) error {
+	if err := db.DeleteProcessDefinitionDeletion(ctx, processDefinitionKey); err != nil {
+		return fmt.Errorf("failed to forget the deletion of process definition %d: %w", processDefinitionKey, err)
+	}
+	return nil
+}
+
 func (rq *DB) IsProcessDefinitionDeleted(ctx context.Context, processDefinitionKey int64) (bool, error) {
 	deleted, err := rq.Queries.IsProcessDefinitionDeleted(ctx, processDefinitionKey)
 	if err != nil {
@@ -396,6 +413,22 @@ func (rq *DB) executeStatementsUnfenced(ctx context.Context, statements []*proto
 		return nil, resultsErr
 	}
 	return results, nil
+}
+
+// processDefinitionDeletedMessage is the error of a statement which stores a
+// process definition under the key of a deleted one: the trigger
+// process_definition_not_deleted (migration 0023) raises it.
+const processDefinitionDeletedMessage = "process definition is deleted"
+
+// statementError is the error of the statement at index i of a batch, which
+// failed with message. A statement which the deletion of a process definition
+// refused reports storage.ErrProcessDefinitionDeleted.
+func statementError(i int, message string) error {
+	err := fmt.Errorf("statement %d error: %s", i, message)
+	if strings.Contains(message, processDefinitionDeletedMessage) {
+		return errors.Join(err, storage.ErrProcessDefinitionDeleted)
+	}
+	return err
 }
 
 func statementErrorMessage(response *proto.ExecuteQueryResponse) string {
@@ -1291,8 +1324,10 @@ func processDefinitionArchivedAt(archivedAt ssql.NullInt64) *time.Time {
 	return new(time.UnixMilli(archivedAt.Int64))
 }
 
-// SaveProcessDefinitionWith stores the definition and forgets a deletion of its
-// key: a definition stored under the key again is not deleted.
+// SaveProcessDefinitionWith stores the definition. The key of a deleted
+// definition is refused by the insert itself (the trigger
+// process_definition_not_deleted of migration 0023), unless the deletion was
+// forgotten before (ForgetProcessDefinitionDeletionWith).
 func SaveProcessDefinitionWith(ctx context.Context, db *sql.Queries, definition bpmnruntime.ProcessDefinition) error {
 	err := db.SaveProcessDefinition(ctx, sql.SaveProcessDefinitionParams{
 		Key:             definition.Key,
@@ -1305,9 +1340,6 @@ func SaveProcessDefinitionWith(ctx context.Context, db *sql.Queries, definition 
 	})
 	if err != nil {
 		return fmt.Errorf("failed to save process definition: %w", err)
-	}
-	if err := db.DeleteProcessDefinitionDeletion(ctx, definition.Key); err != nil {
-		return fmt.Errorf("failed to forget the deletion of process definition %d: %w", definition.Key, err)
 	}
 	return nil
 }
@@ -3570,7 +3602,7 @@ func (b *DBBatch) Flush(ctx context.Context) error {
 	var stmtErr error
 	for i, res := range resp {
 		if message := statementErrorMessage(res); message != "" {
-			stmtErr = errors.Join(fmt.Errorf("statement %d error: %s", i, message))
+			stmtErr = errors.Join(stmtErr, statementError(i, message))
 		}
 	}
 	if stmtErr != nil {
@@ -3587,6 +3619,13 @@ var _ storage.ProcessDefinitionStorageWriter = &DBBatch{}
 
 func (b *DBBatch) SaveProcessDefinition(ctx context.Context, definition bpmnruntime.ProcessDefinition) error {
 	return SaveProcessDefinitionWith(ctx, b.queries, definition)
+}
+
+// ForgetProcessDefinitionDeletion queues the removal of the record of the
+// deletion of the process definition with the key: a definition the batch
+// stores under the key after it is not refused.
+func (b *DBBatch) ForgetProcessDefinitionDeletion(ctx context.Context, processDefinitionKey int64) error {
+	return ForgetProcessDefinitionDeletionWith(ctx, b.queries, processDefinitionKey)
 }
 
 // UpdateProcessDefinitionArchivedAt queues the update of the archival mark of

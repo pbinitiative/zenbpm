@@ -177,14 +177,16 @@ type forgetVersions func(ctx context.Context, process processVersionsRead) error
 //     tags are free again. The registry keeps their keys, so that no
 //     deployment brings them back, also one which read a partition still
 //     holding them; a version a deletion cut short leaves on a partition stays
-//     there until the deletion is sent again.
+//     there until the deletion is sent again, and where it is the archived
+//     latest version, its content is still refused as that of an archived
+//     version (processDefinitionDeployer.deployOnce).
 //  3. The versions are deleted one after another, oldest first, so that none
 //     of them takes over the start events of a newer version deleted before
 //     it.
 //
 // A deployment of the process which runs during the deletion, and was
 // allocated a version before step 2, does not deploy it again after step 3: a
-// partition refuses the key of a definition it deleted
+// partition refuses the key of a definition it deleted, in the write itself
 // (bpmn.ErrProcessDefinitionDeleted), and the deployment is allocated again,
 // as a new version of the process.
 func deleteProcessVersions(ctx context.Context, process processVersionsRead, deleteVersion deleteVersion, forget forgetVersions) error {

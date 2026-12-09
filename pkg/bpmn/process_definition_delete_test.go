@@ -1,6 +1,7 @@
 package bpmn
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -127,6 +128,38 @@ func TestADeploymentUnderTheKeyOfADeletedProcessDefinitionIsRefused(t *testing.T
 	require.NoError(t, err)
 	assert.Equal(t, int64(200), latest.Key)
 	assert.Len(t, definitionMessageSubscriptionsOf(t, store, 200), 1, "the new version is started by the message")
+}
+
+// staleDeletionCheck answers that no definition is deleted, as the check of a
+// deployment which ran before a deletion on another node, which led the
+// partition between that check and the save of the deployment.
+type staleDeletionCheck struct {
+	*inmemory.Storage
+}
+
+func (staleDeletionCheck) IsProcessDefinitionDeleted(context.Context, int64) (bool, error) {
+	return false, nil
+}
+
+// A deployment whose check found the key not deleted, deleted before its save
+// on another node, does not store the deleted definition again: the storage
+// refuses the key in the save itself.
+func TestADeploymentWhoseKeyIsDeletedAfterItsCheckIsRefused(t *testing.T) {
+	store := staleDeletionCheck{Storage: inmemory.NewStorage()}
+	engine := NewEngine(EngineWithStorage(store))
+	defer engine.Stop()
+	ctx := t.Context()
+	xmlData := messageStartXML("deleted-after-check-process")
+
+	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, xmlData, 100, 1)
+	require.NoError(t, err)
+	require.NoError(t, engine.DeleteProcessDefinition(ctx, 100, true))
+
+	_, err = engine.DeployProcessDefinitionWithSubscriptions(ctx, xmlData, 100, 1)
+	assert.ErrorIs(t, err, ErrProcessDefinitionDeleted)
+	_, err = store.FindProcessDefinitionByKey(ctx, 100)
+	assert.ErrorIs(t, err, storage.ErrNotFound, "the deleted definition is not stored again")
+	assert.Empty(t, definitionMessageSubscriptionsOf(t, store.Storage, 100))
 }
 
 // A restore which copies a deleted definition from another partition stores it

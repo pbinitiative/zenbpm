@@ -887,9 +887,11 @@ paths:
         deleted versions take other content. While a node of the cluster runs an earlier release,
         which cannot forget them, the request is answered with `502` (or `503` while the node is
         still starting) and nothing is deleted. A version which a request cut short leaves on some
-        partitions stays there until the request is sent again. A deployment of the process which
-        runs while it is deleted does not deploy a deleted version again: a partition refuses the
-        key of a definition it deleted, and the deployment deploys its content as a new version.
+        partitions stays there until the request is sent again; where it is the archived latest
+        version, its content deployed again is still refused, as that of an archived version. A
+        deployment of the process which runs while it is deleted does not deploy a deleted version
+        again: a partition refuses the key of a definition it deleted, and the deployment deploys
+        its content as a new version.
 
         Reporting built from the change data capture of the storage keeps the definitions.
 
@@ -998,7 +1000,9 @@ paths:
         versions. A request cut short, for instance
         as the process has many running process instances, leaves every version it marked stopped.
         A process instance which cannot be cancelled does not stop the cancellation of the others,
-        and the request then answers with `500`. The request is idempotent: sent again, it keeps the
+        and the request then answers with `500`. Where the cancellation fails for several versions,
+        the response has the status of the first failure, and its message names every one of them.
+        The request is idempotent: sent again, it keeps the
         moment each version was first archived and cancels the process instances which the request
         before did not. A request answered with `500`, `502` or `503`, or not answered at all, can
         be sent again.

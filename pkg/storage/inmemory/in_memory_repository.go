@@ -362,6 +362,9 @@ var _ storage.ProcessDefinitionStorageWriter = &Storage{}
 func (mem *Storage) SaveProcessDefinition(_ context.Context, definition bpmnruntime.ProcessDefinition) error {
 	mem.mu.Lock()
 	defer mem.mu.Unlock()
+	if _, deleted := mem.ProcessDefinitionDeletions[definition.Key]; deleted {
+		return fmt.Errorf("process definition %d is not stored: %w", definition.Key, storage.ErrProcessDefinitionDeleted)
+	}
 	for key, existing := range mem.ProcessDefinitions {
 		if key == definition.Key {
 			continue
@@ -374,7 +377,13 @@ func (mem *Storage) SaveProcessDefinition(_ context.Context, definition bpmnrunt
 		}
 	}
 	mem.ProcessDefinitions[definition.Key] = definition
-	delete(mem.ProcessDefinitionDeletions, definition.Key)
+	return nil
+}
+
+func (mem *Storage) ForgetProcessDefinitionDeletion(_ context.Context, processDefinitionKey int64) error {
+	mem.mu.Lock()
+	defer mem.mu.Unlock()
+	delete(mem.ProcessDefinitionDeletions, processDefinitionKey)
 	return nil
 }
 
@@ -1518,6 +1527,13 @@ var _ storage.ProcessDefinitionStorageWriter = &StorageBatch{}
 func (b *StorageBatch) SaveProcessDefinition(ctx context.Context, definition bpmnruntime.ProcessDefinition) error {
 	b.stmtToRun = append(b.stmtToRun, func() error {
 		return b.db.SaveProcessDefinition(ctx, definition)
+	})
+	return nil
+}
+
+func (b *StorageBatch) ForgetProcessDefinitionDeletion(ctx context.Context, processDefinitionKey int64) error {
+	b.stmtToRun = append(b.stmtToRun, func() error {
+		return b.db.ForgetProcessDefinitionDeletion(ctx, processDefinitionKey)
 	})
 	return nil
 }

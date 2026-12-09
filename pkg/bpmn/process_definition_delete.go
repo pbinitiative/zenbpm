@@ -14,8 +14,9 @@ import (
 var ErrProcessDefinitionInUse = errors.New("process definition has process instances")
 
 // ErrProcessDefinitionDeleted refuses a deployment under the key of a deleted
-// process definition (DeployProcessDefinition).
-var ErrProcessDefinitionDeleted = errors.New("process definition is deleted")
+// process definition (DeployProcessDefinition). It is the error the storage
+// refuses to store a definition under such a key with.
+var ErrProcessDefinitionDeleted = storage.ErrProcessDefinitionDeleted
 
 // DeleteProcessDefinition deletes the process definition with its
 // definition-level timers and message subscriptions. Only a definition none of
@@ -87,7 +88,7 @@ func (engine *Engine) putBackDeletedProcessDefinitionLocked(ctx context.Context,
 		return fmt.Errorf("failed to load processes by id %s: %w", definition.BpmnProcessId, err)
 	}
 	// the registration below retires the subscriptions of the older versions
-	if _, err := engine.storeProcessDefinitionVersion(ctx, definition, others, false); err != nil {
+	if _, err := engine.storeProcessDefinitionVersion(ctx, definition, others, definitionWrite{restoresDeleted: true}); err != nil {
 		return fmt.Errorf("failed to store it again: %w", err)
 	}
 	if err := engine.registerProcessDefinitionSubscriptionsLocked(ctx, definition.Key, nil); err != nil {

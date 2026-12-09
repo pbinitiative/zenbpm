@@ -360,7 +360,9 @@ ON CONFLICT (key)
     DO NOTHING;
 
 -- name: DeleteProcessDefinitionDeletion :exec
--- Forgets the deletion of the process definition, which is stored again.
+-- Forgets the deletion of the process definition, before a definition put back
+-- or imported by a restore is stored under its key again, which the trigger
+-- process_definition_not_deleted refuses otherwise.
 DELETE FROM process_definition_deletion
 WHERE key = @key;
 

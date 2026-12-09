@@ -27,7 +27,9 @@ type Querier interface {
 	// The foreign keys refuse the delete while an instance, a timer or a message
 	// subscription of the definition is left.
 	DeleteProcessDefinition(ctx context.Context, key int64) error
-	// Forgets the deletion of the process definition, which is stored again.
+	// Forgets the deletion of the process definition, before a definition put back
+	// or imported by a restore is stored under its key again, which the trigger
+	// process_definition_not_deleted refuses otherwise.
 	DeleteProcessDefinitionDeletion(ctx context.Context, key int64) error
 	DeleteProcessDefinitionsMessageSubscriptionPointers(ctx context.Context, processdefinitionkeys []int64) error
 	// Deletes only definition-level rows (type 3 == runtime.MessageSubscriptionTypeDefinition).

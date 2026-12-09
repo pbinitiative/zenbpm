@@ -28,7 +28,9 @@ DELETE FROM process_definition_deletion
 WHERE key = ?1
 `
 
-// Forgets the deletion of the process definition, which is stored again.
+// Forgets the deletion of the process definition, before a definition put back
+// or imported by a restore is stored under its key again, which the trigger
+// process_definition_not_deleted refuses otherwise.
 func (q *Queries) DeleteProcessDefinitionDeletion(ctx context.Context, key int64) error {
 	_, err := q.db.ExecContext(ctx, deleteProcessDefinitionDeletion, key)
 	return err

@@ -162,6 +162,28 @@ func TestImportProcessDefinitionWithoutRegistrationRetiresEveryOlderVersion(t *t
 	}
 }
 
+// A newer version which is archived holds no subscriptions: an import which
+// registers none and stores the newest version which is not archived retires
+// those of the older versions, as it does without the archived one.
+func TestImportProcessDefinitionWithoutRegistrationRetiresOlderVersionsBelowAnArchivedOne(t *testing.T) {
+	store := inmemory.NewStorage()
+	engine := NewEngine(EngineWithStorage(store))
+	defer engine.Stop()
+	ctx := t.Context()
+
+	_, err := engine.ImportProcessDefinition(ctx, timerStartXML("below-archived-process", "PT1H"), 100, 1, true)
+	require.NoError(t, err)
+	_, err = engine.ImportArchivedProcessDefinition(ctx, timerStartXML("below-archived-process", "PT3H"), 300, 3, time.Now())
+	require.NoError(t, err)
+	require.Len(t, timersOf(t, store, 100), 1, "version 1 keeps its timer")
+
+	_, err = engine.ImportProcessDefinition(ctx, timerStartXML("below-archived-process", "PT2H"), 200, 2, false)
+	require.NoError(t, err)
+	assert.Empty(t, timersOf(t, store, 100), "the timer of version 1 goes with the save of the newest version which is not archived")
+	assert.Empty(t, timersOf(t, store, 200))
+	assert.Empty(t, timersOf(t, store, 300))
+}
+
 func TestImportProcessDefinitionDoesNotRegisterSubscriptionsWhenNotAsked(t *testing.T) {
 	store := inmemory.NewStorage()
 	engine := NewEngine(EngineWithStorage(store))

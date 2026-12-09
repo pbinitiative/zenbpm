@@ -238,8 +238,8 @@ type definitionWrite struct {
 // definitions of the same process. Another
 // definition holding the same version or version tag is refused with
 // storage.ErrUniqueConstraint before anything is written. When the definition
-// becomes the newest version of its process the definition-level
-// subscriptions of every older one are retired with it, unless
+// becomes the newest version of its process which is not archived, the
+// definition-level subscriptions of every other one are retired with it, unless
 // write.retirePrevious is false: the caller then registers the subscriptions
 // of the new version, which retires them
 // (handOverProcessDefinitionSubscriptions). A version before the previously
@@ -265,8 +265,11 @@ func (engine *Engine) storeProcessDefinitionVersion(ctx context.Context, definit
 	// the retirement of the previous subscriptions and the save go in one
 	// batch, so neither can land without the other
 	batch := engine.persistence.NewBatch()
-	if previousLatest := latestProcessDefinition(existing); write.retirePrevious && previousLatest != nil && previousLatest.Version < definition.Version {
-		// every stored version is older than the new newest one
+	// the subscriptions belong to the newest version which is not archived: a
+	// newer version which is archived holds none
+	newest := latestUnarchivedProcessDefinition(existing)
+	if write.retirePrevious && len(existing) > 0 && (newest == nil || newest.Version < definition.Version) {
+		// every stored version which is not archived is older than the new one
 		olderKeys := make([]int64, 0, len(existing))
 		for i := range existing {
 			olderKeys = append(olderKeys, existing[i].Key)

@@ -13,6 +13,8 @@ It provides a lightweight, cloud-ready platform for defining, deploying, and exe
 
 ZenBPM 1.0, released in February 2026, was the first stable version. The [release notes](pathname:///blog/tags/release) list what changed in each version since.
 
+Weighing ZenBPM against other engines? [How ZenBPM compares](pathname:///compare) sets it next to Camunda 8, the Camunda 7 forks, Flowable and Temporal, and the [FAQ](pathname:///faq) answers common questions.
+
 ## What is BPMN?
 
 Business Process Model and Notation (BPMN) is a graphical representation for specifying business processes in a business process model. It provides businesses with a standard notation that is readily understandable by all business stakeholders.

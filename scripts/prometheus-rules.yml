@@ -162,12 +162,16 @@ groups:
 
       # A-T9: raft instability
       # Every replica of a partition counts the same leader change under its
-      # own node_id, so max by(partition) reports each change once. The rule
-      # relies on per-node counters: scrape every node as its own target (see
-      # docs/reference/observability.md), never through a load balancer, which
-      # would merge the nodes into one series that seems to reset and grow.
+      # own node_id, so the max over the replicas counts each change once.
+      # increase() extrapolates to the window edges, so 3 changes read as
+      # about 3.3: ">= 4" waits for the fourth.
+      # The rule needs every node scraped as its own target (see "Scraping a
+      # cluster" in docs/reference/observability.md). Behind a shared endpoint
+      # (a load balancer, an Ingress) a node's series gets only the samples of
+      # the scrapes that reach that node, and increase() extrapolates across
+      # the gaps: two real changes can then read as four or more.
       - alert: RaftLeaderFlapping
-        expr: max by(cluster, partition) (increase(partition_leader_changes_total[10m])) > 3
+        expr: max by(cluster, namespace, job, partition) (increase(partition_leader_changes_total[10m])) >= 4
         labels:
           severity: warning
         annotations:

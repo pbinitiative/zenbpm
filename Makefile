@@ -32,6 +32,9 @@ BUILD_BRANCH ?= $(or $(shell git branch --show-current 2>/dev/null),unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 APP_VERSION ?= $(shell tr -d '\r\n' < VERSION)
 LOCAL_DOCKER_IMAGE ?= zenbpm:local
+# Used by start-monitoring and test-alert-rules, so the rules are tested with
+# the Prometheus version that evaluates them.
+PROMETHEUS_IMAGE ?= prom/prometheus:v3.15.0
 BUILD_LDFLAGS = -X $(PACKAGE_NAME)/internal/buildinfo.commit=$(BUILD_COMMIT) \
 	-X $(PACKAGE_NAME)/internal/buildinfo.branch=$(BUILD_BRANCH) \
 	-X $(PACKAGE_NAME)/internal/buildinfo.buildTime=$(BUILD_TIME)
@@ -300,7 +303,7 @@ run2: ## Start 2nd node
 start-monitoring: ## Start monitoring stack
 	@docker run -d --rm --add-host=host.docker.internal:host-gateway --name jaeger -p 4318:4318 -p 16686:16686 jaegertracing/jaeger:2.6.0
 	@docker run -d --rm --add-host=host.docker.internal:host-gateway --name alertmanager -p 9093:9093 -v ./scripts/alertmanager.yml:/etc/alertmanager/alertmanager.yml prom/alertmanager --config.file=/etc/alertmanager/alertmanager.yml
-	@docker run -d --rm --add-host=host.docker.internal:host-gateway --name prometheus -p 9101:9090 -v ./scripts/prometheus.yml:/etc/prometheus/prometheus.yml -v ./scripts/prometheus-rules.yml:/etc/prometheus/prometheus-rules.yml prom/prometheus  --config.file=/etc/prometheus/prometheus.yml --web.enable-remote-write-receiver
+	@docker run -d --rm --add-host=host.docker.internal:host-gateway --name prometheus -p 9101:9090 -v ./scripts/prometheus.yml:/etc/prometheus/prometheus.yml -v ./scripts/prometheus-rules.yml:/etc/prometheus/prometheus-rules.yml $(PROMETHEUS_IMAGE) --config.file=/etc/prometheus/prometheus.yml --web.enable-remote-write-receiver
 	@docker run -d --rm --add-host=host.docker.internal:host-gateway --name=grafana -p 9100:3000 -v ./scripts/grafana_provisioning:/etc/grafana/provisioning grafana/grafana
 	@# Host CPU / memory / disk usage + disk I/O. On Linux this reports the real host;
 	@# on macOS Docker Desktop it reports the Docker VM (see scripts/prometheus.yml).
@@ -316,7 +319,7 @@ stop-monitoring:
 
 .PHONY: test-alert-rules
 test-alert-rules: ## Unit-test the Prometheus alert rules with promtool
-	@docker run --rm -v ./scripts:/scripts:ro --entrypoint promtool prom/prometheus test rules /scripts/prometheus-rules.test.yml
+	@docker run --rm -v ./scripts:/scripts:ro --entrypoint promtool $(PROMETHEUS_IMAGE) test rules /scripts/prometheus-rules.test.yml
 
 .PHONY: test
 test: ## Run tests

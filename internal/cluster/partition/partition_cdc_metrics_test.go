@@ -176,9 +176,9 @@ func TestZenPartitionNodeCDCMetrics(t *testing.T) {
 		require.Positive(t, retryCounter.total())
 		require.Len(t, highWatermarkGauge.recorded(), 1)
 		require.Zero(t, highWatermarkGauge.recorded()[0].value)
-		requireCDCMetricsAttributes(t, queuedMeasurements[0].attrs, partition.PartitionId, "test-rq-lite")
-		requireCDCMetricsAttributes(t, highWatermarkGauge.recorded()[0].attrs, partition.PartitionId, "test-rq-lite")
-		requireCDCMetricsAttributes(t, retryCounter.recorded()[0].attrs, partition.PartitionId, "test-rq-lite")
+		requirePartitionNodeAttributes(t, queuedMeasurements[0].attrs, partition.PartitionId, "test-rq-lite")
+		requirePartitionNodeAttributes(t, highWatermarkGauge.recorded()[0].attrs, partition.PartitionId, "test-rq-lite")
+		requirePartitionNodeAttributes(t, retryCounter.recorded()[0].attrs, partition.PartitionId, "test-rq-lite")
 
 		endpointHealthy.Store(true)
 		require.Eventually(t, func() bool {
@@ -231,8 +231,8 @@ func TestZenPartitionNodeCDCMetrics(t *testing.T) {
 		require.Len(t, highWatermarkGauge.recorded(), 2)
 		require.Equal(t, int64(42), highWatermarkGauge.recorded()[0].value)
 		require.Equal(t, int64(3), retryCounter.total(), "the absolute retry value must be converted to a delta")
-		requireCDCMetricsAttributes(t, highWatermarkGauge.recorded()[0].attrs, 7, "node-seven")
-		requireCDCMetricsAttributes(t, retryCounter.recorded()[0].attrs, 7, "node-seven")
+		requirePartitionNodeAttributes(t, highWatermarkGauge.recorded()[0].attrs, 7, "node-seven")
+		requirePartitionNodeAttributes(t, retryCounter.recorded()[0].attrs, 7, "node-seven")
 	})
 
 	t.Run("does nothing when CDC is disabled", func(t *testing.T) {
@@ -264,14 +264,15 @@ func cdcMetricAttributes(set attribute.Set) []attribute.KeyValue {
 	return attrs
 }
 
-func requireCDCMetricsAttributes(t *testing.T, attrs []attribute.KeyValue, partition uint32, nodeID string) {
+// requirePartitionNodeAttributes requires exactly the partition and node_id
+// attributes, so that an extra (possibly high-cardinality) label fails too.
+func requirePartitionNodeAttributes(t *testing.T, attrs []attribute.KeyValue, partition uint32, nodeID string) {
 	t.Helper()
-	set := attribute.NewSet(attrs...)
+	expected := attribute.NewSet(
+		attribute.Int64("partition", int64(partition)),
+		attribute.String("node_id", nodeID),
+	)
+	actual := attribute.NewSet(attrs...)
 
-	partitionAttr, ok := set.Value("partition")
-	require.True(t, ok)
-	require.Equal(t, int64(partition), partitionAttr.AsInt64())
-	nodeAttr, ok := set.Value("node_id")
-	require.True(t, ok)
-	require.Equal(t, nodeID, nodeAttr.AsString())
+	require.Equal(t, expected.ToSlice(), actual.ToSlice())
 }

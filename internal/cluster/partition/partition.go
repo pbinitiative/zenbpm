@@ -222,6 +222,7 @@ func startZenPartitionNodeWithCDCConfig(ctx context.Context, mux *tcp.Mux, persi
 	}
 
 	zpn.createMetrics()
+	zpn.startLeaderChangeCount(ctx)
 
 	raftLn := network.NewRqLiteRaftListener(partition, mux)
 	raftDialer, err := network.NewRqLiteRaftDialer(partition, cfg.NodeX509Cert, cfg.NodeX509Key, cfg.NodeX509CACert,
@@ -675,19 +676,7 @@ func (zpn *ZenPartitionNode) observe() (closeCh, doneCh chan struct{}) {
 						}
 					}
 				case raft.LeaderObservation:
-					newLeaderID := string(signal.LeaderID)
-					if shouldRecordLeaderChange(lastObservedLeaderID, newLeaderID) {
-						zpn.recordLeaderChange(context.Background())
-					}
-					if newLeaderID != "" {
-						lastObservedLeaderID = newLeaderID
-					}
-					if zpn.stateChangeCallbacks.LeaderChange == nil {
-						break
-					}
-					if err := zpn.stateChangeCallbacks.LeaderChange(signal.LeaderID); err != nil {
-						zpn.logger.Error("failed to publish partition leader change", "partition", zpn.PartitionId, "leaderId", signal.LeaderID, "err", err)
-					}
+					lastObservedLeaderID = zpn.handleLeaderObservation(signal, lastObservedLeaderID)
 				case raft.PeerObservation:
 					var err error
 					if signal.Removed && zpn.stateChangeCallbacks.ShutdownNode != nil {
@@ -711,20 +700,51 @@ func (zpn *ZenPartitionNode) observe() (closeCh, doneCh chan struct{}) {
 	return closeCh, doneCh
 }
 
+// handleLeaderObservation counts a leader change and publishes the observed
+// leader. It returns the leader the next observation is compared with.
+func (zpn *ZenPartitionNode) handleLeaderObservation(signal raft.LeaderObservation, lastObservedLeaderID string) string {
+	newLeaderID := string(signal.LeaderID)
+	if shouldRecordLeaderChange(lastObservedLeaderID, newLeaderID) {
+		zpn.recordLeaderChange(context.Background())
+	}
+	if newLeaderID != "" {
+		lastObservedLeaderID = newLeaderID
+	}
+	if zpn.stateChangeCallbacks.LeaderChange == nil {
+		return lastObservedLeaderID
+	}
+	if err := zpn.stateChangeCallbacks.LeaderChange(signal.LeaderID); err != nil {
+		zpn.logger.Error("failed to publish partition leader change", "partition", zpn.PartitionId, "leaderId", signal.LeaderID, "err", err)
+	}
+	return lastObservedLeaderID
+}
+
 func shouldRecordLeaderChange(previousLeaderID, newLeaderID string) bool {
 	return previousLeaderID != "" && newLeaderID != "" && previousLeaderID != newLeaderID
 }
 
+// startLeaderChangeCount exposes this node's leader change counter at 0 before
+// the first counted change. Without it the series would appear only with that
+// change, and increase() would miss it.
+func (zpn *ZenPartitionNode) startLeaderChangeCount(ctx context.Context) {
+	zpn.addLeaderChanges(ctx, 0)
+}
+
 // recordLeaderChange counts a partition leader change observed by this node.
-// Every replica observes the same change, and the node_id label keeps each
-// replica's counter a series of its own: scraped through a shared endpoint
-// (a load balancer, an Ingress) the counters of different nodes would
-// otherwise merge into one series that seems to reset and grow again.
 func (zpn *ZenPartitionNode) recordLeaderChange(ctx context.Context) {
+	zpn.addLeaderChanges(ctx, 1)
+}
+
+// addLeaderChanges labels the count with the partition and with node_id, the
+// partition raft server ID of this node (zen-<node ID>-partition-<partition>).
+// Every replica observes the same change, and node_id keeps each replica's
+// counter a series of its own even when the nodes are scraped through a
+// shared endpoint (a load balancer, an Ingress).
+func (zpn *ZenPartitionNode) addLeaderChanges(ctx context.Context, changes int64) {
 	if zpn.metrics.leaderChanges == nil {
 		return
 	}
-	zpn.metrics.leaderChanges.Add(ctx, 1, metric.WithAttributes(
+	zpn.metrics.leaderChanges.Add(ctx, changes, metric.WithAttributes(
 		attribute.Int64("partition", int64(zpn.PartitionId)),
 		attribute.String("node_id", zpn.nodeID()),
 	))

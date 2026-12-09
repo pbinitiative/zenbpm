@@ -46,7 +46,7 @@ ZenBPM runs BPMN files from any modeler, Camunda Modeler included, and reads Cam
 
 ## APIs and clients
 
-- **REST API**: [OpenAPI specification](openapi/api.yaml) and [reference documentation](https://zenbpm.pbinitiative.org/openapi-api)
+- **REST API**: [OpenAPI specification](openapi/api.yaml) and [reference documentation](https://zenbpm.pbinitiative.org/static/openapi)
 - **gRPC API**: [Protocol Buffers definition](pkg/zenclient/proto/zenbpm.proto)
 - **Go client**: package [`github.com/pbinitiative/zenbpm/pkg/zenclient`](pkg/zenclient)
 - **Java client**: [pbinitiative/zenbpm-java-client](https://github.com/pbinitiative/zenbpm-java-client)

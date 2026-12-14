@@ -95,7 +95,7 @@ The full documentation is at [zenbpm.pbinitiative.org](https://zenbpm.pbinitiati
 
 ## Community and contributing
 
-Ask questions in [GitHub Discussions](https://github.com/pbinitiative/zenbpm/discussions) and report bugs in [Issues](https://github.com/pbinitiative/zenbpm/issues). Contributions are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) explains how, and contributors sign a Contributor License Agreement with their first pull request.
+Ask questions on our [Discord server](https://discord.gg/tYjghKRMyX) and report bugs in [Issues](https://github.com/pbinitiative/zenbpm/issues). Contributions are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) explains how, and contributors sign a Contributor License Agreement with their first pull request.
 
 ## License
 

@@ -316,16 +316,18 @@ func TestSendJobStreamResponseLogsAStreamEndedOnPurposeBelowError(t *testing.T) 
 }
 
 // TestSendJobStreamResponseLogsALateAnswerBelowError verifies that an answer
-// failing once the handler of its stream returned is no error, whatever the
-// transport says about a stream gRPC had ended already, while the same
-// failure on a running stream is one. An answer over the send limit, which
+// failing once the handler of its stream returned is no error, whatever code
+// it fails with, while the same failure on a running stream is one. Its
+// Internal case is that of an answer which does not encode: the headers go
+// first, so the Internal of a first send racing the status gRPC writes for a
+// returned handler no longer occurs. An answer over the send limit, which
 // gRPC refuses before it touches the stream, stays an error either way.
 func TestSendJobStreamResponseLogsALateAnswerBelowError(t *testing.T) {
 	running := make(chan struct{})
 	returned := make(chan struct{})
 	close(returned)
 	const sent, late = "Failed to send a job stream response", "Failed to send a job stream response after the stream ended"
-	racedStatus := status.Error(codes.Internal, "transport: SendHeader called multiple times")
+	internal := status.Error(codes.Internal, "grpc: error while marshaling: proto: cannot encode")
 	overLimit := status.Error(codes.ResourceExhausted, "trying to send message larger than max")
 	tests := []struct {
 		name        string
@@ -334,8 +336,8 @@ func TestSendJobStreamResponseLogsALateAnswerBelowError(t *testing.T) {
 		level       string
 		message     string
 	}{
-		{name: "answer racing the status of a returned handler", handlerDone: returned, sendErr: racedStatus, level: "debug", message: late},
-		{name: "the same failure on a running stream", handlerDone: running, sendErr: racedStatus, level: "error", message: sent},
+		{name: "an Internal failure after the handler returned", handlerDone: returned, sendErr: internal, level: "debug", message: late},
+		{name: "the same failure on a running stream", handlerDone: running, sendErr: internal, level: "error", message: sent},
 		{name: "answer to a closed connection after the handler returned", handlerDone: returned, sendErr: status.Error(codes.Unavailable, "transport is closing"), level: "debug", message: late},
 		{name: "answer over the send limit after the handler returned", handlerDone: returned, sendErr: overLimit, level: "error", message: sent},
 		{name: "answer over the send limit on a running stream", handlerDone: running, sendErr: overLimit, level: "error", message: sent},

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +21,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 )
@@ -76,10 +79,11 @@ const (
 // TestJobStreamLogsASendToAClientThatClosedItsConnectionBelowError runs a job
 // stream over a real gRPC server whose client closes its channel, which is how
 // a worker normally shuts down, while the answer to its request is on the way.
-// The departure is no error, whatever gRPC makes of the send: on a stream that
-// has carried an answer it fails with Unavailable, not with the Canceled of a
-// cancelled stream. The first answer of a stream may instead race the status
-// gRPC writes once the handler returned, and fail with Internal.
+// The departure is no error: the send fails with Unavailable, not with the
+// Canceled of a cancelled stream. That holds for the first answer of a stream
+// too, as the handler sent the headers before it; were the answer the first
+// send of the stream, it could race the status gRPC writes, and fail with
+// Internal.
 func TestJobStreamLogsASendToAClientThatClosedItsConnectionBelowError(t *testing.T) {
 	tests := []struct {
 		name string
@@ -137,9 +141,7 @@ func TestJobStreamLogsASendToAClientThatClosedItsConnectionBelowError(t *testing
 			}
 			require.Eventually(t, func() bool { return sendFailure() != nil }, 5*time.Second, 5*time.Millisecond, "log: %s", logs)
 			entry := sendFailure()
-			if tt.answeredBefore {
-				assert.Contains(t, entry["err"], "code = Unavailable", "the send failed on the closed connection; log: %s", logs)
-			}
+			assert.Contains(t, entry["err"], "code = Unavailable", "the send failed on the closed connection; log: %s", logs)
 			assert.Equal(t, "debug", entry["@level"], "log: %s", logs)
 			assert.Equal(t, "client-1", entry["clientID"])
 			assert.NotContains(t, logs.String(), `"@level":"error"`, "a client leaving logs no error")
@@ -150,8 +152,10 @@ func TestJobStreamLogsASendToAClientThatClosedItsConnectionBelowError(t *testing
 // TestJobStreamLogsAnAnswerSentAfterTheHandlerReturnedBelowError verifies
 // that the handler of a job stream marks its return for the receive loop,
 // which it does not wait for. The answer the loop sends afterwards goes to a
-// stream gRPC has ended, and the Internal status gRPC then fails the first
-// send of a stream with says nothing about this server.
+// stream gRPC has ended. gRPC fails it with Canceled or Unavailable, as the
+// handler sent the headers first; the test fails it with Internal, the code
+// such an answer had as the first send of its stream, which only the mark
+// keeps below error.
 func TestJobStreamLogsAnAnswerSentAfterTheHandlerReturnedBelowError(t *testing.T) {
 	logs := &sendErrorTestLog{}
 	server := &Server{
@@ -175,6 +179,246 @@ func TestJobStreamLogsAnAnswerSentAfterTheHandlerReturnedBelowError(t *testing.T
 	}, 5*time.Second, 5*time.Millisecond, "log: %s", logs)
 	assert.Equal(t, "debug", logs.levelOf(lateSendFailureMessage), "log: %s", logs)
 	assert.NotContains(t, logs.String(), `"@level":"error"`, "a client leaving logs no error")
+}
+
+// TestJobStreamSendsTheHeadersFirst verifies that a job stream sends its
+// headers before it receives a request or sends anything else. A send that is
+// the first of its stream writes the headers, and on a client which left
+// meanwhile it can race the status gRPC writes for the stream, and fail with
+// Internal.
+func TestJobStreamSendsTheHeadersFirst(t *testing.T) {
+	stream := &callOrderTestStream{jobStreamTestServer: newJobStreamTestServer(extendLockRequest(1, time.Minute))}
+	server := &Server{ctx: t.Context(), jobManager: &jobStreamTestManager{}, logger: hclog.NewNullLogger()}
+
+	require.NoError(t, server.JobStream(stream))
+
+	assert.Equal(t, []string{"SendHeader", "Recv", "Send", "Recv"}, stream.callOrder())
+	require.Len(t, stream.sent, 1, "the lock extension was answered")
+}
+
+// TestJobStreamSendsItsHeadersWhenItOpens runs a job stream over a real gRPC
+// server: its client gets the headers before anything else is sent on it.
+func TestJobStreamSendsItsHeadersWhenItOpens(t *testing.T) {
+	server := &Server{ctx: t.Context(), jobManager: &jobStreamTestManager{}, logger: hclog.NewNullLogger()}
+	listener := bufconn.Listen(1 << 20)
+	grpcServer := grpc.NewServer()
+	proto.RegisterZenBpmServer(grpcServer, server)
+	go func() { _ = grpcServer.Serve(listener) }()
+	t.Cleanup(grpcServer.Stop)
+
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stream, err := proto.NewZenBpmClient(conn).JobStream(ctx)
+	require.NoError(t, err)
+
+	// Header blocks until the headers arrive or the stream ends
+	headerErr := make(chan error, 1)
+	go func() {
+		_, err := stream.Header()
+		headerErr <- err
+	}()
+	select {
+	case err := <-headerErr:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the headers did not arrive on an idle job stream")
+	}
+}
+
+// TestJobStreamEndsWhenItsHeadersCannotBeSent verifies that a job stream whose
+// headers fail to send ends before it adds the client. A failure that means
+// the client has left logs no error; gRPC returns the transport's own error,
+// which is no status, for a stream the client cancelled and whose connection
+// then closed. A failure of this server's own, such as headers over the
+// client's limit, is an error.
+func TestJobStreamEndsWhenItsHeadersCannotBeSent(t *testing.T) {
+	tests := []struct {
+		name      string
+		headerErr error
+		level     string
+		err       string
+	}{
+		{name: "a closed connection", headerErr: status.Error(codes.Unavailable, "transport is closing"), level: "debug", err: "code = Unavailable"},
+		{name: "a cancelled stream", headerErr: status.Error(codes.Canceled, "context canceled"), level: "debug", err: "code = Canceled"},
+		{name: "an error which is no status", headerErr: errors.New("transport is closing"), level: "debug", err: "code = Unavailable"},
+		{name: "headers over the client's limit", headerErr: status.Error(codes.Internal, "transport: trying to send header list size larger than the limit set by peer"), level: "error", err: "code = Internal"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := &sendErrorTestLog{}
+			manager := &capturingJobStreamTestManager{added: make(chan chan jobmanager.Job, 1)}
+			server := &Server{
+				ctx:        t.Context(),
+				jobManager: manager,
+				logger:     hclog.New(&hclog.LoggerOptions{Output: logs, JSONFormat: true, Level: hclog.Trace}),
+			}
+			stream := &callOrderTestStream{jobStreamTestServer: newJobStreamTestServer(extendLockRequest(1, time.Minute))}
+			stream.headerErr = tt.headerErr
+
+			require.NoError(t, server.JobStream(stream))
+
+			assert.Equal(t, []string{"SendHeader"}, stream.callOrder(), "nothing is received or sent after the headers failed")
+			assert.Empty(t, manager.added, "the client was not added")
+			entry := logs.entryOf(headerFailureMessage)
+			require.NotNil(t, entry, "log: %s", logs)
+			assert.Equal(t, tt.level, entry["@level"], "log: %s", logs)
+			assert.Contains(t, entry["err"], tt.err, "log: %s", logs)
+		})
+	}
+}
+
+// headerFailureMessage is the message of headers that could not be sent.
+const headerFailureMessage = "Failed to send the job stream headers"
+
+// TestJobStreamLogsHeadersToAClientThatLeftBelowError runs a job stream over
+// a real gRPC server whose client leaves before the handler sends the
+// headers: an interceptor holds the handler until then. However the client
+// leaves, the failure is no error. A client that cancels its stream and then
+// closes its connection, as a worker that stops, makes gRPC return the
+// transport's own error, which is no status.
+func TestJobStreamLogsHeadersToAClientThatLeftBelowError(t *testing.T) {
+	tests := []struct {
+		name string
+		// cancel cancels the stream, close closes the connection, in this order
+		cancel, close bool
+		err           string
+	}{
+		{name: "a cancelled stream", cancel: true, err: "code = Canceled"},
+		{name: "a closed connection", close: true, err: "code = Unavailable"},
+		{name: "a cancelled stream whose connection closed", cancel: true, close: true, err: "code = Unavailable"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := &sendErrorTestLog{}
+			manager := &capturingJobStreamTestManager{added: make(chan chan jobmanager.Job, 1)}
+			server := &Server{
+				ctx:        t.Context(),
+				jobManager: manager,
+				logger:     hclog.New(&hclog.LoggerOptions{Output: logs, JSONFormat: true, Level: hclog.Trace}),
+			}
+			connEnd := &connEndTestHandler{ended: make(chan struct{})}
+			streamStarted, streamEnded := make(chan struct{}), make(chan struct{})
+			listener := bufconn.Listen(1 << 20)
+			grpcServer := grpc.NewServer(grpc.StatsHandler(connEnd), grpc.StreamInterceptor(
+				func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+					close(streamStarted)
+					<-ss.Context().Done()
+					close(streamEnded)
+					if tt.close {
+						// the server transport has closed once it ends the connection
+						<-connEnd.ended
+					}
+					return handler(srv, ss)
+				}))
+			proto.RegisterZenBpmServer(grpcServer, server)
+			go func() { _ = grpcServer.Serve(listener) }()
+			t.Cleanup(grpcServer.Stop)
+
+			conn, err := grpc.NewClient("passthrough:///bufnet",
+				grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
+				grpc.WithTransportCredentials(insecure.NewCredentials()))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = conn.Close() })
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			_, err = proto.NewZenBpmClient(conn).JobStream(ctx)
+			require.NoError(t, err)
+			// the client may open the stream before the server has it
+			select {
+			case <-streamStarted:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the stream did not reach the server")
+			}
+
+			if tt.cancel {
+				cancel()
+				// the server has ended the stream before the connection closes
+				select {
+				case <-streamEnded:
+				case <-time.After(5 * time.Second):
+					t.Fatal("the server did not end the cancelled stream")
+				}
+			}
+			if tt.close {
+				require.NoError(t, conn.Close())
+			}
+
+			require.Eventually(t, func() bool { return logs.entryOf(headerFailureMessage) != nil }, 5*time.Second, 5*time.Millisecond, "log: %s", logs)
+			entry := logs.entryOf(headerFailureMessage)
+			assert.Equal(t, "debug", entry["@level"], "log: %s", logs)
+			assert.Contains(t, entry["err"], tt.err, "log: %s", logs)
+			assert.Empty(t, manager.added, "the client was not added")
+			assert.NotContains(t, logs.String(), `"@level":"error"`, "a client leaving logs no error")
+		})
+	}
+}
+
+// connEndTestHandler is a gRPC stats handler which closes ended once a
+// connection of the server ended.
+type connEndTestHandler struct {
+	ended chan struct{}
+	once  sync.Once
+}
+
+func (h *connEndTestHandler) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Context {
+	return ctx
+}
+
+func (h *connEndTestHandler) HandleRPC(context.Context, stats.RPCStats) {}
+
+func (h *connEndTestHandler) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context {
+	return ctx
+}
+
+func (h *connEndTestHandler) HandleConn(_ context.Context, s stats.ConnStats) {
+	if _, ok := s.(*stats.ConnEnd); ok {
+		h.once.Do(func() { close(h.ended) })
+	}
+}
+
+// callOrderTestStream is a job stream which records the order of its calls
+// to SendHeader, Recv and Send. Its headers fail to send with headerErr.
+//
+// SendHeader is recorded once it returns, a moment after it was called, so
+// that a receive or a send which runs concurrently with it is recorded first.
+type callOrderTestStream struct {
+	*jobStreamTestServer
+	headerErr error
+	mu        sync.Mutex
+	calls     []string
+}
+
+func (s *callOrderTestStream) record(call string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, call)
+}
+
+func (s *callOrderTestStream) callOrder() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.calls)
+}
+
+func (s *callOrderTestStream) SendHeader(metadata.MD) error {
+	time.Sleep(10 * time.Millisecond)
+	s.record("SendHeader")
+	return s.headerErr
+}
+
+func (s *callOrderTestStream) Recv() (*proto.JobStreamRequest, error) {
+	s.record("Recv")
+	return s.jobStreamTestServer.Recv()
+}
+
+func (s *callOrderTestStream) Send(response *proto.JobStreamResponse) error {
+	s.record("Send")
+	return s.jobStreamTestServer.Send(response)
 }
 
 // heldRecvTestStream is a job stream whose requests are received only once

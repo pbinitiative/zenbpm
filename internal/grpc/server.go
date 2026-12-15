@@ -103,22 +103,20 @@ func (s *Server) JobStream(stream grpc.BidiStreamingServer[proto.JobStreamReques
 	if (clientID) == "" {
 		clientID = jobmanager.ClientID(uuid.New().String())
 	}
-	// the headers go first, so no job or answer is the first send of the
-	// stream. That send would write the headers, and on a client which left
-	// meanwhile it could race the status gRPC writes for the stream, once the
-	// receive fails or the handler returns, and fail with Internal
-	// ("SendHeader called multiple times"). A send to a stream gRPC ended
-	// fails as one to a client that left instead (see logSendError).
-	if err := sendJobStreamHeaders(stream); err != nil {
-		s.logSendError(err, "Failed to send the job stream headers", "clientID", clientID)
-		return nil
-	}
 	clientCh := make(chan jobmanager.Job)
 	err := s.jobManager.AddClient(stream.Context(), clientID, clientCh)
 	if err != nil {
 		return fmt.Errorf("failed to add client: %w", err)
 	}
 	defer s.jobManager.RemoveClient(s.ctx, clientID)
+	// Send the headers before any job or answer: a first send writes them, and
+	// for a client that left it can race the status gRPC writes and fail with
+	// Internal. They follow AddClient, so a refused registration is still
+	// answered without headers, which a client's retry policy can retry.
+	if err := sendJobStreamHeaders(stream); err != nil {
+		s.logSendError(err, "Failed to send the job stream headers", "clientID", clientID)
+		return nil
+	}
 	sendMu := &sync.Mutex{}
 	recvDone := make(chan struct{})
 	// the handler does not wait for the receive loop, which may still answer
@@ -462,15 +460,12 @@ func refusalReason(err error) string {
 //
 // handlerDone is closed once the handler of the stream returned. An answer
 // which fails after that is logged at debug level, as it normally fails
-// because the stream ended. As the handler sends the headers first, such an
-// answer fails with Canceled or Unavailable (DeadlineExceeded past a deadline
-// the client set), not with the Internal of a first send racing the status
-// gRPC writes for the handler.
+// because the stream ended: as the handler sends the headers first, with
+// Canceled or Unavailable.
 // An answer over the send limit stays an error (see zenerr.IsSendOverLimit).
 // An answer which does not encode is this server's failure, and fails with
 // Internal, but a late one is logged at debug level as well: the answers are
-// small messages built here. Whether a late answer still needs a rule of its
-// own is left to #938, which changes when the handler returns.
+// small messages built here.
 func (s *Server) sendJobStreamResponse(stream grpc.BidiStreamingServer[proto.JobStreamRequest, proto.JobStreamResponse], clientID jobmanager.ClientID, sendMu *sync.Mutex, handlerDone <-chan struct{}, resp *proto.JobStreamResponse) bool {
 	err := sendJobStreamResponse(stream, sendMu, resp)
 	if err == nil {
@@ -506,21 +501,20 @@ func (s *Server) logSendError(err error, msg string, args ...any) {
 	s.logger.Error(msg, args...)
 }
 
-// sendJobStreamHeaders sends the headers of a job stream. Sending them to a
-// client that left fails with Canceled or Unavailable (DeadlineExceeded past a
-// deadline the client set), as a message send does (see logSendError). gRPC
-// converts the transport's error for a message send, but SendHeader returns
-// it unconverted: on a stream the client cancelled and whose connection then
-// closed, that is the transport's "transport is closing" error, which is no
-// gRPC status, rather than Unavailable. It is the only error SendHeader
-// returns that is not a status, and it is converted here as gRPC converts it
-// for a send.
+// sendJobStreamHeaders sends the headers of a job stream. Unlike Send,
+// SendHeader does not convert the transport's errors: to a client that
+// cancelled its stream and closed its connection, it fails with the raw
+// "transport is closing", which is no status. In grpc-go v1.85.0 that is the
+// only such error, so an error which is no status is taken as Unavailable.
 func sendJobStreamHeaders(stream grpc.ServerStream) error {
 	err := stream.SendHeader(metadata.MD{})
-	if _, isStatus := status.FromError(err); !isStatus {
-		return status.Error(codes.Unavailable, err.Error())
+	if err == nil {
+		return nil
 	}
-	return err
+	if _, isStatus := status.FromError(err); isStatus {
+		return err
+	}
+	return status.Error(codes.Unavailable, err.Error())
 }
 
 func unknownRequestError(req any) *proto.JobStreamResponse {

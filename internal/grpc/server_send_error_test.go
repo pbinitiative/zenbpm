@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,17 +40,7 @@ func TestJobStreamLogsALocalSendFailureAsAnError(t *testing.T) {
 		jobManager: manager,
 		logger:     hclog.New(&hclog.LoggerOptions{Output: logs, JSONFormat: true, Level: hclog.Trace}),
 	}
-	listener := bufconn.Listen(1 << 20)
-	grpcServer := grpc.NewServer(grpc.MaxSendMsgSize(256))
-	proto.RegisterZenBpmServer(grpcServer, server)
-	go func() { _ = grpcServer.Serve(listener) }()
-	t.Cleanup(grpcServer.Stop)
-
-	conn, err := grpc.NewClient("passthrough:///bufnet",
-		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
-		grpc.WithTransportCredentials(insecure.NewCredentials()))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = conn.Close() })
+	conn := startJobStreamTestServer(t, server, grpc.MaxSendMsgSize(256))
 	stream, err := proto.NewZenBpmClient(conn).JobStream(t.Context())
 	require.NoError(t, err)
 
@@ -103,17 +94,7 @@ func TestJobStreamLogsASendToAClientThatClosedItsConnectionBelowError(t *testing
 				jobManager: manager,
 				logger:     hclog.New(&hclog.LoggerOptions{Output: logs, JSONFormat: true, Level: hclog.Trace}),
 			}
-			listener := bufconn.Listen(1 << 20)
-			grpcServer := grpc.NewServer()
-			proto.RegisterZenBpmServer(grpcServer, server)
-			go func() { _ = grpcServer.Serve(listener) }()
-			t.Cleanup(grpcServer.Stop)
-
-			conn, err := grpc.NewClient("passthrough:///bufnet",
-				grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
-				grpc.WithTransportCredentials(insecure.NewCredentials()))
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = conn.Close() })
+			conn := startJobStreamTestServer(t, server)
 			stream, err := proto.NewZenBpmClient(conn).JobStream(metadata.AppendToOutgoingContext(t.Context(), jobmanager.MetadataClientID, "client-1"))
 			require.NoError(t, err)
 			if tt.answeredBefore {
@@ -151,11 +132,8 @@ func TestJobStreamLogsASendToAClientThatClosedItsConnectionBelowError(t *testing
 
 // TestJobStreamLogsAnAnswerSentAfterTheHandlerReturnedBelowError verifies
 // that the handler of a job stream marks its return for the receive loop,
-// which it does not wait for. The answer the loop sends afterwards goes to a
-// stream gRPC has ended. gRPC fails it with Canceled or Unavailable, as the
-// handler sent the headers first; the test fails it with Internal, the code
-// such an answer had as the first send of its stream, which only the mark
-// keeps below error.
+// which it does not wait for: an answer the loop sends afterwards, to a
+// stream gRPC has ended, is logged below error whatever it fails with.
 func TestJobStreamLogsAnAnswerSentAfterTheHandlerReturnedBelowError(t *testing.T) {
 	logs := &sendErrorTestLog{}
 	server := &Server{
@@ -169,7 +147,7 @@ func TestJobStreamLogsAnAnswerSentAfterTheHandlerReturnedBelowError(t *testing.T
 	leave()
 	stream := &heldRecvTestStream{jobStreamTestServer: newJobStreamTestServer(extendLockRequest(7, 0)), release: make(chan struct{})}
 	stream.ctx = left
-	stream.sendErr = status.Error(codes.Internal, "transport: SendHeader called multiple times")
+	stream.sendErr = status.Error(codes.Internal, "grpc: error while marshaling: proto: cannot encode")
 
 	require.NoError(t, server.JobStream(stream))
 	close(stream.release)
@@ -182,10 +160,7 @@ func TestJobStreamLogsAnAnswerSentAfterTheHandlerReturnedBelowError(t *testing.T
 }
 
 // TestJobStreamSendsTheHeadersFirst verifies that a job stream sends its
-// headers before it receives a request or sends anything else. A send that is
-// the first of its stream writes the headers, and on a client which left
-// meanwhile it can race the status gRPC writes for the stream, and fail with
-// Internal.
+// headers before it receives a request or sends anything else.
 func TestJobStreamSendsTheHeadersFirst(t *testing.T) {
 	stream := &callOrderTestStream{jobStreamTestServer: newJobStreamTestServer(extendLockRequest(1, time.Minute))}
 	server := &Server{ctx: t.Context(), jobManager: &jobStreamTestManager{}, logger: hclog.NewNullLogger()}
@@ -200,41 +175,45 @@ func TestJobStreamSendsTheHeadersFirst(t *testing.T) {
 // server: its client gets the headers before anything else is sent on it.
 func TestJobStreamSendsItsHeadersWhenItOpens(t *testing.T) {
 	server := &Server{ctx: t.Context(), jobManager: &jobStreamTestManager{}, logger: hclog.NewNullLogger()}
-	listener := bufconn.Listen(1 << 20)
-	grpcServer := grpc.NewServer()
-	proto.RegisterZenBpmServer(grpcServer, server)
-	go func() { _ = grpcServer.Serve(listener) }()
-	t.Cleanup(grpcServer.Stop)
-
-	conn, err := grpc.NewClient("passthrough:///bufnet",
-		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
-		grpc.WithTransportCredentials(insecure.NewCredentials()))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = conn.Close() })
-	ctx, cancel := context.WithCancel(t.Context())
+	conn := startJobStreamTestServer(t, server)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	stream, err := proto.NewZenBpmClient(conn).JobStream(ctx)
 	require.NoError(t, err)
 
-	// Header blocks until the headers arrive or the stream ends
-	headerErr := make(chan error, 1)
-	go func() {
-		_, err := stream.Header()
-		headerErr <- err
-	}()
-	select {
-	case err := <-headerErr:
-		require.NoError(t, err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("the headers did not arrive on an idle job stream")
-	}
+	// Header blocks until the headers arrive or the stream ends, and returns
+	// no metadata and no error when the stream ends without headers
+	header, err := stream.Header()
+	require.NoError(t, err)
+	assert.NotNil(t, header, "the headers arrived on an idle job stream")
+}
+
+// TestJobStreamRefusesARegistrationWithoutHeaders runs a job stream over a
+// real gRPC server whose client retries a stream that fails with Unknown.
+// A refused registration is answered without headers, so the client can still
+// retry it: once the client has the headers, gRPC no longer retries.
+func TestJobStreamRefusesARegistrationWithoutHeaders(t *testing.T) {
+	manager := &refusingJobStreamTestManager{refusals: 2}
+	server := &Server{ctx: t.Context(), jobManager: manager, logger: hclog.NewNullLogger()}
+	conn := dialJobStreamTestServer(t, serveJobStreamTestServer(t, server), grpc.WithDefaultServiceConfig(`{"methodConfig": [{
+		"name": [{"service": "grpc.ZenBpm"}],
+		"retryPolicy": {"maxAttempts": 3, "initialBackoff": "0.01s", "maxBackoff": "0.01s", "backoffMultiplier": 1, "retryableStatusCodes": ["UNKNOWN"]}
+	}]}`))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	stream, err := proto.NewZenBpmClient(conn).JobStream(ctx)
+	require.NoError(t, err)
+
+	header, err := stream.Header()
+	require.NoError(t, err)
+	assert.NotNil(t, header, "the third registration succeeded")
+	assert.Equal(t, int32(3), manager.adds.Load(), "the client retried both refused registrations")
 }
 
 // TestJobStreamEndsWhenItsHeadersCannotBeSent verifies that a job stream whose
-// headers fail to send ends before it adds the client. A failure that means
-// the client has left logs no error; gRPC returns the transport's own error,
-// which is no status, for a stream the client cancelled and whose connection
-// then closed. A failure of this server's own, such as headers over the
+// headers fail to send removes its client and ends, without receiving or
+// sending anything. A client that left, also as an error which is no status,
+// logs no error; a failure of this server's own, such as headers over the
 // client's limit, is an error.
 func TestJobStreamEndsWhenItsHeadersCannotBeSent(t *testing.T) {
 	tests := []struct {
@@ -251,7 +230,7 @@ func TestJobStreamEndsWhenItsHeadersCannotBeSent(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			logs := &sendErrorTestLog{}
-			manager := &capturingJobStreamTestManager{added: make(chan chan jobmanager.Job, 1)}
+			manager := &jobStreamTestManager{}
 			server := &Server{
 				ctx:        t.Context(),
 				jobManager: manager,
@@ -263,7 +242,7 @@ func TestJobStreamEndsWhenItsHeadersCannotBeSent(t *testing.T) {
 			require.NoError(t, server.JobStream(stream))
 
 			assert.Equal(t, []string{"SendHeader"}, stream.callOrder(), "nothing is received or sent after the headers failed")
-			assert.Empty(t, manager.added, "the client was not added")
+			assert.Equal(t, 1, manager.removeCalls, "the client was removed")
 			entry := logs.entryOf(headerFailureMessage)
 			require.NotNil(t, entry, "log: %s", logs)
 			assert.Equal(t, tt.level, entry["@level"], "log: %s", logs)
@@ -276,11 +255,10 @@ func TestJobStreamEndsWhenItsHeadersCannotBeSent(t *testing.T) {
 const headerFailureMessage = "Failed to send the job stream headers"
 
 // TestJobStreamLogsHeadersToAClientThatLeftBelowError runs a job stream over
-// a real gRPC server whose client leaves before the handler sends the
-// headers: an interceptor holds the handler until then. However the client
-// leaves, the failure is no error. A client that cancels its stream and then
-// closes its connection, as a worker that stops, makes gRPC return the
-// transport's own error, which is no status.
+// a real gRPC server whose client leaves before the handler sends the headers;
+// an interceptor holds the handler until then. However the client leaves, the
+// failure is no error, also when gRPC fails it with an error which is no
+// status, as for a client that cancels its stream and closes its connection.
 func TestJobStreamLogsHeadersToAClientThatLeftBelowError(t *testing.T) {
 	tests := []struct {
 		name string
@@ -295,7 +273,7 @@ func TestJobStreamLogsHeadersToAClientThatLeftBelowError(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			logs := &sendErrorTestLog{}
-			manager := &capturingJobStreamTestManager{added: make(chan chan jobmanager.Job, 1)}
+			manager := &capturingJobStreamTestManager{added: make(chan chan jobmanager.Job, 1), removed: make(chan struct{})}
 			server := &Server{
 				ctx:        t.Context(),
 				jobManager: manager,
@@ -303,8 +281,7 @@ func TestJobStreamLogsHeadersToAClientThatLeftBelowError(t *testing.T) {
 			}
 			connEnd := &connEndTestHandler{ended: make(chan struct{})}
 			streamStarted, streamEnded := make(chan struct{}), make(chan struct{})
-			listener := bufconn.Listen(1 << 20)
-			grpcServer := grpc.NewServer(grpc.StatsHandler(connEnd), grpc.StreamInterceptor(
+			conn := startJobStreamTestServer(t, server, grpc.StatsHandler(connEnd), grpc.StreamInterceptor(
 				func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 					close(streamStarted)
 					<-ss.Context().Done()
@@ -315,18 +292,9 @@ func TestJobStreamLogsHeadersToAClientThatLeftBelowError(t *testing.T) {
 					}
 					return handler(srv, ss)
 				}))
-			proto.RegisterZenBpmServer(grpcServer, server)
-			go func() { _ = grpcServer.Serve(listener) }()
-			t.Cleanup(grpcServer.Stop)
-
-			conn, err := grpc.NewClient("passthrough:///bufnet",
-				grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
-				grpc.WithTransportCredentials(insecure.NewCredentials()))
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = conn.Close() })
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			_, err = proto.NewZenBpmClient(conn).JobStream(ctx)
+			_, err := proto.NewZenBpmClient(conn).JobStream(ctx)
 			require.NoError(t, err)
 			// the client may open the stream before the server has it
 			select {
@@ -352,7 +320,11 @@ func TestJobStreamLogsHeadersToAClientThatLeftBelowError(t *testing.T) {
 			entry := logs.entryOf(headerFailureMessage)
 			assert.Equal(t, "debug", entry["@level"], "log: %s", logs)
 			assert.Contains(t, entry["err"], tt.err, "log: %s", logs)
-			assert.Empty(t, manager.added, "the client was not added")
+			select {
+			case <-manager.removed:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the client was not removed")
+			}
 			assert.NotContains(t, logs.String(), `"@level":"error"`, "a client leaving logs no error")
 		})
 	}
@@ -455,10 +427,11 @@ func (m *blockingExtendTestManager) ExtendJobLockReq(ctx context.Context, _ jobm
 }
 
 // capturingJobStreamTestManager hands the client channel of every added
-// client to the test.
+// client to the test, and closes removed, if set, once the client is removed.
 type capturingJobStreamTestManager struct {
 	jobStreamTestManager
-	added chan chan jobmanager.Job
+	added   chan chan jobmanager.Job
+	removed chan struct{}
 }
 
 func (m *capturingJobStreamTestManager) AddClient(_ context.Context, _ jobmanager.ClientID, ch chan jobmanager.Job) error {
@@ -466,7 +439,61 @@ func (m *capturingJobStreamTestManager) AddClient(_ context.Context, _ jobmanage
 	return nil
 }
 
-func (m *capturingJobStreamTestManager) RemoveClient(context.Context, jobmanager.ClientID) {}
+func (m *capturingJobStreamTestManager) RemoveClient(context.Context, jobmanager.ClientID) {
+	if m.removed != nil {
+		close(m.removed)
+	}
+}
+
+// refusingJobStreamTestManager refuses the first refusals registrations, as
+// of a client ID already in use, and counts every registration.
+type refusingJobStreamTestManager struct {
+	jobStreamTestManager
+	refusals int32
+	adds     atomic.Int32
+}
+
+func (m *refusingJobStreamTestManager) AddClient(context.Context, jobmanager.ClientID, chan jobmanager.Job) error {
+	if m.adds.Add(1) <= m.refusals {
+		return errors.New("client with this id is already subscribed")
+	}
+	return nil
+}
+
+func (m *refusingJobStreamTestManager) RemoveClient(context.Context, jobmanager.ClientID) {}
+
+// startJobStreamTestServer serves server over an in-memory connection, with
+// the options, and returns a client connection to it.
+func startJobStreamTestServer(t *testing.T, server *Server, opts ...grpc.ServerOption) *grpc.ClientConn {
+	t.Helper()
+	return dialJobStreamTestServer(t, serveJobStreamTestServer(t, server, opts...))
+}
+
+// serveJobStreamTestServer serves server over an in-memory connection, with
+// the options, until the test ends.
+func serveJobStreamTestServer(t *testing.T, server *Server, opts ...grpc.ServerOption) *bufconn.Listener {
+	t.Helper()
+	listener := bufconn.Listen(1 << 20)
+	grpcServer := grpc.NewServer(opts...)
+	proto.RegisterZenBpmServer(grpcServer, server)
+	go func() { _ = grpcServer.Serve(listener) }()
+	t.Cleanup(grpcServer.Stop)
+	return listener
+}
+
+// dialJobStreamTestServer returns a client connection, with the options, to
+// the server serving on listener, closed when the test ends.
+func dialJobStreamTestServer(t *testing.T, listener *bufconn.Listener, opts ...grpc.DialOption) *grpc.ClientConn {
+	t.Helper()
+	opts = append([]grpc.DialOption{
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
+	}, opts...)
+	conn, err := grpc.NewClient("passthrough:///bufnet", opts...)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
 
 // sendErrorTestLog collects the JSON log of a server whose handler goroutines
 // write concurrently with the test.

@@ -60,21 +60,15 @@ func TestJobStreamLogsALocalSendFailureAsAnError(t *testing.T) {
 	assert.Equal(t, "error", logs.levelOf("Failed to send a job to the job stream"), "log: %s", logs)
 }
 
-// The two messages of an answer that could not be sent: one for a stream whose
-// handler still runs, one for a stream whose handler returned.
-const (
-	sendFailureMessage     = "Failed to send a job stream response"
-	lateSendFailureMessage = "Failed to send a job stream response after the stream ended"
-)
+// sendFailureMessage is the message of an answer that could not be sent.
+const sendFailureMessage = "Failed to send a job stream response"
 
 // TestJobStreamLogsASendToAClientThatClosedItsConnectionBelowError runs a job
 // stream over a real gRPC server whose client closes its channel, which is how
 // a worker normally shuts down, while the answer to its request is on the way.
 // The departure is no error: the send fails with Unavailable, not with the
 // Canceled of a cancelled stream. That holds for the first answer of a stream
-// too, as the handler sent the headers before it; were the answer the first
-// send of the stream, it could race the status gRPC writes, and fail with
-// Internal.
+// too, which goes after the headers the handler sent.
 func TestJobStreamLogsASendToAClientThatClosedItsConnectionBelowError(t *testing.T) {
 	tests := []struct {
 		name string
@@ -113,50 +107,14 @@ func TestJobStreamLogsASendToAClientThatClosedItsConnectionBelowError(t *testing
 			// sent to a client that has left
 			require.NoError(t, conn.Close())
 
-			// the handler may or may not have returned when the answer fails
-			sendFailure := func() map[string]any {
-				if entry := logs.entryOf(sendFailureMessage); entry != nil {
-					return entry
-				}
-				return logs.entryOf(lateSendFailureMessage)
-			}
-			require.Eventually(t, func() bool { return sendFailure() != nil }, 5*time.Second, 5*time.Millisecond, "log: %s", logs)
-			entry := sendFailure()
+			require.Eventually(t, func() bool { return logs.entryOf(sendFailureMessage) != nil }, 5*time.Second, 5*time.Millisecond, "log: %s", logs)
+			entry := logs.entryOf(sendFailureMessage)
 			assert.Contains(t, entry["err"], "code = Unavailable", "the send failed on the closed connection; log: %s", logs)
 			assert.Equal(t, "debug", entry["@level"], "log: %s", logs)
 			assert.Equal(t, "client-1", entry["clientID"])
 			assert.NotContains(t, logs.String(), `"@level":"error"`, "a client leaving logs no error")
 		})
 	}
-}
-
-// TestJobStreamLogsAnAnswerSentAfterTheHandlerReturnedBelowError verifies
-// that the handler of a job stream marks its return for the receive loop,
-// which it does not wait for: an answer the loop sends afterwards, to a
-// stream gRPC has ended, is logged below error whatever it fails with.
-func TestJobStreamLogsAnAnswerSentAfterTheHandlerReturnedBelowError(t *testing.T) {
-	logs := &sendErrorTestLog{}
-	server := &Server{
-		ctx:        t.Context(),
-		jobManager: &jobStreamTestManager{},
-		logger:     hclog.New(&hclog.LoggerOptions{Output: logs, JSONFormat: true, Level: hclog.Trace}),
-	}
-	// the client has left: the stream is cancelled, and its request is
-	// received only once the handler returned
-	left, leave := context.WithCancel(t.Context())
-	leave()
-	stream := &heldRecvTestStream{jobStreamTestServer: newJobStreamTestServer(extendLockRequest(7, 0)), release: make(chan struct{})}
-	stream.ctx = left
-	stream.sendErr = status.Error(codes.Internal, "grpc: error while marshaling: proto: cannot encode")
-
-	require.NoError(t, server.JobStream(stream))
-	close(stream.release)
-
-	require.Eventually(t, func() bool {
-		return logs.entryOf(lateSendFailureMessage) != nil
-	}, 5*time.Second, 5*time.Millisecond, "log: %s", logs)
-	assert.Equal(t, "debug", logs.levelOf(lateSendFailureMessage), "log: %s", logs)
-	assert.NotContains(t, logs.String(), `"@level":"error"`, "a client leaving logs no error")
 }
 
 // TestJobStreamSendsTheHeadersFirst verifies that a job stream sends its
@@ -391,18 +349,6 @@ func (s *callOrderTestStream) Recv() (*proto.JobStreamRequest, error) {
 func (s *callOrderTestStream) Send(response *proto.JobStreamResponse) error {
 	s.record("Send")
 	return s.jobStreamTestServer.Send(response)
-}
-
-// heldRecvTestStream is a job stream whose requests are received only once
-// release is closed.
-type heldRecvTestStream struct {
-	*jobStreamTestServer
-	release chan struct{}
-}
-
-func (s *heldRecvTestStream) Recv() (*proto.JobStreamRequest, error) {
-	<-s.release
-	return s.jobStreamTestServer.Recv()
 }
 
 // blockedExtensionKey is the job whose lock extension

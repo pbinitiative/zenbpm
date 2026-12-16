@@ -291,15 +291,22 @@ func waitClosed(t *testing.T, ch <-chan struct{}, msg string) {
 	}
 }
 
-// waitForGateClose waits until a goroutine waits in jobStreamRequests.close,
-// as the handler of a stream that ended does while a request is in progress.
-// The handler has then marked the gate closed, so the receive loop carries out
-// no request after the one in progress.
+// waitForGateClose waits until a goroutine is blocked on the gate's mutex in
+// jobStreamRequests.close, as the handler of a stream that ended is while a
+// request is in progress. close marks the gate closed before it takes the
+// mutex, so the receive loop then carries out no request after the one in
+// progress. A goroutine merely inside close may not have marked it yet.
 func waitForGateClose(t *testing.T) {
 	t.Helper()
 	buf := make([]byte, 1<<20)
 	require.Eventually(t, func() bool {
-		return strings.Contains(string(buf[:runtime.Stack(buf, true)]), "(*jobStreamRequests).close(")
+		for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+			header, frames, _ := strings.Cut(g, "\n")
+			if strings.Contains(header, "[sync.Mutex.Lock") && strings.Contains(frames, "(*jobStreamRequests).close(") {
+				return true
+			}
+		}
+		return false
 	}, 5*time.Second, time.Millisecond, "the handler did not close the gate")
 }
 

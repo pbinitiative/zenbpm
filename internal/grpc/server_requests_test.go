@@ -2,6 +2,7 @@ package grpc
 
 import (
 	"context"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -67,6 +68,9 @@ func TestJobStreamFinishesTheRequestInProgressBeforeItRemovesTheClient(t *testin
 			} else {
 				stop()
 			}
+			// the handler closes the gate before the extension ends: otherwise
+			// the receive loop could carry out the queued request first
+			waitForGateClose(t)
 			assert.Never(t, func() bool { return isClosed(returned) }, 100*time.Millisecond, 5*time.Millisecond,
 				"the handler returned while a request was in progress")
 			close(manager.extended)
@@ -285,6 +289,18 @@ func waitClosed(t *testing.T, ch <-chan struct{}, msg string) {
 	case <-time.After(5 * time.Second):
 		t.Fatal(msg)
 	}
+}
+
+// waitForGateClose waits until a goroutine waits in jobStreamRequests.close,
+// as the handler of a stream that ended does while a request is in progress.
+// The handler has then marked the gate closed, so the receive loop carries out
+// no request after the one in progress.
+func waitForGateClose(t *testing.T) {
+	t.Helper()
+	buf := make([]byte, 1<<20)
+	require.Eventually(t, func() bool {
+		return strings.Contains(string(buf[:runtime.Stack(buf, true)]), "(*jobStreamRequests).close(")
+	}, 5*time.Second, time.Millisecond, "the handler did not close the gate")
 }
 
 // orderedTestStream is a job stream which records its sends in events. Its

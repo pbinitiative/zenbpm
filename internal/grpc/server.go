@@ -25,9 +25,11 @@ import (
 	"github.com/pbinitiative/zenbpm/internal/log"
 	otelpropagation "go.opentelemetry.io/otel/propagation"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	oteltracing "google.golang.org/grpc/experimental/opentelemetry"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/stats/opentelemetry"
+	"google.golang.org/grpc/status"
 )
 
 type Server struct {
@@ -107,6 +109,14 @@ func (s *Server) JobStream(stream grpc.BidiStreamingServer[proto.JobStreamReques
 		return fmt.Errorf("failed to add client: %w", err)
 	}
 	defer s.jobManager.RemoveClient(s.ctx, clientID)
+	// Send the headers before any job or answer: a first send writes them, and
+	// for a client that left it can race the status gRPC writes and fail with
+	// Internal. They follow AddClient, so a refused registration is still
+	// answered without headers, which a client's retry policy can retry.
+	if err := sendJobStreamHeaders(stream); err != nil {
+		s.logSendError(err, "Failed to send the job stream headers", "clientID", clientID)
+		return nil
+	}
 	sendMu := &sync.Mutex{}
 	recvDone := make(chan struct{})
 	// the handler does not wait for the receive loop, which may still answer
@@ -450,13 +460,12 @@ func refusalReason(err error) string {
 //
 // handlerDone is closed once the handler of the stream returned. An answer
 // which fails after that is logged at debug level, as it normally fails
-// because the stream ended: a client which closed its connection before the
-// stream sent anything makes the answer fail with Internal ("SendHeader called
-// multiple times"), as it races the status gRPC writes for the handler.
+// because the stream ended: as the handler sends the headers first, with
+// Canceled or Unavailable.
 // An answer over the send limit stays an error (see zenerr.IsSendOverLimit).
-// An answer which does not encode is this server's failure too, but fails with
-// Internal as well, so its code does not tell it from the race. Logging a late
-// one at debug level is accepted: the answers are small messages built here.
+// An answer which does not encode is this server's failure, and fails with
+// Internal, but a late one is logged at debug level as well: the answers are
+// small messages built here.
 func (s *Server) sendJobStreamResponse(stream grpc.BidiStreamingServer[proto.JobStreamRequest, proto.JobStreamResponse], clientID jobmanager.ClientID, sendMu *sync.Mutex, handlerDone <-chan struct{}, resp *proto.JobStreamResponse) bool {
 	err := sendJobStreamResponse(stream, sendMu, resp)
 	if err == nil {
@@ -490,6 +499,22 @@ func (s *Server) logSendError(err error, msg string, args ...any) {
 		return
 	}
 	s.logger.Error(msg, args...)
+}
+
+// sendJobStreamHeaders sends the headers of a job stream. Unlike Send,
+// SendHeader does not convert the transport's errors: to a client that
+// cancelled its stream and closed its connection, it fails with the raw
+// "transport is closing", which is no status. In grpc-go v1.85.0 that is the
+// only such error, so an error which is no status is taken as Unavailable.
+func sendJobStreamHeaders(stream grpc.ServerStream) error {
+	err := stream.SendHeader(metadata.MD{})
+	if err == nil {
+		return nil
+	}
+	if _, isStatus := status.FromError(err); isStatus {
+		return err
+	}
+	return status.Error(codes.Unavailable, err.Error())
 }
 
 func unknownRequestError(req any) *proto.JobStreamResponse {

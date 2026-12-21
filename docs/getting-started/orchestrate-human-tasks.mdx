@@ -24,7 +24,7 @@ A minimal **approval** process: a request comes in, a person approves or rejects
 
 {/* Rendered from getting-started/03-orchestrate-human-tasks/approval-process.bpmn via bpmn-to-image.
     Keep the .bpmn source next to the PNG so the figure always matches the real process. */}
-![The Approval process: Request received → Approve Request (user task) → Done](../assets/images/approval-process.png)
+![The Approval process: Request received → Approve Request (user task) → Request decided](../assets/images/approval-process.png)
 
 This chapter's process is `approval-process.bpmn`. From `getting-started/`, move into the chapter folder:
 
@@ -34,7 +34,7 @@ cd 03-orchestrate-human-tasks
 
 In the BPMN, the human step is a plain `<bpmn:userTask>` element. Unlike a service task, ZenBPM needs no extension markup to recognize it: reaching any user task always creates a job of the fixed type `user-task-type` and waits — that's all `approval-process.bpmn` relies on here.
 
-You can optionally route a user task to a specific person or group right in the model, with a native `<zenbpm:assignmentDefinition assignee="..." candidateGroups="..." />` extension element — see [User task](../../reference/bpmn/supported-elements/activities/tasks/user-task) for the full attribute reference. This tutorial assigns at runtime instead, over REST, in Step 3 below, which is why `approval-process.bpmn` carries no extension elements at all.
+You can optionally route a user task to a specific person or group right in the model, with a native `<zenbpm:assignmentDefinition assignee="..." candidateGroups="..." />` extension element — see [User task](../../reference/bpmn/supported-elements/activities/tasks/user-task) for the full attribute reference. This tutorial assigns at runtime instead, over REST, in Step 3 below, which is why `approval-process.bpmn` has no assignment definition. Its only extension element is an output mapping, which keeps the decision you submit in Step 4 as a variable of the process instance.
 
 ## Step 1: Deploy and start {#step-1-deploy-and-start}
 

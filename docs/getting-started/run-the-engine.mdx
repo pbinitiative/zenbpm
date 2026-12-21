@@ -34,6 +34,17 @@ cd zenbpm-examples/getting-started
 
 Every chapter below is a folder here, and the engine is defined once in `compose.yaml` at this level.
 
+:::tip See everything running first
+The repository's `examples/` folder starts the engine, the web UI, sample processes and their workers with one command:
+
+```bash
+cd ../examples
+docker compose up -d
+```
+
+Open http://localhost:9000 to look around. Before you continue here, run `docker compose down` in that folder and `cd ../getting-started`, because this tutorial's engine uses the same ports.
+:::
+
 ## Start the engine {#start-the-engine}
 
 From the `getting-started/` folder:

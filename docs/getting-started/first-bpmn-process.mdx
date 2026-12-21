@@ -97,7 +97,7 @@ ZenBPM ships officially supported clients for Java and Go, and this chapter incl
 
 The Java client is a Spring Boot starter: you declare a worker as a bean method annotated with `@JobWorker`, and the starter connects to the engine on startup.
 
-The client is on **Maven Central** under `org.pbinitiative.zenbpm`, versioned in step with the engine (`1.4.0`). Here is a complete, copy-pasteable `pom.xml`:
+The client is on **Maven Central** under `org.pbinitiative.zenbpm`, versioned in step with the engine (`1.11.0`). Here is the chapter's complete, copy-pasteable `pom.xml`:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -106,6 +106,7 @@ The client is on **Maven Central** under `org.pbinitiative.zenbpm`, versioned in
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
 
+  <!-- Spring Boot parent gives us dependency management and the spring-boot:run goal. -->
   <parent>
     <groupId>org.springframework.boot</groupId>
     <artifactId>spring-boot-starter-parent</artifactId>
@@ -119,7 +120,8 @@ The client is on **Maven Central** under `org.pbinitiative.zenbpm`, versioned in
 
   <properties>
     <java.version>17</java.version>
-    <zenbpm.version>1.4.0</zenbpm.version>
+    <!-- ZenBPM Java client (on Maven Central); version tracks the engine version. -->
+    <zenbpm.version>1.11.0</zenbpm.version>
     <opentelemetry.version>1.58.0</opentelemetry.version>
   </properties>
 
@@ -137,18 +139,20 @@ The client is on **Maven Central** under `org.pbinitiative.zenbpm`, versioned in
   </dependencyManagement>
 
   <dependencies>
-    <!-- Spring Boot core. The ZenBPM starter declares spring-boot-autoconfigure as optional (not transitive), so the application must provide Spring Boot itself. -->
+    <!-- Spring Boot core. The ZenBPM starter declares spring-boot-autoconfigure as
+         optional (not transitive), so the application must provide Spring Boot itself. -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter</artifactId>
     </dependency>
-    <!-- ZenBPM Spring Boot starter: provides @JobWorker and auto-connects on startup. -->
+    <!-- ZenBPM Spring Boot starter: provides @JobWorker and auto-connects on startup.
+         Pulls in zenbpm-client-core transitively. On Maven Central — no extra repo needed. -->
     <dependency>
       <groupId>org.pbinitiative.zenbpm</groupId>
       <artifactId>zenbpm-spring-boot-starter</artifactId>
       <version>${zenbpm.version}</version>
     </dependency>
-    <!-- Required for gRPC job workers. -->
+    <!-- Required for gRPC job workers (the @JobWorker transport). -->
     <dependency>
       <groupId>io.grpc</groupId>
       <artifactId>grpc-netty-shaded</artifactId>

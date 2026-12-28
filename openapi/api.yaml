@@ -4247,8 +4247,8 @@ components:
         when a message for an event sub process did not reach its instance: a concurrent
         publication or the end of the instance took the subscription first, or the instance has
         no active element left and starts no further event sub process. A message for a message
-        start event or an instantiating receive task has always started the instance the answer
-        names. Both properties are also absent while a cluster is upgraded and the partition
+        start event or a receive task always names the instance it started or reached. Both
+        properties are also absent while a cluster is upgraded and the partition
         leader is of an earlier version, which does not tell what the message did.
       properties:
         processInstanceKey:

@@ -112,7 +112,10 @@ For a business rule task, `decisionOutput` is what lands in the task's `resultVa
 > requested decision. Now each entry has its own output, which can be any JSON value. A Go client built with an earlier
 > `pkg/zenclient` cannot decode an entry whose output is not an object: rebuild it, and read
 > `EvaluatedDecisionResult.DecisionOutput` as `interface{}` instead of a map. While the nodes of a cluster are upgraded
-> one after the other, a node still on the older release answers as before.
+> one after the other, a node still on the older release answers as before. In an upgrade from release 1.5.0 or earlier,
+> an upgraded node answers `500` while a node of the earlier release evaluates a decision whose id differs from its name,
+> or from its variable name for a literal expression. The evaluation is stored all the same, so repeating the request
+> stores another one: finish the upgrade before evaluating such decisions over REST.
 
 ## Evaluating a decision requirements graph
 

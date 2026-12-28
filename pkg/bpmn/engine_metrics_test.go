@@ -53,15 +53,10 @@ func TestRecordMessageCorrelationFailure(t *testing.T) {
 // one subscription: the second publication finds it consumed.
 func TestAMessageWhichReachedNothingIsNotCountedAsCorrelated(t *testing.T) {
 	metered, reader := newMetricsTestEngine(t)
-	_, engine := startPublishResultEngine(t)
+	store, engine := startPublishResultEngine(t)
 	engine.metrics = metered.metrics
-	def, err := engine.LoadFromFile(t.Context(), "./test-cases/process_definition_start_event/message-start-event-process.bpmn")
-	require.NoError(t, err)
-	require.NoError(t, engine.RegisterProcessDefinitionSubscriptions(t.Context(), def.Key))
-	subscription, err := engine.persistence.FindMessageSubscriptionByName(t.Context(), "messageStartEventProcessRef", nil, bpmnruntime.ActivityStateActive)
-	require.NoError(t, err)
 
-	assertOnlyTheFirstPublicationNamesAnInstance(t, engine, subscription, PublishMessageOutcomeStarted)
+	assertOnlyTheFirstPublicationReachesTheEventSubProcess(t, store, engine)
 
 	assert.Equal(t, int64(1), counterValue(t, reader, "messages_correlated"))
 }

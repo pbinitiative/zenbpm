@@ -10,146 +10,41 @@ import (
 	"github.com/pbinitiative/zenbpm/pkg/storage"
 )
 
-// startEventInstanceCreationTrigger captures the per-trigger (message subscription or timer)
-// variations of activating a process-definition-level start event that creates a brand-new
-// process instance. The shared activation flow is implemented in
-// (*Engine).handleStartEventInstanceCreation.
-type startEventInstanceCreationTrigger struct {
-	// triggerKey is the unique key of the subscription/timer that fired. It is used to
-	// serialize concurrent activations of the same trigger via runningInstances.lockInstance.
-	triggerKey int64
-	// processDefinitionKey is the process definition that owns the start event.
-	processDefinitionKey int64
-	// elementId is the BPMN id of the start event that owns the trigger.
-	elementId string
-	// inputVariables are the trigger variables (e.g. a message payload). Message
-	// start-event output mappings are applied before these variables are passed to
-	// the new instance. For timers this is empty.
-	inputVariables map[string]any
-	// refresh re-reads the trigger state under the trigger lock and reports whether activation
-	// should be skipped (because a concurrent publisher/timer-fire has already consumed it).
-	// It must NOT mutate the batch.
-	refresh func(ctx context.Context) (skip bool, err error)
-	// markConsumed records the trigger as consumed (timer Triggered / subscription Completed)
-	// on the batch.
-	markConsumed func(ctx context.Context, batch storage.Batch) error
-	// inFlightTriggeredTimerKey is set for timer triggers and identifies the timer whose Triggered
-	// transition is being written by markConsumed on the same batch. It lets timeCycle renewal see
-	// a consistent view of the cycle history even though the just-consumed timer is still persisted as Created.
-	inFlightTriggeredTimerKey *int64
-}
-
-// handleStartEventInstanceCreation is the shared implementation for activating a
-// process-definition-level start event (message or timer). It:
-//  1. serializes concurrent fires of the same trigger,
-//  2. re-validates the trigger via t.refresh (silently no-ops if already consumed),
-//  3. resolves the start event and evaluates its output mapping, leaving the trigger intact if the mapping fails,
-//  4. marks the original trigger as consumed in a batch,
-//  5. re-creates a fresh subscription/timer (Active/Created state) for the same start event so that the next event can fire another process instance,
-//  6. flushes the batch (so that even if instance creation later fails the trigger is not re-fired and the renewal is persisted), and
-//  7. creates the new process instance.
+// publishMessageOnInstanceCreation starts a process instance for a message published to a definition-level
+// subscription: at the instantiating receive task the subscription belongs to, or else at its message start
+// event. It returns the started instance, and an error where the subscription is not active any more.
 //
-// It returns the created instance, or nil when the trigger was already consumed and nothing was started.
-func (engine *Engine) handleStartEventInstanceCreation(ctx context.Context, t startEventInstanceCreationTrigger) (runtime.ProcessInstance, error) {
-	engine.runningInstances.lockInstance(t.triggerKey)
-	defer engine.runningInstances.unlockInstance(t.triggerKey)
-
-	skip, err := t.refresh(ctx)
+// The subscription of a message start event is not consumed: it stays active until a deployment, an archival
+// or a deletion retires it. Any number of messages published at once therefore each start an instance, and
+// none finds the subscription taken by another one.
+func (engine *Engine) publishMessageOnInstanceCreation(ctx context.Context, message *runtime.DefinitionMessageSubscription, variables map[string]any) (runtime.ProcessInstance, error) {
+	processDefinition, err := engine.persistence.FindProcessDefinitionByKey(ctx, message.ProcessDefinitionKey)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(newEngineErrorf("no process definition with key %d", message.ProcessDefinitionKey), err)
 	}
-	if skip {
-		return nil, nil
+	if receiveTask := findReceiveTaskById(&processDefinition.Definitions.Process, message.ElementId); receiveTask != nil && receiveTask.Instantiate {
+		return engine.publishMessageOnReceiveTaskInstanceCreation(ctx, message, variables)
+	}
+	startEvent := findStartEventById(&processDefinition.Definitions.Process, message.ElementId)
+	if startEvent == nil {
+		return nil, fmt.Errorf("failed to find start event %q on process definition %d", message.ElementId, message.ProcessDefinitionKey)
 	}
 
-	// Look up the process definition + start event so we can evaluate the output mapping and renew the
-	// trigger. A failed lookup does NOT abort here: the consumption below must still be flushed so that a
-	// trigger pointing at a missing definition/element does not get re-fired forever.
-	consumed, err := engine.consumeStartEventTrigger(ctx, t)
+	// The caller may have read the subscription a while ago. One which is retired after this check still
+	// starts an instance, unless its definition is archived (admitInstance).
+	if _, err := engine.persistence.FindMessageSubscriptionByKey(ctx, message.Key, runtime.ActivityStateActive); err != nil {
+		return nil, errors.Join(newEngineErrorf("failed to find active message subscription: %d", message.Key), err)
+	}
+
+	instanceVariables, err := engine.mapStartEventTriggerVariables(*startEvent, variables)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to apply output mappings for start event %s of definition %d: %w", message.ElementId, message.ProcessDefinitionKey, err)
 	}
-
-	// NOTE: from this point on the original trigger has been persisted as "consumed" and the renewed
-	// trigger (if any) has been persisted as Active. If the lookups below or the instance creation
-	// itself fail we return an error to the caller, but the consumption is intentionally not rolled
-	// back — re-firing the trigger would risk duplicate process instances. Callers (REST/gRPC) will
-	// surface the error to the client even though the subscription/timer state has advanced.
-	if consumed.definitionErr != nil {
-		return nil, errors.Join(newEngineErrorf("no process definition with key %d", t.processDefinitionKey), consumed.definitionErr)
-	}
-	if consumed.startEvent == nil {
-		return nil, fmt.Errorf("failed to find start event %q on process definition %d", t.elementId, t.processDefinitionKey)
-	}
-
-	instance, err := engine.CreateInstanceWithStartingElements(ctx, t.processDefinitionKey, []string{t.elementId}, consumed.instanceVariables, nil)
+	instance, err := engine.CreateInstanceWithStartingElements(ctx, message.ProcessDefinitionKey, []string{message.ElementId}, instanceVariables, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create process instance for start event %s of definition %d: %w", t.elementId, t.processDefinitionKey, err)
+		return nil, fmt.Errorf("failed to create process instance for start event %s of definition %d: %w", message.ElementId, message.ProcessDefinitionKey, err)
 	}
 	return instance, nil
-}
-
-// consumedStartEventTrigger is what the instance a consumed trigger starts is
-// created from.
-type consumedStartEventTrigger struct {
-	// startEvent is the start event the trigger fired, nil where its
-	// definition or the element is not found.
-	startEvent *bpmn20.TStartEvent
-	// definitionErr tells why the definition of the trigger is not found.
-	definitionErr     error
-	instanceVariables map[string]any
-}
-
-// consumeStartEventTrigger marks the trigger consumed and renews it, in one
-// flushed batch, and returns what the new instance is created from. It holds
-// archivalMu from the read of the definition until the batch is flushed, like
-// the start of an instance (admitInstance): an archival which writes its mark
-// meanwhile waits, so that a renewal of an archived definition's trigger is
-// not written after the archival retired its subscriptions.
-func (engine *Engine) consumeStartEventTrigger(ctx context.Context, t startEventInstanceCreationTrigger) (consumedStartEventTrigger, error) {
-	engine.archivalMu.RLock()
-	defer engine.archivalMu.RUnlock()
-
-	processDefinition, pdErr := engine.persistence.FindProcessDefinitionByKey(ctx, t.processDefinitionKey)
-	var startEvent *bpmn20.TStartEvent
-	if pdErr == nil {
-		startEvent = findStartEventById(&processDefinition.Definitions.Process, t.elementId)
-	}
-
-	// The output mapping is evaluated BEFORE the trigger is consumed. Evaluation is pure (it writes
-	// nothing to the batch), so a deterministic definition-level error — e.g. a mapping source the payload
-	// does not satisfy — fails without consuming the subscription. The message payload therefore stays
-	// replayable instead of being dropped with neither a process instance nor an incident to show for it.
-	instanceVariables := t.inputVariables
-	if startEvent != nil && isMessageStartEvent(startEvent) {
-		var err error
-		instanceVariables, err = engine.mapStartEventTriggerVariables(*startEvent, t.inputVariables)
-		if err != nil {
-			return consumedStartEventTrigger{}, fmt.Errorf("failed to apply output mappings for start event %s of definition %d: %w", t.elementId, t.processDefinitionKey, err)
-		}
-	}
-
-	batch := engine.persistence.NewBatch()
-
-	// Mark the original trigger as consumed BEFORE attempting to create the process instance.
-	// This prevents the same trigger from being processed twice if a concurrent
-	// publisher races with us, or if instance creation later fails.
-	if err := t.markConsumed(ctx, batch); err != nil {
-		return consumedStartEventTrigger{}, err
-	}
-
-	// a trigger of an archived definition which fired before its retirement is
-	// consumed but not renewed, and starts no instance (CreateInstanceWithStartingElements)
-	if startEvent != nil && processDefinition.ArchivedAt == nil {
-		if renewErr := engine.renewStartEventTrigger(ctx, batch, processDefinition, *startEvent, t.inFlightTriggeredTimerKey); renewErr != nil {
-			return consumedStartEventTrigger{}, renewErr
-		}
-	}
-
-	if err := batch.Flush(ctx); err != nil {
-		return consumedStartEventTrigger{}, fmt.Errorf("failed to flush start event trigger consumption batch (trigger=%d, definition=%d): %w", t.triggerKey, t.processDefinitionKey, err)
-	}
-	return consumedStartEventTrigger{startEvent: startEvent, definitionErr: pdErr, instanceVariables: instanceVariables}, nil
 }
 
 func (engine *Engine) mapStartEventTriggerVariables(startEvent bpmn20.TStartEvent, inputVariables map[string]any) (map[string]any, error) {
@@ -167,6 +62,108 @@ func (engine *Engine) mapStartEventTriggerVariables(startEvent bpmn20.TStartEven
 	return instanceVariables, nil
 }
 
+// processTimerTriggerOnInstanceCreation activates a (definition-level) timer start event by consuming the given timer,
+// registering a fresh timer for follow-up firings and creating a new process instance. A timer which was triggered or
+// cancelled before starts nothing, and that is no error: the same timer can be fired more than once.
+func (engine *Engine) processTimerTriggerOnInstanceCreation(ctx context.Context, timer runtime.Timer) (*runtime.ProcessInstance, []runtime.ExecutionToken, error) {
+	engine.runningInstances.lockInstance(timer.Key)
+	defer engine.runningInstances.unlockInstance(timer.Key)
+
+	// Re-read the timer under its lock to confirm we are the first to fire it.
+	current, err := engine.persistence.GetTimer(ctx, timer.Key)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, errors.Join(newEngineErrorf("failed to find timer %d", timer.Key), err)
+	}
+	if current.TimerState == runtime.TimerStateTriggered || current.TimerState == runtime.TimerStateCancelled {
+		return nil, nil, nil
+	}
+
+	// NOTE: from this point on the timer is persisted as Triggered and its renewal (if any) as Created. If the
+	// instance creation fails we return an error, but the consumption is intentionally not rolled back:
+	// firing the timer again would risk duplicate process instances.
+	variables, err := engine.consumeStartTimer(ctx, current)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if _, err := engine.CreateInstanceWithStartingElements(ctx, timer.ProcessDefinitionKey, []string{timer.ElementId}, variables, nil); err != nil {
+		return nil, nil, fmt.Errorf("failed to create process instance for start event %s of definition %d: %w", timer.ElementId, timer.ProcessDefinitionKey, err)
+	}
+	return nil, nil, nil
+}
+
+// consumeStartTimer marks the timer of a start event triggered and renews it where it is a cycle, in one
+// flushed batch, and returns the variables the new instance starts with. A timer whose definition or start event is not found is consumed all the same, so that it is
+// not fired forever, and reported as an error.
+//
+// It holds archivalMu from the read of the definition until the batch is flushed, like the start of an
+// instance (admitInstance): an archival which writes its mark meanwhile waits, so that a renewal of an
+// archived definition's timer is not written after the archival retired its timers.
+func (engine *Engine) consumeStartTimer(ctx context.Context, timer runtime.Timer) (map[string]any, error) {
+	engine.archivalMu.RLock()
+	defer engine.archivalMu.RUnlock()
+
+	var startEvent *bpmn20.TStartEvent
+	processDefinition, startEventErr := engine.persistence.FindProcessDefinitionByKey(ctx, timer.ProcessDefinitionKey)
+	if startEventErr != nil {
+		startEventErr = errors.Join(newEngineErrorf("no process definition with key %d", timer.ProcessDefinitionKey), startEventErr)
+	} else if startEvent = findStartEventById(&processDefinition.Definitions.Process, timer.ElementId); startEvent == nil {
+		startEventErr = fmt.Errorf("failed to find start event %q on process definition %d", timer.ElementId, timer.ProcessDefinitionKey)
+	}
+
+	variables := map[string]any{}
+	// a start event which has a message besides the timer does not map its outputs when the instance runs
+	// (applyStartEventOutputMappings)
+	if startEvent != nil && isMessageStartEvent(startEvent) {
+		var err error
+		if variables, err = engine.mapStartEventTriggerVariables(*startEvent, variables); err != nil {
+			return nil, fmt.Errorf("failed to apply output mappings for start event %s of definition %d: %w", timer.ElementId, timer.ProcessDefinitionKey, err)
+		}
+	}
+
+	batch := engine.persistence.NewBatch()
+	timer.TimerState = runtime.TimerStateTriggered
+	if err := batch.SaveTimer(ctx, timer); err != nil {
+		return nil, fmt.Errorf("failed to update timer state for timer %d: %w", timer.Key, err)
+	}
+	batch.AddPostFlushAction(ctx, func() {
+		engine.recordTimerMetric(ctx, timer)
+	})
+
+	// a timer of an archived definition which fired before its retirement is
+	// consumed but not renewed, and starts no instance (CreateInstanceWithStartingElements)
+	if startEvent != nil && processDefinition.ArchivedAt == nil {
+		if err := engine.renewStartTimer(ctx, batch, *startEvent, timer); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := batch.Flush(ctx); err != nil {
+		return nil, fmt.Errorf("failed to flush start event timer consumption batch (timer=%d, definition=%d): %w", timer.Key, timer.ProcessDefinitionKey, err)
+	}
+	return variables, startEventErr
+}
+
+// renewStartTimer creates the next timer of a start event with a timeCycle, on the batch which writes the
+// Triggered state of the timer that fired. createCycleStartTimer is told of that one, as it still finds it
+// persisted as Created, and creates nothing once the configured number of repetitions has been consumed.
+// timeDate / timeDuration timers are one-shot per BPMN semantics and are not renewed.
+func (engine *Engine) renewStartTimer(ctx context.Context, batch storage.Batch, startEvent bpmn20.TStartEvent, triggered runtime.Timer) error {
+	for _, eventDefinition := range startEvent.EventDefinitions {
+		timerDefinition, ok := eventDefinition.(bpmn20.TTimerEventDefinition)
+		if !ok || timerDefinition.TimeCycle == nil {
+			continue
+		}
+		if err := engine.createTimerStartEventTimers(ctx, batch, timerDefinition, startEvent, triggered.ProcessDefinitionKey, nil, &triggered.Key, nil); err != nil {
+			return fmt.Errorf("failed to re-create cycle timer for start event %s of definition %d: %w", startEvent.GetId(), triggered.ProcessDefinitionKey, err)
+		}
+	}
+	return nil
+}
+
 func isMessageStartEvent(startEvent *bpmn20.TStartEvent) bool {
 	for _, eventDefinition := range startEvent.EventDefinitions {
 		if _, ok := eventDefinition.(bpmn20.TMessageEventDefinition); ok {
@@ -176,45 +173,6 @@ func isMessageStartEvent(startEvent *bpmn20.TStartEvent) bool {
 	return false
 }
 
-// renewStartEventTrigger re-creates the trigger on the given start event so that subsequent firings
-// can spawn additional process instances. The new trigger is persisted via the batch and is independent
-// of the just-consumed one (different key, Active/Created state).
-//
-// Renewal semantics by event definition kind:
-//   - Message: always re-created (start-event message subscriptions are inherently long-lived).
-//   - Timer with timeCycle: re-armed via createTimerStartEventTimers; createCycleStartTimer is a no-op once the configured number of repetitions has been consumed.
-//   - Timer with timeDate / timeDuration: NOT renewed — these are one-shot per BPMN semantics.
-//   - Other event definitions (signal/error/...): not yet supported as definition-level start triggers.
-//
-// inFlightTriggeredTimerKey, if non-nil, identifies the timer whose Triggered transition is being written by markConsumed
-// on the same batch. Cycle renewal compensates for the fact that this timer is still persisted as Created when stats are queried.
-func (engine *Engine) renewStartEventTrigger(
-	ctx context.Context,
-	batch storage.Batch,
-	processDefinition runtime.ProcessDefinition,
-	startEvent bpmn20.TStartEvent,
-	inFlightTriggeredTimerKey *int64,
-) error {
-	for _, eventDef := range startEvent.EventDefinitions {
-		switch typed := eventDef.(type) {
-		case bpmn20.TMessageEventDefinition:
-			if err := engine.createMessageStartEventMessageSubscriptions(ctx, batch, eventDef, startEvent, processDefinition, nil); err != nil {
-				return fmt.Errorf("failed to re-create message subscription for start event %s of definition %d: %w", startEvent.GetId(), processDefinition.Key, err)
-			}
-		case bpmn20.TTimerEventDefinition:
-			if typed.TimeCycle == nil { // timeDate / timeDuration timers are one-shot per BPMN semantics and must NOT be renewed.
-				continue
-			}
-			if err := engine.createTimerStartEventTimers(ctx, batch, eventDef, startEvent, processDefinition.Key, nil, inFlightTriggeredTimerKey, nil); err != nil {
-				return fmt.Errorf("failed to re-create cycle timer for start event %s of definition %d: %w", startEvent.GetId(), processDefinition.Key, err)
-			}
-		default:
-			// Other event definitions (signal/error/...) are not supported as definition-level start-event triggers yet; nothing to renew.
-		}
-	}
-	return nil
-}
-
 func findStartEventById(process *bpmn20.TProcess, id string) *bpmn20.TStartEvent {
 	for i := range process.StartEvents {
 		if process.StartEvents[i].GetId() == id {
@@ -222,96 +180,4 @@ func findStartEventById(process *bpmn20.TProcess, id string) *bpmn20.TStartEvent
 		}
 	}
 	return nil
-}
-
-// publishMessageOnInstanceCreation activates a (definition-level) message subscription that creates a new
-// process instance. It routes to the instantiating receive task path when the subscription belongs to a
-// receive task marked with instantiate="true", otherwise it activates a message start event.
-// It returns the created instance, or nil when a concurrent publisher consumed the subscription first.
-func (engine *Engine) publishMessageOnInstanceCreation(ctx context.Context, message *runtime.DefinitionMessageSubscription, variables map[string]any) (runtime.ProcessInstance, error) {
-	processDefinition, err := engine.persistence.FindProcessDefinitionByKey(ctx, message.ProcessDefinitionKey)
-	if err != nil {
-		engine.logger.Warn("failed to load process definition while routing definition message subscription; treating as message start event",
-			"processDefinition", message.ProcessDefinitionKey,
-			"elementId", message.ElementId,
-			"subscription", message.Key,
-			"err", err,
-		)
-	} else if receiveTask := findReceiveTaskById(&processDefinition.Definitions.Process, message.ElementId); receiveTask != nil && receiveTask.Instantiate {
-		return engine.publishMessageOnReceiveTaskInstanceCreation(ctx, message, variables)
-	}
-
-	// Refreshed subscription is captured here so markConsumed below can save the up-to-date pointer.
-	current := message
-	return engine.handleStartEventInstanceCreation(ctx, startEventInstanceCreationTrigger{
-		triggerKey:           message.Key,
-		processDefinitionKey: message.ProcessDefinitionKey,
-		elementId:            message.ElementId,
-		inputVariables:       variables,
-		refresh: func(ctx context.Context) (bool, error) {
-			// Re-fetch under the trigger lock to confirm we're the winner. If another publisher already
-			// consumed this subscription it will be Completed / Terminated / not found, in which case we
-			// silently no-op (BPMN allows at-least-once message delivery to be deduplicated).
-			refreshed, err := engine.persistence.FindMessageSubscriptionByKey(ctx, message.Key, runtime.ActivityStateActive)
-			if err != nil {
-				if errors.Is(err, storage.ErrNotFound) {
-					return true, nil
-				}
-				return false, errors.Join(newEngineErrorf("failed to find active message subscription: %d", message.Key), err)
-			}
-			defSub, ok := refreshed.(*runtime.DefinitionMessageSubscription)
-			if !ok {
-				return false, fmt.Errorf("expected DefinitionMessageSubscription for key %d, got %T", message.Key, refreshed)
-			}
-			current = defSub
-			return false, nil
-		},
-		markConsumed: func(ctx context.Context, batch storage.Batch) error {
-			current.State = runtime.ActivityStateCompleted
-			if err := batch.SaveMessageSubscription(ctx, current); err != nil {
-				return fmt.Errorf("failed to save message subscription %d: %w", current.Key, err)
-			}
-			return nil
-		},
-	})
-}
-
-// processTimerTriggerOnInstanceCreation activates a (definition-level) timer start event by consuming the given timer,
-// registering a fresh timer for follow-up firings and creating a new process instance.
-func (engine *Engine) processTimerTriggerOnInstanceCreation(ctx context.Context, timer runtime.Timer) (*runtime.ProcessInstance, []runtime.ExecutionToken, error) {
-	current := timer
-	_, err := engine.handleStartEventInstanceCreation(ctx, startEventInstanceCreationTrigger{
-		triggerKey:                timer.Key,
-		processDefinitionKey:      timer.ProcessDefinitionKey,
-		elementId:                 timer.ElementId,
-		inputVariables:            map[string]any{},
-		inFlightTriggeredTimerKey: &timer.Key,
-		refresh: func(ctx context.Context) (bool, error) {
-			refreshed, err := engine.persistence.GetTimer(ctx, timer.Key)
-			if err != nil {
-				if errors.Is(err, storage.ErrNotFound) {
-					return true, nil
-				}
-				return false, errors.Join(newEngineErrorf("failed to find timer %d", timer.Key), err)
-			}
-			switch refreshed.TimerState {
-			case runtime.TimerStateTriggered, runtime.TimerStateCancelled:
-				return true, nil
-			}
-			current = refreshed
-			return false, nil
-		},
-		markConsumed: func(ctx context.Context, batch storage.Batch) error {
-			current.TimerState = runtime.TimerStateTriggered
-			if err := batch.SaveTimer(ctx, current); err != nil {
-				return fmt.Errorf("failed to update timer state for timer %d: %w", current.Key, err)
-			}
-			consumed := current
-			batch.AddPostFlushAction(ctx, func() {
-				engine.recordTimerMetric(ctx, consumed)
-			})
-			return nil
-		},
-	})
-	return nil, nil, err
 }

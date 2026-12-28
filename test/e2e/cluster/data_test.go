@@ -166,6 +166,66 @@ func TestMessageCorrelationAcrossNodes(t *testing.T) {
 	assert.Equal(t, new(zenclient.PublishMessageResultOutcomeCorrelated), result.Outcome)
 }
 
+// TestConcurrentStartMessagesAcrossNodes publishes one start message through
+// every node at once. Each node resolves the name to the subscription in its
+// own replica before it calls the partition leader, and most of them do not
+// lead the partition.
+func TestConcurrentStartMessagesAcrossNodes(t *testing.T) {
+	const publicationsPerNode = 10
+	tc := NewTestCluster(t, 3)
+	defer tc.Teardown(t)
+	WaitForHealthy(t, tc, 150*time.Second)
+	nodes := tc.RunningNodes()
+
+	DeployDefinitionOnNode(t, nodes[0], "process_definition_start_event/message-start-event-process.bpmn")
+	publish := func(node *TestNode) (*zenclient.PublishMessageResponse, error) {
+		return node.RestClient.PublishMessageWithResponse(context.Background(),
+			zenclient.PublishMessageJSONRequestBody{MessageName: "messageStartEventProcessRef"})
+	}
+	var answered []int64
+	for _, node := range nodes {
+		// the node reads the subscription from its replica, which may lag behind
+		require.EventuallyWithT(t, func(collect *assert.CollectT) {
+			response, err := publish(node)
+			require.NoError(collect, err)
+			require.NotNil(collect, response.JSON201, string(response.Body))
+			require.NotNil(collect, response.JSON201.ProcessInstanceKey)
+			answered = append(answered, *response.JSON201.ProcessInstanceKey)
+		}, 30*time.Second, 500*time.Millisecond)
+	}
+
+	responses := make([]*zenclient.PublishMessageResponse, publicationsPerNode*len(nodes))
+	errs := make([]error, len(responses))
+	var wg sync.WaitGroup
+	for i := range responses {
+		wg.Go(func() { responses[i], errs[i] = publish(nodes[i%len(nodes)]) })
+	}
+	wg.Wait()
+
+	for i, response := range responses {
+		require.NoError(t, errs[i])
+		if assert.NotNil(t, response.JSON201, string(response.Body)) && assert.NotNil(t, response.JSON201.ProcessInstanceKey, string(response.Body)) {
+			answered = append(answered, *response.JSON201.ProcessInstanceKey)
+		}
+	}
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		response, err := nodes[0].RestClient.GetProcessInstancesWithResponse(context.Background(), &zenclient.GetProcessInstancesParams{
+			BpmnProcessId: new("message-start-event-process-1"),
+			Size:          new(int32(100)),
+		})
+		require.NoError(collect, err)
+		require.NotNil(collect, response.JSON200, string(response.Body))
+		var started []int64
+		for _, partition := range response.JSON200.Partitions {
+			for _, instance := range partition.Items {
+				started = append(started, instance.Key)
+			}
+		}
+		assert.Len(collect, started, len(responses)+len(nodes))
+		assert.ElementsMatch(collect, started, answered)
+	}, 30*time.Second, 500*time.Millisecond)
+}
+
 func TestDMNEvaluationAcrossNodes(t *testing.T) {
 	tc := NewTestCluster(t, 3)
 	defer tc.Teardown(t)

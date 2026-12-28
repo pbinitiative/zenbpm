@@ -638,31 +638,37 @@ func startToEndProcessXML(processID string) []byte {
 </bpmn:definitions>`, processID))
 }
 
-// A message start event which fires while its definition is archived renews
-// its subscription before the archival writes its mark, which then retires
-// the renewed subscription: no active subscription of the archived definition
-// is left, and the instance is not started after the mark.
-func TestAStartEventFiringDuringTheArchivalLeavesNoActiveSubscription(t *testing.T) {
+// A timer start event with a cycle which fires while its definition is
+// archived renews its timer before the archival writes its mark, which then
+// retires the renewed timer: no timer of the archived definition is left, and
+// the instance is not started after the mark.
+func TestAStartTimerFiringDuringTheArchivalLeavesNoTimer(t *testing.T) {
 	store := newPausingStorage(t)
 	engine := NewEngine(EngineWithStorage(store))
 	defer engine.Stop()
 	ctx := t.Context()
-	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, messageStartXML("renewed-start-process"), 100, 1)
+	_, err := engine.DeployProcessDefinitionWithSubscriptions(ctx, cycleStartAndReceiveTaskXML("renewed-start-process"), 100, 1)
 	require.NoError(t, err)
+	timers, err := store.FindProcessDefinitionTimersByElement(ctx, 100, "start-by-timer", runtime.TimerStateCreated)
+	require.NoError(t, err)
+	require.Len(t, timers, 1)
 
 	store.flush.arm()
-	published := make(chan error, 1)
+	fired := make(chan error, 1)
 	go func() {
-		published <- publishError(engine.PublishMessageByName(ctx, "start-renewed-start-process", nil, nil))
+		_, _, err := engine.TriggerTimer(ctx, timers[0])
+		fired <- err
 	}()
-	store.flush.await(t) // the trigger is consumed and renewed, and the batch is not written yet
+	store.flush.await(t) // the timer is consumed and renewed, and the batch is not written yet
 	archived := archiveInBackground(ctx, &engine, 100)
 	awaitArchivalWaitingForAdmission(t, &engine, archived)
 
 	store.flush.release()
 	require.NoError(t, <-archived)
-	assert.ErrorIs(t, <-published, ErrProcessDefinitionArchived, "no instance starts after the mark")
-	assert.Empty(t, activeDefinitionMessageSubscriptionsOf(t, store.Storage, 100))
+	assert.ErrorIs(t, <-fired, ErrProcessDefinitionArchived, "no instance starts after the mark")
+	timers, err = store.FindProcessDefinitionTimersByElement(ctx, 100, "start-by-timer", runtime.TimerStateCreated)
+	require.NoError(t, err)
+	assert.Empty(t, timers)
 }
 
 // An archival sent again retires a subscription of the archived definition
@@ -682,7 +688,7 @@ func TestAnArchivalSentAgainRetiresASubscriptionLeftActive(t *testing.T) {
 	startEvent := findStartEventById(&definition.Definitions.Process, "start")
 	require.NotNil(t, startEvent)
 	batch := store.NewBatch()
-	require.NoError(t, engine.renewStartEventTrigger(ctx, batch, definition, *startEvent, nil))
+	require.NoError(t, engine.createMessageStartEventMessageSubscriptions(ctx, batch, startEvent.EventDefinitions[0], *startEvent, definition, nil))
 	require.NoError(t, batch.Flush(ctx))
 	require.Len(t, activeDefinitionMessageSubscriptionsOf(t, store, 100), 1)
 

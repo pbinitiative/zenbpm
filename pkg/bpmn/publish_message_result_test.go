@@ -154,34 +154,12 @@ func TestPublishMessageInsideANestedInstanceNamesIt(t *testing.T) {
 	}
 }
 
-// TestPublishMessageOnAConsumedSubscriptionNamesNoInstance shows a publication
-// which finds its subscription consumed by another one claims no instance.
-func TestPublishMessageOnAConsumedSubscriptionNamesNoInstance(t *testing.T) {
-	for name, file := range map[string]string{
-		"message start event":        "./test-cases/process_definition_start_event/message-start-event-process.bpmn",
-		"instantiating receive task": instantiatingReceiveTaskBpmn,
-	} {
-		t.Run(name, func(t *testing.T) {
-			store, engine := startPublishResultEngine(t)
-			def, err := engine.LoadFromFile(t.Context(), file)
-			require.NoError(t, err)
-			require.NoError(t, engine.RegisterProcessDefinitionSubscriptions(t.Context(), def.Key))
-			subscriptions := definitionMessageSubscriptionsForDefinition(store, def.Key)
-			require.Len(t, subscriptions, 1)
-
-			assertOnlyTheFirstPublicationNamesAnInstance(t, engine, subscriptions[0], PublishMessageOutcomeStarted)
-		})
-	}
-
-	t.Run("event sub process", func(t *testing.T) {
-		store, engine := startPublishResultEngine(t)
-		createPublishResultInstance(t, engine, "./test-cases/message_event_subprocess/message-event-subprocess-non-interrupting.bpmn", nil)
-		correlationKey := "correlation-key-event-subprocess-non-interrupting"
-		subscription, err := store.FindMessageSubscriptionByName(t.Context(), "messageNonInterruptingRef", &correlationKey, runtime.ActivityStateActive)
-		require.NoError(t, err)
-
-		assertOnlyTheFirstPublicationNamesAnInstance(t, engine, subscription, PublishMessageOutcomeCorrelated)
-	})
+// TestPublishMessageOnAConsumedEventSubProcessSubscriptionNamesNoInstance shows
+// a publication which finds the subscription of an event sub process consumed
+// by another one claims no instance.
+func TestPublishMessageOnAConsumedEventSubProcessSubscriptionNamesNoInstance(t *testing.T) {
+	store, engine := startPublishResultEngine(t)
+	assertOnlyTheFirstPublicationReachesTheEventSubProcess(t, store, engine)
 }
 
 // TestPublishMessageOnAnEndedInstanceNamesNoInstance publishes to an event sub
@@ -200,11 +178,16 @@ func TestPublishMessageOnAnEndedInstanceNamesNoInstance(t *testing.T) {
 	assert.Equal(t, PublishMessageResult{}, result)
 }
 
-func assertOnlyTheFirstPublicationNamesAnInstance(t *testing.T, engine *Engine, subscription runtime.MessageSubscription, outcome PublishMessageOutcome) {
+func assertOnlyTheFirstPublicationReachesTheEventSubProcess(t *testing.T, store *inmemory.Storage, engine *Engine) {
 	t.Helper()
+	createPublishResultInstance(t, engine, "./test-cases/message_event_subprocess/message-event-subprocess-non-interrupting.bpmn", nil)
+	correlationKey := "correlation-key-event-subprocess-non-interrupting"
+	subscription, err := store.FindMessageSubscriptionByName(t.Context(), "messageNonInterruptingRef", &correlationKey, runtime.ActivityStateActive)
+	require.NoError(t, err)
+
 	first, err := engine.PublishMessage(t.Context(), subscription, nil)
 	require.NoError(t, err)
-	assert.Equal(t, outcome, first.Outcome)
+	assert.Equal(t, PublishMessageOutcomeCorrelated, first.Outcome)
 	assert.NotZero(t, first.ProcessInstanceKey)
 
 	second, err := engine.PublishMessage(t.Context(), subscription, nil)

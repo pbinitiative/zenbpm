@@ -3201,6 +3201,11 @@ paths:
         also be an instance which waits for a message that defines no correlation key.
         `outcome` tells the two apart. Without any such subscription the answer is `404`.
 
+        Messages published at the same moment each start an instance of a process which begins
+        with a message start event. An instantiating receive task has one active instance at a
+        time: one message starts it, and until it ends or fails the other messages of that name
+        start no instance and are answered `404`.
+
         The call returns after the message was handled, and names the instance in the answer.
       requestBody:
         required: true
@@ -4239,11 +4244,12 @@ components:
       type: object
       description: >
         The process instance a published message started or reached. Both properties are absent
-        when a message for a message start event, an instantiating receive task or an event sub
-        process did neither: a concurrent publication or the end of the instance took the
-        subscription first, or the instance has no active element left and starts no further event
-        sub process. They are also absent while a cluster is upgraded and the partition leader is
-        of an earlier version, which does not tell what the message did.
+        when a message for an event sub process did not reach its instance: a concurrent
+        publication or the end of the instance took the subscription first, or the instance has
+        no active element left and starts no further event sub process. A message for a message
+        start event or an instantiating receive task has always started the instance the answer
+        names. Both properties are also absent while a cluster is upgraded and the partition
+        leader is of an earlier version, which does not tell what the message did.
       properties:
         processInstanceKey:
           type: integer

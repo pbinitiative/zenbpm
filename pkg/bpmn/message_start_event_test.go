@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
+	"github.com/pbinitiative/zenbpm/pkg/storage"
 	"github.com/pbinitiative/zenbpm/pkg/storage/inmemory"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -73,7 +74,7 @@ func TestLoadFromBytes_MessageStartEvent_IdenticalReloadKeepsExistingSubscriptio
 // TestPublishMessage_OnDefinitionSubscription_CreatesActiveProcessInstance mirrors the
 // behavior covered by TestTimerStartEvent (e2e) but at the unit-test level: publishing
 // the message that the definition is subscribed to creates exactly one active process
-// instance, and the definition subscription transitions into Completed state.
+// instance, and the definition subscription stays as it is.
 func TestPublishMessage_OnDefinitionSubscription_CreatesActiveProcessInstance(t *testing.T) {
 	store := inmemory.NewStorage()
 	engine := NewEngine(EngineWithStorage(store))
@@ -118,29 +119,10 @@ func TestPublishMessage_OnDefinitionSubscription_CreatesActiveProcessInstance(t 
 			"variables published with the message must be propagated to the new process instance")
 	}
 
-	var completedOriginal, freshlyActive int
-	for _, sub := range store.MessageSubscriptions {
-		defSub, ok := sub.(*runtime.DefinitionMessageSubscription)
-		if !ok || defSub.MessageSubscription().ProcessDefinitionKey != def.Key {
-			continue
-		}
-		switch defSub.MessageSubscription().State {
-		case runtime.ActivityStateCompleted:
-			completedOriginal++
-		case runtime.ActivityStateActive:
-			freshlyActive++
-			assert.Equal(t, "messageStartEventProcessRef", defSub.MessageSubscription().Name,
-				"renewed subscription must target the same message name")
-			assert.Equal(t, def.Key, defSub.MessageSubscription().ProcessDefinitionKey,
-				"renewed subscription must point at the same process definition")
-			assert.Equal(t, "messageStartEvent_1234", defSub.MessageSubscription().ElementId,
-				"renewed subscription must point at the same start-event element")
-		}
-	}
-	assert.Equal(t, 1, completedOriginal,
-		"the consumed definition-level subscription must remain in Completed state")
-	assert.Equal(t, 1, freshlyActive,
-		"a fresh Active definition-level subscription must be created for follow-up messages")
+	subs := definitionMessageSubscriptionsForDefinition(store, def.Key)
+	require.Len(t, subs, 1, "the definition-level subscription must be neither replaced nor duplicated")
+	assert.Equal(t, runtime.ActivityStateActive, subs[0].MessageSubscription().State,
+		"the definition-level subscription must stay Active for follow-up messages")
 }
 
 // TestLoadFromBytes_MessageStartEvent_RegisterIsDeterministic verifies that loading two
@@ -212,10 +194,10 @@ func TestLoadFromBytes_MessageStartEvent_RegisterIsDeterministic(t *testing.T) {
 	assert.Equal(t, 1, activeForV2, "exactly one active instance should exist for v2 after publishing its message")
 }
 
-// TestPublishMessage_OnDefinitionSubscription_NotFound_NoOp verifies the early-return behavior of publishMessageOnInstanceCreation
-// when the subscription has already been consumed by another publisher (state != Active → FindMessageSubscriptionByKey returns ErrNotFound).
-// The call must succeed without creating a new process instance.
-func TestPublishMessage_OnDefinitionSubscription_NotFound_NoOp(t *testing.T) {
+// TestPublishMessage_OnInactiveDefinitionSubscription_Fails verifies that a publisher which holds a subscription that is
+// not active any more (state != Active → FindMessageSubscriptionByKey returns ErrNotFound) is told so by an error, as no
+// process instance is created.
+func TestPublishMessage_OnInactiveDefinitionSubscription_Fails(t *testing.T) {
 	store := inmemory.NewStorage()
 	engine := NewEngine(EngineWithStorage(store))
 	startErr := engine.Start(t.Context())
@@ -230,14 +212,12 @@ func TestPublishMessage_OnDefinitionSubscription_NotFound_NoOp(t *testing.T) {
 	require.Len(t, subs, 1)
 	original := subs[0]
 
-	// Pre-mark the subscription as Completed so a subsequent publish hits the
-	// "already consumed" code path. We do this directly on the in-memory store
-	// to bypass the normal CreateInstance flow.
+	// as an engine of an earlier version leaves the subscription it consumed
 	original.State = runtime.ActivityStateCompleted
 	require.NoError(t, store.SaveMessageSubscription(t.Context(), original))
 
 	_, err = engine.publishMessageOnInstanceCreation(t.Context(), original, map[string]any{})
-	assert.NoError(t, err, "publishing onto an already-consumed definition subscription must be a silent no-op")
+	assert.ErrorIs(t, err, storage.ErrNotFound)
 
 	for _, pi := range store.ProcessInstances {
 		piData := pi.ProcessInstance()
@@ -389,20 +369,32 @@ func TestLoadFromBytes_MessageStartEvent_ReloadCreatesExactlyOneSubscription(t *
 	}
 }
 
-// TestPublishMessageOnDefinitionSubscription_SubscriptionMarkedCompletedBeforeInstanceCreation
-// is the message-start-event analog of
-// TestCreateStartProcessOnTimerStartEvent_TimerMarkedTriggeredBeforeInstanceCreation.
-//
-// It verifies that the DefinitionMessageSubscription is persisted as Completed BEFORE
-// CreateInstanceWithStartingElements is invoked. If instance creation fails, the
-// subscription must NOT remain Active (which would cause the same message to be
-// consumed again on the next publish, producing duplicate instances).
-func TestPublishMessageOnDefinitionSubscription_SubscriptionMarkedCompletedBeforeInstanceCreation(t *testing.T) {
+// TestPublishMessageOnDefinitionSubscription_ArchivedDefinitionStartsNothing publishes to a subscription which is
+// still Active while its definition is archived, as in the moment before the archival retires it. The creation of
+// the instance is refused after the subscription was found.
+func TestPublishMessageOnDefinitionSubscription_ArchivedDefinitionStartsNothing(t *testing.T) {
+	store, engine := startPublishResultEngine(t)
+	_, err := engine.DeployProcessDefinitionWithSubscriptions(t.Context(), messageStartXML("archived-start"), 100, 1)
+	require.NoError(t, err)
+	batch := store.NewBatch()
+	require.NoError(t, batch.UpdateProcessDefinitionArchivedAt(t.Context(), 100, new(time.Now())))
+	require.NoError(t, batch.Flush(t.Context()))
+
+	result, err := engine.PublishMessageByName(t.Context(), "start-archived-start", nil, nil)
+
+	require.ErrorIs(t, err, ErrProcessDefinitionArchived)
+	assert.Equal(t, PublishMessageResult{}, result)
+	assert.Empty(t, store.Copy().ProcessInstances)
+}
+
+// TestPublishMessageOnDefinitionSubscription_MissingDefinitionKeepsSubscription verifies that a message whose
+// process definition is not found is answered with an error and leaves the subscription Active: the publisher
+// can send it again.
+func TestPublishMessageOnDefinitionSubscription_MissingDefinitionKeepsSubscription(t *testing.T) {
 	store := inmemory.NewStorage()
 	engine := NewEngine(EngineWithStorage(store))
 
-	// Use a non-existent process definition key so that CreateInstanceWithStartingElements
-	// returns an error.
+	// Use a non-existent process definition key so that no instance can be created.
 	nonExistentPDKey := engine.generateKey()
 	subKey := engine.generateKey()
 
@@ -418,13 +410,32 @@ func TestPublishMessageOnDefinitionSubscription_SubscriptionMarkedCompletedBefor
 	}
 	require.NoError(t, store.SaveMessageSubscription(t.Context(), defSub))
 
-	// publishMessageOnInstanceCreation → CreateInstanceWithStartingElements fails because
-	// there is no matching process definition.
 	_, err := engine.publishMessageOnInstanceCreation(t.Context(), defSub, map[string]any{})
 	require.Error(t, err, "expected an error because the process definition does not exist")
 
-	persisted, getErr := store.FindMessageSubscriptionByKey(t.Context(), subKey, runtime.ActivityStateCompleted)
-	require.NoError(t, getErr,
-		"definition message subscription must be Completed even when subsequent instance creation fails")
-	assert.Equal(t, runtime.ActivityStateCompleted, persisted.MessageSubscription().State)
+	_, err = store.FindMessageSubscriptionByKey(t.Context(), subKey, runtime.ActivityStateActive)
+	require.NoError(t, err, "the subscription must stay Active when no instance is created")
+}
+
+// TestPublishMessage_OnSubscriptionOfAnOlderVersion_Fails publishes to a subscription which a new version of the
+// process retired after the publisher looked it up: nothing starts, and the publisher is told so.
+func TestPublishMessage_OnSubscriptionOfAnOlderVersion_Fails(t *testing.T) {
+	store, engine := startPublishResultEngine(t)
+	_, err := engine.DeployProcessDefinitionWithSubscriptions(t.Context(), messageStartXML("retired-start"), 100, 1)
+	require.NoError(t, err)
+	retired, err := store.FindMessageSubscriptionByName(t.Context(), "start-retired-start", nil, runtime.ActivityStateActive)
+	require.NoError(t, err)
+	newVersion := strings.Replace(string(messageStartXML("retired-start")), `id="end"`, `id="end" name="new"`, 1)
+	_, err = engine.DeployProcessDefinitionWithSubscriptions(t.Context(), []byte(newVersion), 200, 2)
+	require.NoError(t, err)
+
+	_, err = engine.PublishMessage(t.Context(), retired, nil)
+	require.ErrorIs(t, err, storage.ErrNotFound)
+	assert.Empty(t, store.Copy().ProcessInstances)
+
+	result, err := engine.PublishMessageByName(t.Context(), "start-retired-start", nil, nil)
+	require.NoError(t, err)
+	instance, err := store.FindProcessInstanceByKey(t.Context(), result.ProcessInstanceKey)
+	require.NoError(t, err)
+	assert.Equal(t, int64(200), instance.ProcessInstance().Definition.Key, "the message starts the new version")
 }

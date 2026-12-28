@@ -69,18 +69,11 @@ func TestMessageStartEvent(t *testing.T) {
 		assert.Equal(t, "messagePayloadValue", fetchedProcessInstance.Variables["messagePayloadVar"],
 			"variables published with the message must be propagated to the new process instance")
 
-		assert.EventuallyWithT(t, func(collect *assert.CollectT) {
-			sub, errSub := store.FindMessageSubscriptionByName(t.Context(), "messageStartEventProcessRef", nil, bpmnruntime.ActivityStateCompleted)
-			if !assert.NoError(collect, errSub) {
-				return
-			}
-			if !assert.NotNil(collect, sub, "expected to find a Completed message subscription for the message start event") {
-				return
-			}
-			_, isDef := sub.(*bpmnruntime.DefinitionMessageSubscription)
-			assert.True(collect, isDef, "completed subscription must be a DefinitionMessageSubscription")
-			assert.Equal(collect, definition.Key, sub.MessageSubscription().ProcessDefinitionKey)
-		}, 5*time.Second, 100*time.Millisecond, "definition-level message subscription should be Completed after publishing the message")
+		// the definition-level subscription is not consumed and waits for the next message
+		sub, errSub := store.FindMessageSubscriptionByName(t.Context(), "messageStartEventProcessRef", nil, bpmnruntime.ActivityStateActive)
+		require.NoError(t, errSub)
+		assert.IsType(t, &bpmnruntime.DefinitionMessageSubscription{}, sub)
+		assert.Equal(t, definition.Key, sub.MessageSubscription().ProcessDefinitionKey)
 	})
 
 	// find the input-task-for-message-start-event-test job and verify it is Active
@@ -413,37 +406,11 @@ func TestMessageStartEvent_SameMessageForInstanceAndSubprocess(t *testing.T) {
 	parentStore, err := app.node.GetPartitionStore(t.Context(), zenflake.GetPartitionId(parentInstance.Key))
 	require.NoError(t, err)
 
-	// The original definition-level subscription that existed in Active state right after deployment must now be Completed
-	var completedDefSubKey int64
-	require.EventuallyWithT(t, func(collect *assert.CollectT) {
-		completedSub, errSub := parentStore.FindMessageSubscriptionByName(t.Context(), uniqueMessageName, nil, bpmnruntime.ActivityStateCompleted)
-		if !assert.NoError(collect, errSub) {
-			return
-		}
-		if !assert.NotNil(collect, completedSub, "expected the original DefinitionMessageSubscription to be Completed after publish") {
-			return
-		}
-		_, isDef := completedSub.(*bpmnruntime.DefinitionMessageSubscription)
-		assert.True(collect, isDef, "completed subscription must be a DefinitionMessageSubscription")
-		assert.Equal(collect, definitionKey, completedSub.MessageSubscription().ProcessDefinitionKey)
-		completedDefSubKey = completedSub.MessageSubscription().Key
-	}, 10*time.Second, 100*time.Millisecond, "original DefinitionMessageSubscription must be Completed after publish")
-
-	// A fresh definition-level subscription must be created in Active state for the next instance.
-	require.EventuallyWithT(t, func(collect *assert.CollectT) {
-		activeSub, errSub := parentStore.FindMessageSubscriptionByName(t.Context(), uniqueMessageName, nil, bpmnruntime.ActivityStateActive)
-		if !assert.NoError(collect, errSub) {
-			return
-		}
-		if !assert.NotNil(collect, activeSub, "expected a new Active DefinitionMessageSubscription after publish") {
-			return
-		}
-		_, isDef := activeSub.(*bpmnruntime.DefinitionMessageSubscription)
-		assert.True(collect, isDef, "newly Active subscription must be a DefinitionMessageSubscription")
-		assert.NotEqual(collect, completedDefSubKey, activeSub.MessageSubscription().Key,
-			"the new Active DefinitionMessageSubscription must be different from the original (Completed) one")
-		assert.Equal(collect, definitionKey, activeSub.MessageSubscription().ProcessDefinitionKey)
-	}, 10*time.Second, 100*time.Millisecond, "a fresh DefinitionMessageSubscription must be Active after publish")
+	// The definition-level subscription is not consumed and waits for the message of the next instance.
+	definitionSubscription, err := parentStore.FindMessageSubscriptionByName(t.Context(), uniqueMessageName, nil, bpmnruntime.ActivityStateActive)
+	require.NoError(t, err)
+	assert.IsType(t, &bpmnruntime.DefinitionMessageSubscription{}, definitionSubscription)
+	assert.Equal(t, definitionKey, definitionSubscription.MessageSubscription().ProcessDefinitionKey)
 
 	//  Event-subprocess-level message subscription must exist on the parent process instance in Active state with correlation key "myKey".
 	assertMessageSubscriptionActive(t, parentInstance.Key, "subProcessMessageEvent_12i3m6f")

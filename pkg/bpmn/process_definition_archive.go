@@ -84,7 +84,7 @@ func (engine *Engine) ArchiveProcessDefinition(ctx context.Context, processDefin
 // partition ends with the same moment however the calls reach them; the
 // moment it keeps is returned. The subscriptions are retired on every call,
 // also of a definition archived before, so that a call repeated removes one
-// which a start event renewed while the archival ran. A key no definition has
+// which an earlier version of the engine left active. A key no definition has
 // is reported with storage.ErrNotFound.
 func (engine *Engine) MarkProcessDefinitionArchived(ctx context.Context, processDefinitionKey int64, archivedAt time.Time) (time.Time, error) {
 	definition, err := engine.markProcessDefinitionArchived(ctx, processDefinitionKey, archivedAt)

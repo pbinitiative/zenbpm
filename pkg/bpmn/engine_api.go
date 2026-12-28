@@ -105,17 +105,6 @@ func (engine *Engine) recoverInstantiatingReceiveTaskSubscriptions(ctx context.C
 			continue
 		}
 		for _, receiveTask := range findInstantiatingReceiveTasks(&definition.Definitions.Process) {
-			activeInstances, err := engine.persistence.FindActiveProcessInstancesByDefinitionKeyAndStartElementId(ctx, definition.Key, receiveTask.GetId())
-			if err != nil {
-				errs = append(errs, fmt.Errorf("failed to check active process instances for definition %d receive task %s during instantiating receive task recovery: %w", definition.Key, receiveTask.GetId(), err))
-				continue
-			}
-			if len(activeInstances) > 0 {
-				// A live instance created by this instantiating receive task already exists; re-arming now would
-				// violate the single-active-instance guard. The subscription will be re-armed when that instance
-				// finishes (see RunProcessInstance's re-arm defer).
-				continue
-			}
 			if rearmErr := engine.rearmInstantiatingReceiveTaskSubscription(ctx, &definition, receiveTask); rearmErr != nil {
 				errs = append(errs, fmt.Errorf("failed to recover instantiating receive task subscription for definition %d receive task %s: %w", definition.Key, receiveTask.GetId(), rearmErr))
 			}
@@ -162,11 +151,19 @@ func (engine *Engine) Stop() {
 // Supplied tokens must be persisted before this call; their state is reloaded after acquiring the
 // process-instance lock so a snapshot handled by an earlier lock owner cannot execute twice.
 func (engine *Engine) RunProcessInstance(ctx context.Context, instance runtime.ProcessInstance, executionTokens []runtime.ExecutionToken) (retErr error) {
+	instanceKey := instance.ProcessInstance().Key
+	engine.runningInstances.lockInstance(instanceKey)
+	defer engine.runningInstances.unlockInstance(instanceKey)
+	return engine.runProcessInstanceHoldingLock(ctx, instance, executionTokens)
+}
+
+// runProcessInstanceHoldingLock is RunProcessInstance for a caller which holds the process-instance lock.
+func (engine *Engine) runProcessInstanceHoldingLock(ctx context.Context, instance runtime.ProcessInstance, executionTokens []runtime.ExecutionToken) (retErr error) {
 	continuationCtx, cancelContinuation := engine.continuationContext(ctx)
 	defer cancelContinuation()
 
 	outcome := &runProcessInstanceOutcome{}
-	retErr = engine.runProcessInstance(continuationCtx, instance, executionTokens, outcome)
+	retErr = engine.reloadAndRunProcessInstanceLocked(continuationCtx, instance, executionTokens, outcome)
 	engine.wakeReconciliationAfterContinuationFailure(instance.ProcessInstance().Key, outcome, retErr)
 	return retErr
 }
@@ -234,11 +231,8 @@ func (o *runProcessInstanceOutcome) isPersistedFlowNodeCountReplacement(incident
 	return incidentType == runtime.IncidentTypeMaxProcessInstanceFlowNodeCountExceeded && o.isPersistedIncidentOnly()
 }
 
-func (engine *Engine) runProcessInstance(ctx context.Context, instance runtime.ProcessInstance, executionTokens []runtime.ExecutionToken, outcome *runProcessInstanceOutcome) (retErr error) {
+func (engine *Engine) reloadAndRunProcessInstanceLocked(ctx context.Context, instance runtime.ProcessInstance, executionTokens []runtime.ExecutionToken, outcome *runProcessInstanceOutcome) (retErr error) {
 	instanceKey := instance.ProcessInstance().Key
-	engine.runningInstances.lockInstance(instanceKey)
-	defer engine.runningInstances.unlockInstance(instanceKey)
-
 	runningTokens, err := engine.reloadSuppliedRunningTokens(ctx, instanceKey, executionTokens)
 	if err != nil {
 		outcome.recordTechnicalFailure()
@@ -714,9 +708,7 @@ func (engine *Engine) admitInstance(ctx context.Context, definitionKey int64, sa
 // is still Ready after the run did not run here: another lock owner, as the
 // archival which cancelled it, handled it first, and it is read again.
 func (engine *Engine) runAdmittedInstance(ctx context.Context, instance runtime.ProcessInstance, executionTokens []runtime.ExecutionToken) (runtime.ProcessInstance, error) {
-	engine.metrics.ProcessesStarted.Add(ctx, 1, metric.WithAttributes(
-		attribute.String("bpmn_process_id", instance.ProcessInstance().Definition.BpmnProcessId),
-	))
+	engine.recordProcessInstanceStart(ctx, instance)
 	if err := engine.RunProcessInstance(ctx, instance, executionTokens); err != nil {
 		return instance, fmt.Errorf("failed to run process instance %d: %w", instance.ProcessInstance().Key, err)
 	}
@@ -729,6 +721,12 @@ func (engine *Engine) runAdmittedInstance(ctx context.Context, instance runtime.
 	return instance, nil
 }
 
+func (engine *Engine) recordProcessInstanceStart(ctx context.Context, instance runtime.ProcessInstance) {
+	engine.metrics.ProcessesStarted.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("bpmn_process_id", instance.ProcessInstance().Definition.BpmnProcessId),
+	))
+}
+
 func (engine *Engine) GetActiveTokensForProcessInstance(ctx context.Context, processInstanceKey int64) ([]runtime.ExecutionToken, error) {
 	return engine.persistence.GetActiveTokensForProcessInstance(ctx, processInstanceKey)
 }
@@ -739,24 +737,31 @@ func (engine *Engine) GetActiveTokensForProcessInstance(ctx context.Context, pro
 func (engine *Engine) CreateInstanceWithStartingElements(ctx context.Context, processDefinitionKey int64, startingElementIds []string, variableContext map[string]interface{}, parentToken *runtime.ExecutionToken) (runtime.ProcessInstance, error) {
 	var instance runtime.ProcessInstance
 	var executionTokens []runtime.ExecutionToken
-	err := engine.admitInstance(ctx, processDefinitionKey, func(batch storage.Batch, processDefinition *runtime.ProcessDefinition) error {
-		startingFlowNodes, err := findStartingFlowNodes(processDefinition, startingElementIds)
-		if err != nil {
-			return err
-		}
-		instance, executionTokens, err = engine.createInstanceWithStartingElements(ctx, batch, processDefinition, startingFlowNodes, runtime.NewVariableHolder(nil, variableContext), &runtime.DefaultProcessInstance{})
-		if err != nil {
-			return fmt.Errorf("failed to create instance on elements: %w", err)
-		}
-		if err := engine.createEventSubProcessSubscriptions(ctx, batch, instance, &processDefinition.Definitions.Process.TFlowElementsContainer); err != nil {
-			return fmt.Errorf("failed to create event subprocess subscriptions for process instance %d: %w", instance.ProcessInstance().Key, err)
-		}
-		return nil
+	err := engine.admitInstance(ctx, processDefinitionKey, func(batch storage.Batch, processDefinition *runtime.ProcessDefinition) (err error) {
+		instance, executionTokens, err = engine.saveInstanceWithStartingElements(ctx, batch, processDefinition, startingElementIds, variableContext)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return engine.runAdmittedInstance(ctx, instance, executionTokens)
+}
+
+// saveInstanceWithStartingElements writes a new root process instance which starts at the elements with
+// startingElementIDs to the batch, and returns it with its tokens. It is run after the batch is flushed.
+func (engine *Engine) saveInstanceWithStartingElements(ctx context.Context, batch storage.Batch, processDefinition *runtime.ProcessDefinition, startingElementIDs []string, variableContext map[string]any) (runtime.ProcessInstance, []runtime.ExecutionToken, error) {
+	startingFlowNodes, err := findStartingFlowNodes(processDefinition, startingElementIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	instance, executionTokens, err := engine.createInstanceWithStartingElements(ctx, batch, processDefinition, startingFlowNodes, runtime.NewVariableHolder(nil, variableContext), &runtime.DefaultProcessInstance{})
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create instance on elements: %w", err)
+	}
+	if err := engine.createEventSubProcessSubscriptions(ctx, batch, instance, &processDefinition.Definitions.Process.TFlowElementsContainer); err != nil {
+		return nil, nil, fmt.Errorf("failed to create event subprocess subscriptions for process instance %d: %w", instance.ProcessInstance().Key, err)
+	}
+	return instance, executionTokens, nil
 }
 
 // findStartingFlowNodes returns the flow nodes of the definition with the ids, in their order.

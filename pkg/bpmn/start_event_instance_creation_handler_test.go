@@ -1,35 +1,26 @@
 package bpmn
 
 import (
-	"context"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
-	"github.com/pbinitiative/zenbpm/pkg/storage"
 	"github.com/pbinitiative/zenbpm/pkg/storage/inmemory"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// TestPublishMessageOnInstanceCreation_RenewsDefinitionSubscription verifies that the shared
-// start-event instance creation handler marks the consumed DefinitionMessageSubscription as
-// Completed AND registers a fresh Active subscription for the same start event so that the
-// next published message can spawn another process instance.
-func TestPublishMessageOnInstanceCreation_RenewsDefinitionSubscription(t *testing.T) {
+// TestPublishMessageOnInstanceCreation_KeepsDefinitionSubscription verifies that a message which starts an
+// instance leaves the DefinitionMessageSubscription of the start event Active, with its key, so that a
+// publisher which looked it up before can start another instance with it.
+func TestPublishMessageOnInstanceCreation_KeepsDefinitionSubscription(t *testing.T) {
 	store := inmemory.NewStorage()
 	engine := NewEngine(EngineWithStorage(store))
 	startErr := engine.Start(t.Context())
 	defer engine.Stop()
 	require.NoError(t, startErr)
-
-	// Keep service-task jobs Active so the spawned instances remain in Active state.
-	h := engine.NewTaskHandler().
-		Type("input-task-for-message-start-event-test").
-		Handler(func(job ActivatedJob) {})
-	defer engine.RemoveHandler(h)
 
 	def, err := engine.LoadFromFile(t.Context(), "./test-cases/process_definition_start_event/message-start-event-process.bpmn")
 	require.NoError(t, err)
@@ -39,42 +30,15 @@ func TestPublishMessageOnInstanceCreation_RenewsDefinitionSubscription(t *testin
 	require.Len(t, subsBefore, 1)
 	originalKey := subsBefore[0].MessageSubscription().Key
 
-	// First publish: should consume the original sub and create a fresh Active one.
-	require.NoError(t, publishError(engine.PublishMessageByName(t.Context(), "messageStartEventProcessRef", nil, nil)))
+	for published := 1; published <= 2; published++ {
+		require.NoError(t, publishError(engine.PublishMessageByKey(t.Context(), originalKey, nil)))
 
-	subsAfterFirst := definitionMessageSubscriptionsForDefinition(store, def.Key)
-	assert.Len(t, subsAfterFirst, 2, "the consumed sub must remain (Completed) and a fresh Active sub must be created")
-
-	var completed, active *runtime.DefinitionMessageSubscription
-	for _, sub := range subsAfterFirst {
-		switch sub.MessageSubscription().State {
-		case runtime.ActivityStateCompleted:
-			completed = sub
-		case runtime.ActivityStateActive:
-			active = sub
-		}
+		assert.Len(t, activeInstancesForDefinition(store, def.Key), published)
+		subsAfter := definitionMessageSubscriptionsForDefinition(store, def.Key)
+		require.Len(t, subsAfter, 1)
+		assert.Equal(t, originalKey, subsAfter[0].MessageSubscription().Key)
+		assert.Equal(t, runtime.ActivityStateActive, subsAfter[0].MessageSubscription().State)
 	}
-	require.NotNil(t, completed, "expected the original subscription to be Completed")
-	require.NotNil(t, active, "expected a renewed Active subscription")
-	assert.Equal(t, originalKey, completed.MessageSubscription().Key,
-		"the original subscription (by key) must be the one that is Completed")
-	assert.NotEqual(t, originalKey, active.MessageSubscription().Key,
-		"the renewed subscription must have a fresh key")
-	assert.Equal(t, "messageStartEventProcessRef", active.MessageSubscription().Name)
-
-	// Second publish: should consume the renewed sub and trigger a second instance.
-	require.NoError(t, publishError(engine.PublishMessageByName(t.Context(), "messageStartEventProcessRef", nil, nil)))
-
-	activeInstances := 0
-	for _, pi := range store.ProcessInstances {
-		piData := pi.ProcessInstance()
-		if piData.Definition != nil && piData.Definition.Key == def.Key &&
-			piData.GetState() == runtime.ActivityStateActive {
-			activeInstances++
-		}
-	}
-	assert.Equal(t, 2, activeInstances,
-		"the renewed subscription must be consumable by a subsequent publish to spawn a second instance")
 }
 
 // TestProcessTimerTriggerOnInstanceCreation_DoesNotRenewTimer verifies that triggering a
@@ -195,41 +159,4 @@ func TestPublishMessageOnInstanceCreation_FailedOutputMappingKeepsSubscriptionAc
 			t.Fatalf("no process instance must be created when the start event output mapping fails")
 		}
 	}
-}
-
-// TestHandleStartEventInstanceCreation_SkipRefreshSkipsRenewal verifies that when the refresh
-// callback reports the trigger should be skipped (e.g. the subscription has already been
-// consumed by a concurrent publisher), neither markConsumed nor the renewal run.
-func TestHandleStartEventInstanceCreation_SkipRefreshSkipsRenewal(t *testing.T) {
-	store := inmemory.NewStorage()
-	engine := NewEngine(EngineWithStorage(store))
-	err := engine.Start(t.Context())
-	defer engine.Stop()
-	require.NoError(t, err)
-
-	def, err := engine.LoadFromFile(t.Context(), "./test-cases/process_definition_start_event/message-start-event-process.bpmn")
-	require.NoError(t, err)
-	require.NoError(t, engine.RegisterProcessDefinitionSubscriptions(t.Context(), def.Key))
-
-	subsBefore := definitionMessageSubscriptionsForDefinition(store, def.Key)
-	require.Len(t, subsBefore, 1)
-
-	markCalled := false
-	_, err = engine.handleStartEventInstanceCreation(t.Context(), startEventInstanceCreationTrigger{
-		triggerKey:           subsBefore[0].MessageSubscription().Key,
-		processDefinitionKey: def.Key,
-		elementId:            subsBefore[0].MessageSubscription().ElementId,
-		refresh:              func(ctx context.Context) (bool, error) { return true, nil },
-		markConsumed: func(ctx context.Context, _ storage.Batch) error {
-			markCalled = true
-			return nil
-		},
-	})
-	require.NoError(t, err)
-	assert.False(t, markCalled, "markConsumed must not be invoked when refresh signals skip")
-
-	subsAfter := definitionMessageSubscriptionsForDefinition(store, def.Key)
-	assert.Len(t, subsAfter, 1, "no renewal must happen when the trigger is skipped")
-	assert.Equal(t, runtime.ActivityStateActive, subsAfter[0].MessageSubscription().State,
-		"the original subscription must be untouched when the trigger is skipped")
 }

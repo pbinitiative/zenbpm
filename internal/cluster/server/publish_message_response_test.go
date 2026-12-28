@@ -1,10 +1,14 @@
 package server
 
 import (
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/pbinitiative/zenbpm/internal/cluster/proto"
+	"github.com/pbinitiative/zenbpm/internal/cluster/zenerr"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn"
+	"github.com/pbinitiative/zenbpm/pkg/storage"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -38,4 +42,13 @@ func TestPublishMessageResponseNamesTheInstance(t *testing.T) {
 			assert.Equal(t, tt.outcome, response.GetOutcome())
 		})
 	}
+}
+
+// TestAMessageWhoseSubscriptionWasTakenAwayIsNotFound shows a publisher is told
+// that nothing waits for its message, whatever took the subscription away.
+func TestAMessageWhoseSubscriptionWasTakenAwayIsNotFound(t *testing.T) {
+	for _, cause := range []error{storage.ErrNotFound, bpmn.ErrInstanceAlreadyTerminal, bpmn.ErrProcessDefinitionArchived} {
+		assert.Equal(t, zenerr.NotFoundCode, publishMessageFailure(42, fmt.Errorf("failed: %w", cause)).Code, cause)
+	}
+	assert.NotEqual(t, zenerr.NotFoundCode, publishMessageFailure(42, errors.New("disk full")).Code)
 }

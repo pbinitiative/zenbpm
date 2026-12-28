@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/pbinitiative/zenbpm/internal/log"
-	"github.com/pbinitiative/zenbpm/internal/safego"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/model/bpmn20"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/model/extensions"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
@@ -236,8 +235,8 @@ func (engine *Engine) createCallActivity(
 	}
 
 	batch.AddPostFlushAction(ctx, func() {
-		safego.Go("call-activity", engine.logger, func() {
-			err := engine.RunProcessInstance(engine.context, calledProcessInstance, tokens)
+		engine.goContinuation(ctx, "call-activity", func(ctx context.Context) {
+			err := engine.RunProcessInstance(ctx, calledProcessInstance, tokens)
 			if err != nil {
 				engine.logger.Error(fmt.Sprintf("failed to run call activity instance %d: %s", calledProcessInstance.ProcessInstance().Key, err.Error()))
 			}
@@ -313,8 +312,8 @@ func (engine *Engine) createSubProcess(
 		return runtime.ActivityStateFailed, fmt.Errorf("failed to create event subprocess subscriptions in sub process %s: %w", element.Id, err)
 	}
 	batch.AddPostFlushAction(ctx, func() {
-		safego.Go("sub-process", engine.logger, func() {
-			err := engine.RunProcessInstance(engine.context, subProcessInstance, tokens)
+		engine.goContinuation(ctx, "sub-process", func(ctx context.Context) {
+			err := engine.RunProcessInstance(ctx, subProcessInstance, tokens)
 			if err != nil {
 				engine.logger.Error(fmt.Sprintf("failed to sub process instance %d: %s", subProcessInstance.ProcessInstance().Key, err.Error()))
 			}
@@ -481,9 +480,9 @@ func (engine *Engine) handleParentProcessContinuationForSubProcess(ctx context.C
 	}
 
 	batch.AddPostFlushAction(ctx, func() {
-		safego.Go("parent-continuation-subprocess", engine.logger, func() {
+		engine.goContinuation(ctx, "parent-continuation-subprocess", func(ctx context.Context) {
 			if parentInstance.ProcessInstance().State == runtime.ActivityStateActive {
-				err := engine.RunProcessInstance(engine.context, parentInstance, tokens)
+				err := engine.RunProcessInstance(ctx, parentInstance, tokens)
 				if err != nil {
 					engine.logger.Error("failed to continue with parent process instance for multi instance %d: %w", instance.Key, err)
 				}
@@ -579,8 +578,8 @@ func (engine *Engine) handleParentProcessContinuationForCallActivity(ctx context
 	}
 
 	batch.AddPostFlushAction(ctx, func() {
-		safego.Go("parent-continuation-call-activity", engine.logger, func() {
-			err := engine.RunProcessInstance(engine.context, parentInstance, tokens)
+		engine.goContinuation(ctx, "parent-continuation-call-activity", func(ctx context.Context) {
+			err := engine.RunProcessInstance(ctx, parentInstance, tokens)
 			if err != nil {
 				engine.logger.Error("failed to continue with parent process instance for call activity %d: %w", instance.Key, err)
 			}

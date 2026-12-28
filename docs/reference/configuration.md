@@ -78,6 +78,7 @@ Behaviour settings for the BPMN engines running on the node partitions.
 | `reconciliationIntervalSeconds` | int64 | `CLUSTER_ENGINE_RECONCILIATION_INTERVAL_SECONDS` | `60` | Seconds between periodic recovery scans; must be positive. |
 | `reconciliationGracePeriodSeconds` | int64 | `CLUSTER_ENGINE_RECONCILIATION_GRACE_PERIOD_SECONDS` | `60` | Minimum token age before a periodic scan considers it for recovery; must be positive. |
 | `reconciliationBatchSize` | int64 | `CLUSTER_ENGINE_RECONCILIATION_BATCH_SIZE` | `256` | Maximum Running tokens read per recovery scan and startup recovery page; must be positive. |
+| `testMode` | bool | `CLUSTER_ENGINE_TEST_MODE` | `false` | Allow the calls which exist for tests of processes only: `POST /system/v1/timers/advance`, which makes the waiting timers due earlier (see [Testing processes with timers](./bpmn/supported-elements/events/timer-events.md#testing-processes-with-timers)). **Must stay off in production**: anybody who reaches the endpoint makes the timers of all processes fire early. Set it on every node of a test cluster. A node logs a warning at start when it is on. |
 
 Resolving a nesting-depth incident retries the blocked execution instead of bypassing the configured limit. For an
 event-subprocess trigger, resolution recreates the consumed message subscription or timer; if the limit is unchanged,

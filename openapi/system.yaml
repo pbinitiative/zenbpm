@@ -10,7 +10,8 @@ openapi: 3.0.0
 #
 # This spec is DOCUMENTATION for those hand-registered handlers — no server
 # code is generated from it. Keep it in sync with internal/rest/server.go,
-# internal/rest/cluster_status.go and internal/rest/cluster_backup.go.
+# internal/rest/cluster_status.go, internal/rest/cluster_backup.go and
+# internal/rest/advance_timers.go.
 
 info:
   title: ZenBPM System OpenAPI
@@ -32,6 +33,8 @@ servers:
 tags:
   - name: system
   - name: cluster-backup
+  - name: testing
+    description: Calls for tests of processes, refused unless the engine runs in test mode.
 
 paths:
   /system/status:
@@ -370,6 +373,145 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RestoreError"
+
+  /system/v1/timers/advance:
+    post:
+      operationId: advanceTimers
+      summary: Make the waiting timers due earlier (tests only)
+      description: |
+        For tests of processes: lets a test pass the five minutes a timer
+        waits without waiting for them. It is refused with 403 unless the
+        engine runs in test mode (`cluster.engine.testMode`,
+        `CLUSTER_ENGINE_TEST_MODE`), which is off by default. **The mode is
+        for tests and must stay off in production**: anybody who reaches this
+        endpoint makes the timers of all processes fire early.
+
+        The due date of every waiting timer moves earlier by the duration, on
+        every partition: those of the running process instances and those of
+        the timer start events of the deployed definitions. With
+        `processInstanceKey` only the timers of that instance and of the
+        instances below it move (sub processes, event sub processes,
+        multi-instance bodies and called processes), and no start event of a
+        definition.
+
+        The time itself does not move. `now()` in expressions, timestamps, job
+        locks and retry backoffs stay on the real time, and a timer created
+        after the call waits its full time.
+
+        **The call returns after the due timers have fired**, each of them
+        once and in the order of their due dates, and after the engine has done
+        the work which follows, up to where each instance waits for something
+        else or ends. A test on a single node can look at the effect right
+        away; in a cluster of several nodes a query may be answered by a
+        follower, which can be a moment behind. A timer which fails to fire is
+        logged by the engine, which tries it again at its regular polls, and
+        does not fail the call.
+
+        A timer of a cycle fires once, however many of its occurrences the
+        duration passes. `R/PT5M` fires on every call which advances it by
+        `PT5M`; the dates of a cycle which names a start or an end stay, and
+        cron comes to the same time again. The details are described with the
+        [timer events](https://github.com/pbinitiative/zenbpm/blob/main/docs/reference/bpmn/supported-elements/events/timer-events.md#testing-processes-with-timers).
+
+        The call is not idempotent: sent twice, it moves the timers twice. It
+        asks the leader of every partition whether it can serve the call
+        before the first one moves a timer, so an error other than
+        `ADVANCE_INCOMPLETE` means that no timer was moved.
+      tags:
+        - testing
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [duration]
+              properties:
+                duration:
+                  type: string
+                  description: |
+                    An ISO 8601 duration longer than zero, in weeks, days,
+                    hours, minutes and whole seconds. A day counts 24 hours.
+                    Years and months are refused, as their length depends on
+                    the date, and so is a duration longer than 292 years.
+                  example: PT5M
+                processInstanceKey:
+                  type: integer
+                  format: int64
+                  description: |
+                    Limits the call to the timers of this process instance and
+                    of the instances below it. An instance which has ended has
+                    no timer left, and the answer is 0.
+      responses:
+        "200":
+          description: The due dates are moved, and the timers which were due then have fired.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [advancedTimers]
+                properties:
+                  advancedTimers:
+                    type: integer
+                    format: int64
+                    description: |
+                      The number of waiting timers whose due date was moved,
+                      not of those which have fired.
+        "400":
+          description: |
+            The body or the duration cannot be read, or the duration is refused
+            (code `BAD_REQUEST`). So is a body with an unknown property or with
+            a `processInstanceKey` of `null`, which would move the timers of
+            all instances.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: The node asked, or the leader of a partition, does not run in test mode (code `FORBIDDEN`). No timer was moved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: There is no process instance with the key (code `NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: The body is larger than the node accepts (code `PAYLOAD_TOO_LARGE`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: |
+            With the code `ADVANCE_INCOMPLETE` the call failed after it began,
+            or the caller did not wait for its end.
+            The message names the partitions which have moved their timers and
+            the one which failed, whose timers may have moved as well. A
+            repeated call moves the moved ones again, so a test should start
+            over. With any other code no timer was moved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: |
+            A cluster restore is in progress, or the leader of a partition runs
+            a version which does not know this call (code `CLUSTER_ERROR`). No
+            timer was moved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: A partition cannot serve the call at the moment, as one which has no leader (code `UNAVAILABLE`). No timer was moved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
 components:
   schemas:

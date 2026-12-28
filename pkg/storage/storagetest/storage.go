@@ -42,6 +42,7 @@ func (st *StorageTester) GetTests() map[string]StorageTestFunc {
 		st.TestFlowNodeCounter,
 		st.TestTimerStorageWriter,
 		st.TestTimerStorageReader,
+		st.TestAStaleCopyDoesNotTakeAnAdvanceBack,
 		st.TestJobStorageWriter,
 		st.TestJobStorageReader,
 		st.TestPendingJobsAreTheActiveCompletingAndFailedOnes,
@@ -697,6 +698,162 @@ func (st *StorageTester) TestTimerStorageWriter(s storage.Storage, _ *testing.T)
 			}
 			assert.True(t, foundProcessInstanceTimer, "process-instance timer should not have been deleted")
 		})
+	}
+}
+
+func (st *StorageTester) TestAdvanceTimers(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		// a called process below a sub process below the root, and an instance beside them
+		newInstance := func(parent *bpmnruntime.ExecutionToken, processType bpmnruntime.ProcessType) bpmnruntime.ExecutionToken {
+			data := bpmnruntime.ProcessInstanceData{
+				Definition:     &st.processDefinition,
+				Key:            s.GenerateId(),
+				VariableHolder: bpmnruntime.NewVariableHolder(nil, map[string]any{}),
+				CreatedAt:      time.Now().Truncate(time.Millisecond),
+				State:          bpmnruntime.ActivityStateActive,
+			}
+			var instance bpmnruntime.ProcessInstance = &bpmnruntime.DefaultProcessInstance{ProcessInstanceData: data}
+			switch processType {
+			case bpmnruntime.ProcessTypeSubProcess:
+				instance = &bpmnruntime.SubProcessInstance{ProcessInstanceData: data, ParentProcessExecutionToken: *parent}
+			case bpmnruntime.ProcessTypeCallActivity:
+				instance = &bpmnruntime.CallActivityInstance{ProcessInstanceData: data, ParentProcessExecutionToken: *parent}
+			}
+			require.NoError(t, s.SaveProcessInstance(t.Context(), instance))
+			token := bpmnruntime.ExecutionToken{Key: s.GenerateId(), ProcessInstanceKey: data.Key, State: bpmnruntime.TokenStateWaiting}
+			require.NoError(t, s.SaveToken(t.Context(), token))
+			return token
+		}
+		newTimer := func(token *bpmnruntime.ExecutionToken, state bpmnruntime.TimerState) bpmnruntime.Timer {
+			key := s.GenerateId()
+			timer := getTimer(key, st.processDefinition.Key, 0, bpmnruntime.Job{})
+			timer.TimerState = state
+			timer.Token = token
+			timer.ProcessInstanceKey = nil
+			timer.ElementInstanceKey = nil
+			if token != nil {
+				timer.ProcessInstanceKey = &token.ProcessInstanceKey
+				timer.ElementInstanceKey = &key
+			}
+			require.NoError(t, s.SaveTimer(t.Context(), timer))
+			return timer
+		}
+		root := newInstance(nil, bpmnruntime.ProcessTypeDefault)
+		subProcess := newInstance(&root, bpmnruntime.ProcessTypeSubProcess)
+		called := newInstance(&subProcess, bpmnruntime.ProcessTypeCallActivity)
+		other := newInstance(nil, bpmnruntime.ProcessTypeDefault)
+		timers := map[string]bpmnruntime.Timer{
+			"root":        newTimer(&root, bpmnruntime.TimerStateCreated),
+			"sub process": newTimer(&subProcess, bpmnruntime.TimerStateCreated),
+			"called":      newTimer(&called, bpmnruntime.TimerStateCreated),
+			"other":       newTimer(&other, bpmnruntime.TimerStateCreated),
+			"start event": newTimer(nil, bpmnruntime.TimerStateCreated),
+			"triggered":   newTimer(&root, bpmnruntime.TimerStateTriggered),
+			"cancelled":   newTimer(&root, bpmnruntime.TimerStateCancelled),
+		}
+		requireMoved := func(moved map[string]time.Duration) {
+			t.Helper()
+			for name, timer := range timers {
+				stored, err := s.GetTimer(t.Context(), timer.Key)
+				require.NoError(t, err)
+				assert.Equal(t, moved[name].String(), timer.DueAt.Sub(stored.DueAt).String(), "%s", name)
+				assert.Equal(t, timer.TimerState, stored.TimerState, "%s", name)
+			}
+		}
+
+		advanced, err := s.AdvanceTimers(t.Context(), 5*time.Minute, &root.ProcessInstanceKey)
+		require.NoError(t, err)
+		assert.Equal(t, int64(3), advanced)
+		requireMoved(map[string]time.Duration{"root": 5 * time.Minute, "sub process": 5 * time.Minute, "called": 5 * time.Minute})
+
+		advanced, err = s.AdvanceTimers(t.Context(), 1500*time.Millisecond, &subProcess.ProcessInstanceKey)
+		require.NoError(t, err)
+		assert.Equal(t, int64(2), advanced, "the instance above a sub process is not below it")
+		below := 5*time.Minute + 1500*time.Millisecond
+		requireMoved(map[string]time.Duration{"root": 5 * time.Minute, "sub process": below, "called": below})
+
+		advanced, err = s.AdvanceTimers(t.Context(), 5*time.Minute, new(s.GenerateId()))
+		require.NoError(t, err)
+		assert.Zero(t, advanced)
+
+		// the other tests have left timers in the storage
+		waiting, err := s.FindTimersTo(t.Context(), time.Now().AddDate(100, 0, 0))
+		require.NoError(t, err)
+		advanced, err = s.AdvanceTimers(t.Context(), 10*time.Minute, nil)
+		require.NoError(t, err)
+		assert.Equal(t, int64(len(waiting)), advanced)
+		requireMoved(map[string]time.Duration{
+			"root": 15 * time.Minute, "sub process": below + 10*time.Minute, "called": below + 10*time.Minute,
+			"other": 10 * time.Minute, "start event": 10 * time.Minute,
+		})
+	}
+}
+
+// A cycle is counted from its first due date, which its fired timers have.
+func (st *StorageTester) TestAnAdvanceTakesTheFiredTimersOfAWaitingCycleAlong(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		newTimer := func(elementId string, processInstanceKey *int64, state bpmnruntime.TimerState) bpmnruntime.Timer {
+			timer := getTimer(s.GenerateId(), st.processDefinition.Key, 0, bpmnruntime.Job{})
+			timer.ElementId, timer.ProcessInstanceKey, timer.TimerState = elementId, processInstanceKey, state
+			timer.Token, timer.ElementInstanceKey = nil, nil
+			require.NoError(t, s.SaveTimer(t.Context(), timer))
+			return timer
+		}
+		requireMovedBy := func(timer bpmnruntime.Timer, by time.Duration, name string) {
+			t.Helper()
+			stored, err := s.GetTimer(t.Context(), timer.Key)
+			require.NoError(t, err)
+			assert.Equal(t, by.String(), timer.DueAt.Sub(stored.DueAt).String(), name)
+		}
+		instance, other := new(s.GenerateId()), new(s.GenerateId())
+		for _, key := range []*int64{instance, other} {
+			require.NoError(t, s.SaveProcessInstance(t.Context(), &bpmnruntime.DefaultProcessInstance{ProcessInstanceData: bpmnruntime.ProcessInstanceData{
+				Definition: &st.processDefinition, Key: *key, VariableHolder: bpmnruntime.NewVariableHolder(nil, map[string]any{}),
+				CreatedAt: time.Now().Truncate(time.Millisecond), State: bpmnruntime.ActivityStateActive,
+			}}))
+		}
+		cycle, ended := fmt.Sprintf("cycle-%d", *instance), fmt.Sprintf("ended-%d", *instance)
+		newTimer(cycle, instance, bpmnruntime.TimerStateCreated)
+		fired := newTimer(cycle, instance, bpmnruntime.TimerStateTriggered)
+		cancelled := newTimer(cycle, instance, bpmnruntime.TimerStateCancelled)
+		firedOfEnded := newTimer(ended, instance, bpmnruntime.TimerStateTriggered)
+		firedOfOther := newTimer(cycle, other, bpmnruntime.TimerStateTriggered)
+		newTimer(cycle, nil, bpmnruntime.TimerStateCreated)
+		firedOfDefinition := newTimer(cycle, nil, bpmnruntime.TimerStateTriggered)
+
+		advanced, err := s.AdvanceTimers(t.Context(), 5*time.Minute, instance)
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), advanced, "only the waiting timer counts")
+		requireMovedBy(fired, 5*time.Minute, "fired timer of the cycle")
+		requireMovedBy(firedOfDefinition, 0, "start event of the definition")
+
+		_, err = s.AdvanceTimers(t.Context(), 5*time.Minute, nil)
+		require.NoError(t, err)
+		requireMovedBy(fired, 10*time.Minute, "fired timer of the cycle")
+		requireMovedBy(firedOfDefinition, 5*time.Minute, "start event of the definition")
+		requireMovedBy(cancelled, 0, "cancelled timer")
+		requireMovedBy(firedOfEnded, 0, "cycle which has ended")
+		requireMovedBy(firedOfOther, 0, "instance without a waiting timer")
+	}
+}
+
+// Whoever fires or cancels a timer saves a copy which may have been read before the timer was moved.
+func (st *StorageTester) TestAStaleCopyDoesNotTakeAnAdvanceBack(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		key := s.GenerateId()
+		timer := getTimer(key, st.processDefinition.Key, 0, bpmnruntime.Job{})
+		timer.Token, timer.ProcessInstanceKey, timer.ElementInstanceKey = nil, nil, nil
+		require.NoError(t, s.SaveTimer(t.Context(), timer))
+		_, err := s.AdvanceTimers(t.Context(), 5*time.Minute, nil)
+		require.NoError(t, err)
+
+		timer.TimerState = bpmnruntime.TimerStateTriggered
+		require.NoError(t, s.SaveTimer(t.Context(), timer))
+
+		stored, err := s.GetTimer(t.Context(), key)
+		require.NoError(t, err)
+		assert.Equal(t, bpmnruntime.TimerStateTriggered, stored.TimerState)
+		assert.WithinDuration(t, timer.DueAt.Add(-5*time.Minute), stored.DueAt, 0)
 	}
 }
 

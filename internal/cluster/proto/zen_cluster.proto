@@ -106,6 +106,9 @@ service ZenService {
   rpc GetProcessInstanceMessageSubscriptions(GetProcessInstanceMessageSubscriptionsRequest) returns (GetProcessInstanceMessageSubscriptionsResponse);
   rpc GetProcessInstanceTimerSubscriptions(GetProcessInstanceTimerSubscriptionsRequest) returns (GetProcessInstanceTimerSubscriptionsResponse);
   rpc GetProcessInstanceErrorSubscriptions(GetProcessInstanceErrorSubscriptionsRequest) returns (GetProcessInstanceErrorSubscriptionsResponse);
+  // AdvanceTimers moves the due dates of the waiting timers of one partition
+  // earlier, for tests only (recipient is the partition leader).
+  rpc AdvanceTimers(AdvanceTimersRequest) returns (AdvanceTimersResponse);
   rpc ResolveIncident(ResolveIncidentRequest) returns (ResolveIncidentResponse);
   // Subscribes client to receive jobs of type
   rpc SubscribeJob(stream SubscribeJobRequest) returns (stream SubscribeJobResponse);
@@ -1320,4 +1323,22 @@ message ArchiveProcessDefinitionResponse {
   // archived_at is the unix millis of the archival the partition keeps: the
   // earliest one it was sent.
   int64 archived_at = 2;
+}
+
+message AdvanceTimersRequest {
+  // partition_id is the partition whose timers are moved, which the receiving
+  // node must lead, with an engine in test mode.
+  uint32 partition_id = 1;
+  int64 duration_ms = 2;
+  // process_instance_key limits the call to the timers of the process instance
+  // and of the instances below it. Unset, every waiting timer is moved.
+  int64 process_instance_key = 3;
+  // check_only asks whether the call would be carried out, and moves nothing.
+  bool check_only = 4;
+}
+
+message AdvanceTimersResponse {
+  ErrorResult error = 1;
+  // advanced_timers is the number of timers moved.
+  int64 advanced_timers = 2;
 }

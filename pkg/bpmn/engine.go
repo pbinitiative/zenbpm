@@ -115,6 +115,9 @@ type Engine struct {
 	// jobRetryLimits are the defaults and caps of the retries of jobs. Defaults to DefaultJobRetryLimits.
 	jobRetryLimits JobRetryLimits
 
+	// testMode allows the calls which exist for tests only, see EngineWithTestMode.
+	testMode bool
+
 	// cache that holds process instances being processed by the engine
 	runningInstances *RunningInstancesCache
 

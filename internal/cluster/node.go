@@ -85,6 +85,7 @@ type ZenNode struct {
 	muxLn      net.Listener
 	JobManager *jobmanager.JobManager
 	idGen      *snowflake.Node
+	testMode   bool // see config.Engine.TestMode
 	// TODO: add tracing to all the methods on ZenNode where it makes sense
 }
 
@@ -98,6 +99,12 @@ func StartZenNode(mainCtx context.Context, conf config.Config) (*ZenNode, error)
 		logger: hclog.Default().Named(fmt.Sprintf("zen-node-%s", conf.Cluster.NodeId)),
 		ctx:    mainCtx,
 		idGen:  idGen,
+
+		testMode: conf.Cluster.Engine.TestMode,
+	}
+	if node.testMode {
+		node.logger.Warn("The engine runs in test mode: anybody who reaches the REST API can make the timers of all processes fire early. Never use it in production.",
+			"setting", "cluster.engine.testMode (CLUSTER_ENGINE_TEST_MODE)")
 	}
 
 	// checked before anything is bound: a refused configuration must leave

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/pbinitiative/zenbpm/internal/safego"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/model/bpmn20"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
 )
@@ -240,8 +239,8 @@ func (engine *Engine) activateBoundaryErrorHandler(
 	}
 
 	batch.AddPostFlushAction(ctx, func() {
-		safego.Go("boundary-error-handler", engine.logger, func() {
-			err := engine.RunProcessInstance(engine.context, boundaryInstance, parentTokens)
+		engine.goContinuation(ctx, "boundary-error-handler", func(ctx context.Context) {
+			err := engine.RunProcessInstance(ctx, boundaryInstance, parentTokens)
 			if err != nil {
 				engine.logger.Error("failed to continue with parent process instance after error end event %d: %w", parentScope.instance.ProcessInstance().Key, err)
 			}

@@ -386,6 +386,8 @@ func TestRqLiteStorage(t *testing.T) {
 		testFindProcessInstancesPageFiltersAndSort(t, db)
 	})
 	testMessageCorrelation(t, db, ts)
+	t.Run("TestAdvanceTimers", tester.TestAdvanceTimers(db, t))
+	t.Run("TestAnAdvanceTakesTheFiredTimersOfAWaitingCycleAlong", tester.TestAnAdvanceTakesTheFiredTimersOfAWaitingCycleAlong(db, t))
 	t.Run("TestHasActiveSubProcessInstance", tester.TestHasActiveSubProcessInstance(db, t))
 	t.Run("TestFindCancellableRootProcessInstanceKeys", tester.TestFindCancellableRootProcessInstanceKeys(db, t))
 	t.Run("TestProcessDefinitionDeletion", tester.TestProcessDefinitionDeletion(db, t))

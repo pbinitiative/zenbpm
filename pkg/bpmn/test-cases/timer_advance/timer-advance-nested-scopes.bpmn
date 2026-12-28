@@ -1,0 +1,240 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_advanceNestedScopes" targetNamespace="http://bpmn.io/schema/bpmn" exporter="ZenBPM Modeler" exporterVersion="1.0.0">
+  <bpmn:process id="timer-advance-nested-scopes" name="Timers in nested scopes" isExecutable="true">
+    <bpmn:startEvent id="start">
+      <bpmn:outgoing>flowStart</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="flowStart" sourceRef="start" targetRef="fork" />
+    <bpmn:parallelGateway id="fork">
+      <bpmn:incoming>flowStart</bpmn:incoming>
+      <bpmn:outgoing>flowToRootTimer</bpmn:outgoing>
+      <bpmn:outgoing>flowToSubProcess</bpmn:outgoing>
+      <bpmn:outgoing>flowToMultiInstance</bpmn:outgoing>
+      <bpmn:outgoing>flowToCallActivity</bpmn:outgoing>
+    </bpmn:parallelGateway>
+    <bpmn:sequenceFlow id="flowToRootTimer" sourceRef="fork" targetRef="rootTimer" />
+    <bpmn:sequenceFlow id="flowToSubProcess" sourceRef="fork" targetRef="subProcess" />
+    <bpmn:sequenceFlow id="flowToMultiInstance" sourceRef="fork" targetRef="multiInstance" />
+    <bpmn:sequenceFlow id="flowToCallActivity" sourceRef="fork" targetRef="callActivity" />
+    <bpmn:intermediateCatchEvent id="rootTimer" name="5 minutes">
+      <bpmn:incoming>flowToRootTimer</bpmn:incoming>
+      <bpmn:outgoing>flowRootTimerEnd</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="rootTimerDefinition">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT5M</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:sequenceFlow id="flowRootTimerEnd" sourceRef="rootTimer" targetRef="endRootTimer" />
+    <bpmn:endEvent id="endRootTimer">
+      <bpmn:incoming>flowRootTimerEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:subProcess id="subProcess" name="Sub process">
+      <bpmn:incoming>flowToSubProcess</bpmn:incoming>
+      <bpmn:outgoing>flowSubProcessEnd</bpmn:outgoing>
+      <bpmn:startEvent id="subProcessStart">
+        <bpmn:outgoing>flowSubProcess1</bpmn:outgoing>
+      </bpmn:startEvent>
+      <bpmn:sequenceFlow id="flowSubProcess1" sourceRef="subProcessStart" targetRef="subProcessTimer" />
+      <bpmn:intermediateCatchEvent id="subProcessTimer" name="5 minutes">
+        <bpmn:incoming>flowSubProcess1</bpmn:incoming>
+        <bpmn:outgoing>flowSubProcess2</bpmn:outgoing>
+        <bpmn:timerEventDefinition id="subProcessTimerDefinition">
+          <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT5M</bpmn:timeDuration>
+        </bpmn:timerEventDefinition>
+      </bpmn:intermediateCatchEvent>
+      <bpmn:sequenceFlow id="flowSubProcess2" sourceRef="subProcessTimer" targetRef="subProcessEnd" />
+      <bpmn:endEvent id="subProcessEnd">
+        <bpmn:incoming>flowSubProcess2</bpmn:incoming>
+      </bpmn:endEvent>
+    </bpmn:subProcess>
+    <bpmn:sequenceFlow id="flowSubProcessEnd" sourceRef="subProcess" targetRef="endSubProcess" />
+    <bpmn:endEvent id="endSubProcess">
+      <bpmn:incoming>flowSubProcessEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:subProcess id="multiInstance" name="Two at once">
+      <bpmn:incoming>flowToMultiInstance</bpmn:incoming>
+      <bpmn:outgoing>flowMultiInstanceEnd</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics isSequential="false">
+        <bpmn:extensionElements>
+          <zenbpm:loopCharacteristics inputCollection="=[1, 2]" inputElement="item" />
+        </bpmn:extensionElements>
+      </bpmn:multiInstanceLoopCharacteristics>
+      <bpmn:startEvent id="multiInstanceStart">
+        <bpmn:outgoing>flowMultiInstance1</bpmn:outgoing>
+      </bpmn:startEvent>
+      <bpmn:sequenceFlow id="flowMultiInstance1" sourceRef="multiInstanceStart" targetRef="multiInstanceTimer" />
+      <bpmn:intermediateCatchEvent id="multiInstanceTimer" name="5 minutes">
+        <bpmn:incoming>flowMultiInstance1</bpmn:incoming>
+        <bpmn:outgoing>flowMultiInstance2</bpmn:outgoing>
+        <bpmn:timerEventDefinition id="multiInstanceTimerDefinition">
+          <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT5M</bpmn:timeDuration>
+        </bpmn:timerEventDefinition>
+      </bpmn:intermediateCatchEvent>
+      <bpmn:sequenceFlow id="flowMultiInstance2" sourceRef="multiInstanceTimer" targetRef="multiInstanceEnd" />
+      <bpmn:endEvent id="multiInstanceEnd">
+        <bpmn:incoming>flowMultiInstance2</bpmn:incoming>
+      </bpmn:endEvent>
+    </bpmn:subProcess>
+    <bpmn:sequenceFlow id="flowMultiInstanceEnd" sourceRef="multiInstance" targetRef="endMultiInstance" />
+    <bpmn:endEvent id="endMultiInstance">
+      <bpmn:incoming>flowMultiInstanceEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:callActivity id="callActivity" name="Call the simple timer process">
+      <bpmn:extensionElements>
+        <zenbpm:calledElement processId="Process_0e1qx8p" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flowToCallActivity</bpmn:incoming>
+      <bpmn:outgoing>flowCallActivityEnd</bpmn:outgoing>
+    </bpmn:callActivity>
+    <bpmn:sequenceFlow id="flowCallActivityEnd" sourceRef="callActivity" targetRef="endCallActivity" />
+    <bpmn:endEvent id="endCallActivity">
+      <bpmn:incoming>flowCallActivityEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:subProcess id="eventSubProcess" name="After 5 minutes" triggeredByEvent="true">
+      <bpmn:startEvent id="eventSubProcessStart" name="5 minutes" isInterrupting="false">
+        <bpmn:outgoing>flowEventSubProcess1</bpmn:outgoing>
+        <bpmn:timerEventDefinition id="eventSubProcessStartDefinition">
+          <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT5M</bpmn:timeDuration>
+        </bpmn:timerEventDefinition>
+      </bpmn:startEvent>
+      <bpmn:sequenceFlow id="flowEventSubProcess1" sourceRef="eventSubProcessStart" targetRef="eventSubProcessTimer" />
+      <bpmn:intermediateCatchEvent id="eventSubProcessTimer" name="5 minutes">
+        <bpmn:incoming>flowEventSubProcess1</bpmn:incoming>
+        <bpmn:outgoing>flowEventSubProcess2</bpmn:outgoing>
+        <bpmn:timerEventDefinition id="eventSubProcessTimerDefinition">
+          <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT5M</bpmn:timeDuration>
+        </bpmn:timerEventDefinition>
+      </bpmn:intermediateCatchEvent>
+      <bpmn:sequenceFlow id="flowEventSubProcess2" sourceRef="eventSubProcessTimer" targetRef="eventSubProcessEnd" />
+      <bpmn:endEvent id="eventSubProcessEnd">
+        <bpmn:incoming>flowEventSubProcess2</bpmn:incoming>
+      </bpmn:endEvent>
+    </bpmn:subProcess>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_timer-advance-nested-scopes">
+    <bpmndi:BPMNPlane id="BPMNPlane_timer-advance-nested-scopes" bpmnElement="timer-advance-nested-scopes">
+      <bpmndi:BPMNShape id="start_di" bpmnElement="start">
+        <dc:Bounds x="57" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="fork_di" bpmnElement="fork">
+        <dc:Bounds x="650" y="45" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="rootTimer_di" bpmnElement="rootTimer">
+        <dc:Bounds x="807" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="endRootTimer_di" bpmnElement="endRootTimer">
+        <dc:Bounds x="1407" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="eventSubProcess_di" bpmnElement="eventSubProcess" isExpanded="true">
+        <dc:Bounds x="25" y="170" width="550" height="220" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="subProcess_di" bpmnElement="subProcess" isExpanded="true">
+        <dc:Bounds x="775" y="170" width="550" height="220" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="endSubProcess_di" bpmnElement="endSubProcess">
+        <dc:Bounds x="1407" y="192" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="multiInstance_di" bpmnElement="multiInstance" isExpanded="true">
+        <dc:Bounds x="775" y="450" width="550" height="220" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="endMultiInstance_di" bpmnElement="endMultiInstance">
+        <dc:Bounds x="1407" y="472" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="callActivity_di" bpmnElement="callActivity">
+        <dc:Bounds x="775" y="730" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="endCallActivity_di" bpmnElement="endCallActivity">
+        <dc:Bounds x="1407" y="752" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flowStart_di" bpmnElement="flowStart">
+        <di:waypoint x="93" y="70" />
+        <di:waypoint x="650" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flowToRootTimer_di" bpmnElement="flowToRootTimer">
+        <di:waypoint x="700" y="70" />
+        <di:waypoint x="807" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flowToSubProcess_di" bpmnElement="flowToSubProcess">
+        <di:waypoint x="675" y="95" />
+        <di:waypoint x="675" y="280" />
+        <di:waypoint x="775" y="280" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flowToMultiInstance_di" bpmnElement="flowToMultiInstance">
+        <di:waypoint x="675" y="95" />
+        <di:waypoint x="675" y="560" />
+        <di:waypoint x="775" y="560" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flowToCallActivity_di" bpmnElement="flowToCallActivity">
+        <di:waypoint x="675" y="95" />
+        <di:waypoint x="675" y="770" />
+        <di:waypoint x="775" y="770" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flowRootTimerEnd_di" bpmnElement="flowRootTimerEnd">
+        <di:waypoint x="843" y="70" />
+        <di:waypoint x="1407" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flowSubProcessEnd_di" bpmnElement="flowSubProcessEnd">
+        <di:waypoint x="1325" y="210" />
+        <di:waypoint x="1407" y="210" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flowMultiInstanceEnd_di" bpmnElement="flowMultiInstanceEnd">
+        <di:waypoint x="1325" y="490" />
+        <di:waypoint x="1407" y="490" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flowCallActivityEnd_di" bpmnElement="flowCallActivityEnd">
+        <di:waypoint x="875" y="770" />
+        <di:waypoint x="1407" y="770" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="eventSubProcessStart_di" bpmnElement="eventSubProcessStart">
+        <dc:Bounds x="132" y="262" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="eventSubProcessTimer_di" bpmnElement="eventSubProcessTimer">
+        <dc:Bounds x="282" y="262" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="eventSubProcessEnd_di" bpmnElement="eventSubProcessEnd">
+        <dc:Bounds x="432" y="262" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flowEventSubProcess1_di" bpmnElement="flowEventSubProcess1">
+        <di:waypoint x="168" y="280" />
+        <di:waypoint x="282" y="280" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flowEventSubProcess2_di" bpmnElement="flowEventSubProcess2">
+        <di:waypoint x="318" y="280" />
+        <di:waypoint x="432" y="280" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="multiInstanceStart_di" bpmnElement="multiInstanceStart">
+        <dc:Bounds x="882" y="542" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="multiInstanceTimer_di" bpmnElement="multiInstanceTimer">
+        <dc:Bounds x="1032" y="542" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="multiInstanceEnd_di" bpmnElement="multiInstanceEnd">
+        <dc:Bounds x="1182" y="542" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flowMultiInstance1_di" bpmnElement="flowMultiInstance1">
+        <di:waypoint x="918" y="560" />
+        <di:waypoint x="1032" y="560" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flowMultiInstance2_di" bpmnElement="flowMultiInstance2">
+        <di:waypoint x="1068" y="560" />
+        <di:waypoint x="1182" y="560" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="subProcessStart_di" bpmnElement="subProcessStart">
+        <dc:Bounds x="882" y="262" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="subProcessTimer_di" bpmnElement="subProcessTimer">
+        <dc:Bounds x="1032" y="262" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="subProcessEnd_di" bpmnElement="subProcessEnd">
+        <dc:Bounds x="1182" y="262" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flowSubProcess1_di" bpmnElement="flowSubProcess1">
+        <di:waypoint x="918" y="280" />
+        <di:waypoint x="1032" y="280" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flowSubProcess2_di" bpmnElement="flowSubProcess2">
+        <di:waypoint x="1068" y="280" />
+        <di:waypoint x="1182" y="280" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

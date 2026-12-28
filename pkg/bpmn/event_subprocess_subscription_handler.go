@@ -7,7 +7,6 @@ import (
 	"maps"
 	"time"
 
-	"github.com/pbinitiative/zenbpm/internal/safego"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/model/bpmn20"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
 	"github.com/pbinitiative/zenbpm/pkg/storage"
@@ -135,8 +134,8 @@ func (engine *Engine) startEventSubprocess(ctx context.Context, t eventSubproces
 	}
 
 	batch.AddPostFlushAction(ctx, func() {
-		safego.Go(t.safegoLabel, engine.logger, func() {
-			if err := engine.RunProcessInstance(engine.context, subProcessInstance, subTokens); err != nil {
+		engine.goContinuation(ctx, t.safegoLabel, func(ctx context.Context) {
+			if err := engine.RunProcessInstance(ctx, subProcessInstance, subTokens); err != nil {
 				engine.logger.Error(fmt.Sprintf("failed to run event subprocess instance %d: %s", subProcessInstance.ProcessInstance().Key, err.Error()))
 			}
 		})

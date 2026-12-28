@@ -110,6 +110,11 @@ func TestMain(m *testing.M) {
 		log.Error("Failed to set CLUSTER_ENGINE_MAX_PROCESS_INSTANCE_FLOW_NODE_COUNT: %s", err)
 		os.Exit(1)
 	}
+	// TestAdvanceTimers makes timers due earlier.
+	if err := os.Setenv("CLUSTER_ENGINE_TEST_MODE", "true"); err != nil {
+		log.Error("Failed to set CLUSTER_ENGINE_TEST_MODE: %s", err)
+		os.Exit(1)
+	}
 	appContext, ctxCancel := context.WithCancel(context.Background())
 	conf := config.InitConfig()
 	tempDir := filepath.Join(os.TempDir(), fmt.Sprintf("zenbpm-e2e-test-%d", rand.Int()))

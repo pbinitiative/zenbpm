@@ -20,6 +20,7 @@ type Storage interface {
 	ProcessInstanceStorageWriter
 	TimerStorageReader
 	TimerStorageWriter
+	TimerAdvancer
 	JobStorageReader
 	JobStorageWriter
 	MessageStorageReader
@@ -214,12 +215,29 @@ type TimerStorageReader interface {
 }
 
 type TimerStorageWriter interface {
-	// SaveTimer persists the Timer
-	// and potentially overwrites prior data stored with given key
+	// SaveTimer persists the Timer. Of a timer stored with the given key
+	// already only the state changes, so that a copy read before AdvanceTimers
+	// does not bring the old due date back.
 	SaveTimer(ctx context.Context, timer bpmnruntime.Timer) error
 
 	// DeleteProcessDefinitionsTimers deletes all timers associated with the given process definition keys
 	DeleteProcessDefinitionsTimers(ctx context.Context, processDefinitionKeys []int64) error
+}
+
+// TimerAdvancer moves the due dates of waiting timers, for tests of processes.
+type TimerAdvancer interface {
+	// AdvanceTimers moves the due date of every timer in CREATED state earlier
+	// by the given duration, in one write, and returns how many it moved.
+	//
+	// The timers of the same element, instance and definition which have been
+	// TRIGGERED move along and are not counted: a cycle is counted from its
+	// first due date, so the wait between its occurrences would grow otherwise.
+	//
+	// With a process instance key it moves only the timers of that instance and
+	// of every instance below it: a sub process, an event sub process, a multi
+	// instance body and a called process are instances of their own. The timers
+	// of process definitions stay then.
+	AdvanceTimers(ctx context.Context, by time.Duration, processInstanceKey *int64) (int64, error)
 }
 
 type JobStorageReader interface {

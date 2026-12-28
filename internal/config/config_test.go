@@ -162,6 +162,39 @@ func TestHttpServerMaxRequestBodyBytesValidation(t *testing.T) {
 	}
 }
 
+func TestEngineTestModeIsOffUnlessItIsSet(t *testing.T) {
+	const variable = "CLUSTER_ENGINE_TEST_MODE"
+	t.Setenv(variable, "") // restores the variable after the test
+	if err := os.Unsetenv(variable); err != nil {
+		t.Fatalf("failed to unset %s: %v", variable, err)
+	}
+	configFile := t.TempDir() + "/config.yaml"
+	for content, expected := range map[string]bool{
+		"cluster:\n  engine: {}\n":                  false,
+		"cluster:\n  engine:\n    testMode: true\n": true,
+	} {
+		if err := os.WriteFile(configFile, []byte(content), 0o600); err != nil {
+			t.Fatalf("failed to write config file: %v", err)
+		}
+		var c Config
+		if err := cleanenv.ReadConfig(configFile, &c); err != nil {
+			t.Fatalf("failed to read YAML config: %v", err)
+		}
+		if c.Cluster.Engine.TestMode != expected {
+			t.Errorf("expected TestMode %t of %q, got %t", expected, content, c.Cluster.Engine.TestMode)
+		}
+	}
+
+	t.Setenv(variable, "true")
+	var c Config
+	if err := cleanenv.ReadEnv(&c); err != nil {
+		t.Fatalf("failed to read config from env: %v", err)
+	}
+	if !c.Cluster.Engine.TestMode {
+		t.Errorf("expected TestMode to be set by %s", variable)
+	}
+}
+
 func TestEngineMaxProcessInstanceNestingDepthDefault(t *testing.T) {
 	unsetEngineMaxProcessInstanceNestingDepthEnv(t)
 

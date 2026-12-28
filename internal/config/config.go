@@ -314,6 +314,9 @@ type Engine struct {
 	// This constraint is intentionally separate from (and is much larger than) MaxProcessInstanceNestingDepth:
 	// legitimate loops may run thousands of iterations while legitimate nesting rarely exceeds double digits.
 	MaxProcessInstanceFlowNodeCount int64 `yaml:"maxProcessInstanceFlowNodeCount" json:"maxProcessInstanceFlowNodeCount" env:"CLUSTER_ENGINE_MAX_PROCESS_INSTANCE_FLOW_NODE_COUNT" env-default:"10000"`
+	// TestMode allows the calls which exist for tests of processes only: POST /system/v1/timers/advance,
+	// which makes the waiting timers due earlier. It must stay off in production.
+	TestMode bool `yaml:"testMode" json:"testMode" env:"CLUSTER_ENGINE_TEST_MODE" env-default:"false"`
 }
 
 func (e Engine) ValidateReconciliation() error {

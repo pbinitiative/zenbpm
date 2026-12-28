@@ -1140,10 +1140,12 @@ type EvaluatedDecisionResult struct {
 	DmnResourceDefinitionKey     *int64                 `protobuf:"varint,5,opt,name=dmnResourceDefinitionKey" json:"dmnResourceDefinitionKey,omitempty"`
 	DmnResourceDefinitionId      *string                `protobuf:"bytes,6,opt,name=dmnResourceDefinitionId" json:"dmnResourceDefinitionId,omitempty"`
 	MatchedRules                 []*EvaluatedRule       `protobuf:"bytes,7,rep,name=matchedRules" json:"matchedRules,omitempty"`
-	DecisionOutput               []byte                 `protobuf:"bytes,8,opt,name=decisionOutput" json:"decisionOutput,omitempty"`
-	EvaluatedInputs              []*EvaluatedInput      `protobuf:"bytes,9,rep,name=evaluatedInputs" json:"evaluatedInputs,omitempty"`
-	unknownFields                protoimpl.UnknownFields
-	sizeCache                    protoimpl.SizeCache
+	// JSON object with the output under the decision id, or null for a decision that produced none.
+	// EvaluatedDRDResult.decision_output is the output itself.
+	DecisionOutput  []byte            `protobuf:"bytes,8,opt,name=decisionOutput" json:"decisionOutput,omitempty"`
+	EvaluatedInputs []*EvaluatedInput `protobuf:"bytes,9,rep,name=evaluatedInputs" json:"evaluatedInputs,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *EvaluatedDecisionResult) Reset() {

@@ -231,6 +231,8 @@ message EvaluatedDecisionResult {
   int64 dmnResourceDefinitionKey = 5;
   string dmnResourceDefinitionId = 6;
   repeated EvaluatedRule matchedRules = 7 ;
+  // JSON object with the output under the decision id, or null for a decision that produced none.
+  // EvaluatedDRDResult.decision_output is the output itself.
   bytes decisionOutput = 8 ;
   repeated EvaluatedInput evaluatedInputs = 9;
 }

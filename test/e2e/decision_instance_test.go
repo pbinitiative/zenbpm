@@ -35,9 +35,8 @@ func TestDecisionInstance(t *testing.T) {
 				"claim.insuranceType":  "MAJ",
 			},
 		)
-		assert.NoError(t, err)
-		assert.NotEmpty(t, result.DecisionOutput)
-		assert.NotEmpty(t, result.EvaluatedDecisions)
+		require.NoError(t, err)
+		assertDecisionOutputs(t, result, []decisionOutput{{"example_canAutoLiquidateRule", `{"canAutoLiquidate":true}`}})
 
 		var decisionInstanceRes *zenclient.GetDecisionInstanceResponse
 		decisionInstanceRes, err = app.restClient.GetDecisionInstanceWithResponse(t.Context(), result.DecisionInstanceKey)
@@ -99,9 +98,8 @@ func TestDecisionInstances(t *testing.T) {
 				"claim.insuranceType":  "MAJ",
 			},
 		)
-		assert.NoError(t, err)
-		assert.NotEmpty(t, result.DecisionOutput)
-		assert.NotEmpty(t, result.EvaluatedDecisions)
+		require.NoError(t, err)
+		assertDecisionOutputs(t, result, []decisionOutput{{"resDefId1Rule", `{"canAutoLiquidate":true}`}})
 
 		var decisionInstanceRes *zenclient.GetDecisionInstancesResponse
 		decisionInstanceRes, err = app.restClient.GetDecisionInstancesWithResponse(t.Context(), &zenclient.GetDecisionInstancesParams{
@@ -140,9 +138,8 @@ func TestDecisionInstances(t *testing.T) {
 				"claim.insuranceType":  "MAJ",
 			},
 		)
-		assert.NoError(t, err)
-		assert.NotEmpty(t, result.DecisionOutput)
-		assert.NotEmpty(t, result.EvaluatedDecisions)
+		require.NoError(t, err)
+		assertDecisionOutputs(t, result, []decisionOutput{{"resDefId2Rule", `{"canAutoLiquidate":false}`}})
 
 		past := time.Now().AddDate(0, 0, -1)
 		future := time.Now().AddDate(0, 0, 1)

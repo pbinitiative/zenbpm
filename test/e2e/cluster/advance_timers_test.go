@@ -38,15 +38,13 @@ func TestAdvanceTimersFromEveryNode(t *testing.T) {
 		status, body := advanceTimersOnNode(t, node, fmt.Sprintf(`{"duration":"PT5M","processInstanceKey":%d}`, first))
 		require.Equal(t, http.StatusOK, status, "node %s: %s", node.ID, body)
 		assert.JSONEq(t, `{"advancedTimers":1}`, body)
-		waitForInstanceToComplete(t, leader, first)
-		state, found := getInstanceState(t, leader, second)
-		require.True(t, found)
-		assert.Equal(t, zenclient.ProcessInstanceStateActive, state, "the other instance waits on")
+		waitForInstanceState(t, leader, first, zenclient.ProcessInstanceStateCompleted)
+		waitForInstanceState(t, leader, second, zenclient.ProcessInstanceStateActive)
 
 		status, body = advanceTimersOnNode(t, node, `{"duration":"PT5M"}`)
 		require.Equal(t, http.StatusOK, status, "node %s: %s", node.ID, body)
 		assert.JSONEq(t, `{"advancedTimers":1}`, body)
-		waitForInstanceToComplete(t, leader, second)
+		waitForInstanceState(t, leader, second, zenclient.ProcessInstanceStateCompleted)
 	}
 
 	// its timer is an hour away
@@ -96,12 +94,12 @@ func advanceTimersOnNode(t *testing.T, node *TestNode, body string) (int, string
 	return response.StatusCode, string(content)
 }
 
-// waitForInstanceToComplete waits for the follower which answers the query to
-// catch up: the timers have fired on the leader before an advance answers.
-func waitForInstanceToComplete(t *testing.T, node *TestNode, instanceKey int64) {
+// waitForInstanceState waits for the follower which answers the query to catch
+// up: the timers have fired on the leader before an advance answers.
+func waitForInstanceState(t *testing.T, node *TestNode, instanceKey int64, expected zenclient.ProcessInstanceState) {
 	t.Helper()
 	require.Eventually(t, func() bool {
 		state, found := getInstanceState(t, node, instanceKey)
-		return found && state == zenclient.ProcessInstanceStateCompleted
-	}, 30*time.Second, 20*time.Millisecond, "the timer of instance %d fires", instanceKey)
+		return found && state == expected
+	}, 30*time.Second, 20*time.Millisecond, "instance %d is %s", instanceKey, expected)
 }

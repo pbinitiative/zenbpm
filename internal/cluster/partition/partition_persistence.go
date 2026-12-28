@@ -1959,7 +1959,8 @@ UPDATE timer
 SET due_at = due_at - ?1
 WHERE state = ?3
 	AND (?2 IS NULL OR process_instance_key IN (SELECT instance_key FROM instance_tree))`
-	// a timer of a start event has no process instance, which IS compares and = does not
+	// The timers of instances and those of the start events of definitions, which have no instance, are
+	// matched apart: neither index serves both, as each of them has one key which all timers may share.
 	advanceFiredTimersOfWaitingElements = advanceTimersScope + `
 UPDATE timer
 SET due_at = due_at - ?1
@@ -1967,12 +1968,23 @@ WHERE key IN (
 	SELECT fired.key
 	FROM timer AS waiting
 		INNER JOIN timer AS fired INDEXED BY idx_fk_timer_process_instance_key
-			ON fired.process_instance_key IS waiting.process_instance_key
+			ON fired.process_instance_key = waiting.process_instance_key
 			AND fired.process_definition_key = waiting.process_definition_key
 			AND fired.element_id = waiting.element_id
 	WHERE waiting.state = ?3
 		AND fired.state = ?4
 		AND (?2 IS NULL OR waiting.process_instance_key IN (SELECT instance_key FROM instance_tree))
+	UNION ALL
+	SELECT fired.key
+	FROM timer AS waiting
+		INNER JOIN timer AS fired INDEXED BY idx_fk_timer_process_definition_key
+			ON fired.process_definition_key = waiting.process_definition_key
+			AND fired.element_id = waiting.element_id
+	WHERE ?2 IS NULL
+		AND waiting.state = ?3
+		AND fired.state = ?4
+		AND waiting.process_instance_key IS NULL
+		AND fired.process_instance_key IS NULL
 )`
 )
 

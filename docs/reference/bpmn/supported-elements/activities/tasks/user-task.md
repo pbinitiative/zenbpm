@@ -27,6 +27,8 @@ The task can be routed to its performer with a `zenbpm:assignmentDefinition` ext
 | `assignee`        | no       | The user the task is assigned to.                               |
 | `candidateGroups` | no       | Comma-separated list of groups whose members can claim the task. |
 
+`POST /v1/jobs/{jobKey}/assign` assigns the task to another user. An `assignee` of `null` or `""` clears the assignee, so that somebody else can take the task; a request without the `assignee` property is refused with `400`. A task assigned to nobody is listed without an `assignee` or with an empty one.
+
 The optional `zenbpm:taskDefinition` element exposes these attributes:
 
 | Attribute      | Required | Default                              | Description                                                                 |

@@ -46,6 +46,7 @@ func (st *StorageTester) GetTests() map[string]StorageTestFunc {
 		st.TestJobStorageReader,
 		st.TestPendingJobsAreTheActiveCompletingAndFailedOnes,
 		st.TestJobRetryStateRoundTrips,
+		st.TestAJobLosesItsAssignee,
 		st.TestAJobKeepsWhatItBelongsTo,
 		st.TestActiveJobsLeaveOutJobsWaitingOutABackoff,
 		st.TestJobFailuresAreListedNewestFirst,
@@ -888,6 +889,23 @@ func (st *StorageTester) TestJobRetryStateRoundTrips(s storage.Storage, _ *testi
 		assert.Equal(t, int32(1), stored.Attempts)
 		assert.Equal(t, int64(3), stored.FailedDeliveryToken)
 		assert.Equal(t, int64(3), stored.DeliveryToken, "saving a job never takes its delivery token back")
+	}
+}
+
+// TestAJobLosesItsAssignee shows a job saved without its assignee is stored as
+// assigned to nobody, not to an empty name.
+func (st *StorageTester) TestAJobLosesItsAssignee(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		job := st.saveJobWithToken(t, s, func(job *bpmnruntime.Job) { job.Assignee = new("jane") })
+		stored, err := s.FindJobByJobKey(t.Context(), job.Key)
+		require.NoError(t, err)
+		require.Equal(t, new("jane"), stored.Assignee)
+
+		job.Assignee = nil
+		require.NoError(t, s.SaveJob(t.Context(), job))
+		stored, err = s.FindJobByJobKey(t.Context(), job.Key)
+		require.NoError(t, err)
+		assert.Nil(t, stored.Assignee)
 	}
 }
 

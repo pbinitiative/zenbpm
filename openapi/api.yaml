@@ -2629,6 +2629,16 @@ paths:
     post:
       operationId: assignJob
       summary: Assign a job to a user
+      description: |
+        Sets the assignee of the job and replaces the one it has. With `null` or an empty string as
+        the `assignee` the job is assigned to nobody again.
+
+        A request without the property is refused with `400` and changes nothing.
+
+        The empty string works with every client and version. A client whose JSON library leaves out
+        properties which are `null`, such as the Java client, cannot send `null`, and a node of an
+        earlier version refuses it with `400` while a cluster is upgraded. The Go client sends an
+        `Assignee` which is not set as an empty string, which clears the assignee.
       tags:
         - job
       parameters:
@@ -2650,11 +2660,24 @@ paths:
               properties:
                 assignee:
                   type: string
-            example:
-              assignee: "john.doe"
+                  nullable: true
+                  description: >
+                    The user to assign the job to. An empty string clears the assignee, and so does a
+                    JSON `null`.
+                  # null and "" mean the same, so the Go type stays a plain string
+                  x-go-type-skip-optional-pointer: true
+            examples:
+              assign:
+                summary: Assign the job to a user
+                value:
+                  assignee: "john.doe"
+              clear:
+                summary: Clear the assignee
+                value:
+                  assignee: null
       responses:
         204:
-          description: Job assigned
+          description: Job assigned, or its assignee cleared
         400:
           description: Bad request
           content:
@@ -4532,7 +4555,7 @@ components:
           description: Output variables set on job completion or failure (full output before mapping)
         assignee:
           type: string
-          description: Assignee (user assigned to this job)
+          description: Assignee (user assigned to this job). Absent or empty while the job is assigned to nobody.
         retries:
           type: integer
           format: int32

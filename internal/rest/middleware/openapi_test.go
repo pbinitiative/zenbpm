@@ -131,6 +131,30 @@ func TestOpenAPIValidatorPassesBinaryUploadBody(t *testing.T) {
 	}
 }
 
+// TestOpenAPIValidatorChecksTheAssigneeOfAJob shows null reaches the handler,
+// and a body without the assignee does not: it would read as an empty one there,
+// which clears the assignee.
+func TestOpenAPIValidatorChecksTheAssigneeOfAJob(t *testing.T) {
+	for body, status := range map[string]int{
+		`{"assignee":"jane"}`: http.StatusOK,
+		`{"assignee":""}`:     http.StatusOK,
+		`{"assignee":null}`:   http.StatusOK,
+		`{}`:                  http.StatusBadRequest,
+	} {
+		t.Run(body, func(t *testing.T) {
+			handler, next := newValidatedHandler(t)
+			req := httptest.NewRequest(http.MethodPost, "/v1/jobs/1/assign", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+
+			handler.ServeHTTP(rec, req)
+
+			assert.Equal(t, status, rec.Code)
+			assert.Equal(t, status == http.StatusOK, next.called)
+		})
+	}
+}
+
 func TestOpenAPIValidatorRejectsUnsupportedMethod(t *testing.T) {
 	handler, next := newValidatedHandler(t)
 

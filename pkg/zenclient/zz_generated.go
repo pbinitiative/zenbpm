@@ -924,7 +924,7 @@ type InstanceCounts struct {
 
 // Job defines model for Job.
 type Job struct {
-	// Assignee Assignee (user assigned to this job)
+	// Assignee Assignee (user assigned to this job). Absent or empty while the job is assigned to nobody.
 	Assignee *string `json:"assignee,omitempty"`
 
 	// Attempts Failures without an error code since the job was created or its last incident was resolved.
@@ -1473,6 +1473,7 @@ type GetJobsParamsSortOrder string
 
 // AssignJobJSONBody defines parameters for AssignJob.
 type AssignJobJSONBody struct {
+	// Assignee The user to assign the job to. An empty string clears the assignee, and so does a JSON `null`.
 	Assignee string `json:"assignee"`
 }
 

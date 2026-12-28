@@ -51,8 +51,8 @@ func TestMessageStartEventFlow(t *testing.T) {
 		assertProcessInstanceHasNoActiveJobs(t, instance.Key)
 	})
 
-	t.Run("Renewed subscription starts a separate process instance for the next message", func(t *testing.T) {
-		definition := deployUniqueMessageStartEventDefinition(t, "renewal")
+	t.Run("Next message starts a separate process instance", func(t *testing.T) {
+		definition := deployUniqueMessageStartEventDefinition(t, "next-message")
 
 		publishMessageStartEvent(t, definition.messageName, map[string]any{
 			"delivery": "first",

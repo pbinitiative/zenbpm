@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,6 +48,72 @@ func TestPublishedMessageNamesTheInstanceItStarted(t *testing.T) {
 		assert.Equal(t, zenclient.PublishMessageResultOutcomeStarted, *result.Outcome)
 		assert.Equal(t, waitForActiveInstanceKeyByBpmnProcessId(t, processID), *result.ProcessInstanceKey)
 	})
+}
+
+// TestConcurrentStartMessagesEachStartAnInstance shows a start message which is
+// answered 201 started the instance the answer names, however many are
+// published at once, and none of them is refused.
+func TestConcurrentStartMessagesEachStartAnInstance(t *testing.T) {
+	const publications = 20
+	for name, correlationKey := range map[string]*string{
+		"without a correlation key":                          nil,
+		"with a correlation key which no instance waits for": new("nobody-waits-for-this-key"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			cleanProcessInstances(t)
+			definition := deployUniqueMessageStartEventDefinition(t, "concurrent")
+			// the subscription is there once a first message has started an instance
+			answered := []int64{*publishForResult(t, definition.messageName, correlationKey).ProcessInstanceKey}
+
+			for _, response := range publishAtOnce(t, publications, definition.messageName, correlationKey) {
+				if !assert.NotNil(t, response.JSON201, string(response.Body)) || !assert.NotNil(t, response.JSON201.ProcessInstanceKey, string(response.Body)) {
+					continue
+				}
+				assert.Equal(t, new(zenclient.PublishMessageResultOutcomeStarted), response.JSON201.Outcome)
+				answered = append(answered, *response.JSON201.ProcessInstanceKey)
+			}
+			var started []int64
+			for _, instance := range waitForProcessInstancesByBPMNProcessID(t, definition.processID, publications+1) {
+				started = append(started, instance.Key)
+			}
+			assert.ElementsMatch(t, started, answered)
+		})
+	}
+}
+
+// TestConcurrentMessagesForAnInstantiatingReceiveTaskStartOneInstance shows the
+// messages which come too late for the one instance an instantiating receive
+// task has at a time are refused.
+func TestConcurrentMessagesForAnInstantiatingReceiveTaskStartOneInstance(t *testing.T) {
+	const processID, messageName = "Process_msg_i_instantiating", "globalMsgRefMsgIInst"
+	cleanProcessInstances(t)
+	_, err := deployGetDefinition(t, "receive_task/receive-task-boundary-message-interrupting-instantiating.bpmn", processID)
+	require.NoError(t, err)
+	// the subscription is there once a first message has started an instance
+	publishForResult(t, messageName, nil)
+
+	for name, correlationKey := range map[string]*string{
+		"without a correlation key": nil,
+		// the task of the instance which starts waits for this key until its message is applied
+		"with the correlation key of the task": new("correlation-key-receive-msg-i-inst"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			// the subscription is there again once the instance before is cancelled
+			cleanProcessInstances(t)
+
+			var answered []int64
+			for _, response := range publishAtOnce(t, 20, messageName, correlationKey) {
+				if response.StatusCode() == http.StatusNotFound {
+					continue
+				}
+				if assert.NotNil(t, response.JSON201, string(response.Body)) && assert.NotNil(t, response.JSON201.ProcessInstanceKey, string(response.Body)) {
+					answered = append(answered, *response.JSON201.ProcessInstanceKey)
+				}
+			}
+
+			assert.Equal(t, []int64{waitForActiveInstanceKeyByBpmnProcessId(t, processID)}, answered)
+		})
+	}
 }
 
 // TestPublishedMessageNamesTheInstanceItReached shows the answer names the
@@ -149,4 +216,27 @@ func publishForResult(t testing.TB, messageName string, correlationKey *string) 
 	require.NotNil(t, result.ProcessInstanceKey)
 	require.NotNil(t, result.Outcome)
 	return result
+}
+
+// publishAtOnce publishes a message count times in parallel and returns the
+// answers.
+func publishAtOnce(t testing.TB, count int, messageName string, correlationKey *string) []*zenclient.PublishMessageResponse {
+	t.Helper()
+
+	responses := make([]*zenclient.PublishMessageResponse, count)
+	errs := make([]error, count)
+	var wg sync.WaitGroup
+	for i := range count {
+		wg.Go(func() {
+			responses[i], errs[i] = app.restClient.PublishMessageWithResponse(t.Context(), zenclient.PublishMessageJSONRequestBody{
+				MessageName:    messageName,
+				CorrelationKey: correlationKey,
+			})
+		})
+	}
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+	return responses
 }

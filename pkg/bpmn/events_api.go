@@ -16,9 +16,9 @@ import (
 type PublishMessageOutcome int
 
 const (
-	// PublishMessageOutcomeNone means that a message for a start or an event sub process neither started nor
-	// reached an instance: a concurrent publication or the end of the instance took the subscription first, or
-	// the instance has no active element left and starts no further event sub process.
+	// PublishMessageOutcomeNone means that a message for an event sub process did not reach the instance: a
+	// concurrent publication or the end of the instance took the subscription first, or the instance has no
+	// active element left and starts no further event sub process.
 	PublishMessageOutcomeNone PublishMessageOutcome = iota
 	// PublishMessageOutcomeStarted means that the message started a new process instance.
 	PublishMessageOutcomeStarted
@@ -72,8 +72,8 @@ func (engine *Engine) recordMessageCorrelationFailure(ctx context.Context, name 
 }
 
 // PublishMessage publishes a message to the subscription and adds the variables to the process instance which
-// receives it. A subscription which was consumed meanwhile is an error where a token waits at it, and
-// PublishMessageOutcomeNone where it starts an instance or an event sub process.
+// receives or starts with it. A subscription which is not active any more is an error, except for
+// PublishMessageOutcomeNone where it starts an event sub process.
 func (engine *Engine) PublishMessage(ctx context.Context, message runtime.MessageSubscription, variables map[string]interface{}) (result PublishMessageResult, retErr error) {
 	defer func() {
 		if engine.metrics == nil {
@@ -94,9 +94,6 @@ func (engine *Engine) PublishMessage(ctx context.Context, message runtime.Messag
 		instance, err := engine.publishMessageOnInstanceCreation(ctx, message, variables)
 		if err != nil {
 			return PublishMessageResult{}, fmt.Errorf("failed to process DefinitionMessageSubscription %+v: %w", message, err)
-		}
-		if instance == nil {
-			return PublishMessageResult{}, nil
 		}
 		return PublishMessageResult{ProcessInstanceKey: instance.ProcessInstance().Key, Outcome: PublishMessageOutcomeStarted}, nil
 	case *runtime.InstanceMessageSubscription:
@@ -183,75 +180,86 @@ func (engine *Engine) PublishMessageOnToken(ctx context.Context, message *runtim
 		return err
 	}
 
+	tokens, err := engine.applyMessageToTokenLocked(ctx, &batch, message, instance, variables)
+	if err != nil {
+		return err
+	}
+	return engine.RunProcessInstance(ctx, instance, tokens)
+}
+
+// applyMessageToTokenLocked applies a message to the token which waits for it, flushes the batch and returns
+// the tokens the instance goes on with. The caller holds the lock of the instance, which the flush releases
+// where the batch holds it.
+func (engine *Engine) applyMessageToTokenLocked(ctx context.Context, batch *EngineBatch, message *runtime.TokenMessageSubscription, instance runtime.ProcessInstance, variables map[string]any) ([]runtime.ExecutionToken, error) {
 	//refresh the subscription state inside the critical section
 	messageSub, err := engine.persistence.FindMessageSubscriptionByKey(ctx, message.Key, runtime.ActivityStateActive)
 	if err != nil {
-		return errors.Join(newEngineErrorf("failed to find active message subscription: %d", message.Key), err)
+		return nil, errors.Join(newEngineErrorf("failed to find active message subscription: %d", message.Key), err)
 	}
 	message, ok := messageSub.(*runtime.TokenMessageSubscription)
 	if !ok {
-		return fmt.Errorf("message type after refresh not supported")
+		return nil, fmt.Errorf("message type after refresh not supported")
 	}
 
 	// Token points either to message listener or event based gateway.
 	node := instance.ProcessInstance().Definition.Definitions.Process.GetFlowNodeById(message.Token.ElementId)
 	switch nodeT := node.(type) {
 	case *bpmn20.TEventBasedGateway:
-		tokens, err := engine.publishEventOnEventGateway(ctx, &batch, nodeT, message, instance, variables)
+		tokens, err := engine.publishEventOnEventGateway(ctx, batch, nodeT, message, instance, variables)
 		if err != nil {
-			return fmt.Errorf("failed to publishEventOnEventGateway %+v: %w", message, err)
+			return nil, fmt.Errorf("failed to publishEventOnEventGateway %+v: %w", message, err)
 		}
 		err = batch.saveTokensAndFlush(ctx, tokens)
 		if err != nil {
-			return fmt.Errorf("failed to flush publish message b %+v: %w", message, err)
+			return nil, fmt.Errorf("failed to flush publish message b %+v: %w", message, err)
 		}
-		return engine.RunProcessInstance(ctx, instance, tokens)
+		return tokens, nil
 	case *bpmn20.TIntermediateCatchEvent:
-		tokens, err := engine.publishMessageOnListener(ctx, &batch, nodeT, message, instance, variables)
+		tokens, err := engine.publishMessageOnListener(ctx, batch, nodeT, message, instance, variables)
 		if err != nil {
-			return handleMessagePublicationError(ctx, &batch, message, instance, err,
+			return nil, handleMessagePublicationError(ctx, batch, message, instance, err,
 				"failed to publish message %s to listener in instance %d. ", message.Name, message.ProcessInstanceKey)
 		}
 		err = batch.saveTokensAndFlush(ctx, tokens)
 		if err != nil {
-			return fmt.Errorf("failed to flush publish message batch %+v: %w", message, err)
+			return nil, fmt.Errorf("failed to flush publish message batch %+v: %w", message, err)
 		}
-		return engine.RunProcessInstance(ctx, instance, tokens)
+		return tokens, nil
 	case *bpmn20.TReceiveTask:
 		ownMessage, err := engine.receiveTaskOwnsSubscription(ctx, instance, nodeT, message)
 		if err != nil {
-			return handleMessagePublicationError(ctx, &batch, message, instance, err,
+			return nil, handleMessagePublicationError(ctx, batch, message, instance, err,
 				"failed to publish message %s to receive task in instance %d. ", message.Name, message.ProcessInstanceKey)
 		}
 		var tokens []runtime.ExecutionToken
 		if ownMessage {
-			tokens, err = engine.publishMessageOnReceiveTask(ctx, &batch, nodeT, message, instance, variables)
+			tokens, err = engine.publishMessageOnReceiveTask(ctx, batch, nodeT, message, instance, variables)
 		} else {
-			tokens, err = engine.handleBoundaryMessage(ctx, &batch, message, instance, variables)
+			tokens, err = engine.handleBoundaryMessage(ctx, batch, message, instance, variables)
 		}
 		if err != nil {
-			return handleMessagePublicationError(ctx, &batch, message, instance, err,
+			return nil, handleMessagePublicationError(ctx, batch, message, instance, err,
 				"failed to publish message %s to receive task in instance %d. ", message.Name, message.ProcessInstanceKey)
 		}
 		err = batch.saveTokensAndFlush(ctx, tokens)
 		if err != nil {
-			return fmt.Errorf("failed to flush publish message batch %+v: %w", message, err)
+			return nil, fmt.Errorf("failed to flush publish message batch %+v: %w", message, err)
 		}
-		return engine.RunProcessInstance(ctx, instance, tokens)
+		return tokens, nil
 	case *bpmn20.TServiceTask, *bpmn20.TSendTask, *bpmn20.TUserTask, *bpmn20.TBusinessRuleTask, *bpmn20.TCallActivity, *bpmn20.TSubProcess, *bpmn20.TManualTask:
-		tokens, err := engine.handleBoundaryMessage(ctx, &batch, message, instance, variables)
+		tokens, err := engine.handleBoundaryMessage(ctx, batch, message, instance, variables)
 		if err != nil {
-			return handleMessagePublicationError(ctx, &batch, message, instance, err,
+			return nil, handleMessagePublicationError(ctx, batch, message, instance, err,
 				"failed to publish message %s to task %d. ", message.Name, message.ProcessInstanceKey)
 		}
 		err = batch.saveTokensAndFlush(ctx, tokens)
 		if err != nil {
-			return fmt.Errorf("failed to flush publish message batch %+v: %w", message, err)
+			return nil, fmt.Errorf("failed to flush publish message batch %+v: %w", message, err)
 		}
-		return engine.RunProcessInstance(ctx, instance, tokens)
+		return tokens, nil
 	default:
 		msg := fmt.Sprintf("failed to publish message %s to instance %d. Unexpected node type %T", message.Name, message.ProcessInstanceKey, nodeT)
 		engine.logger.Error(msg)
-		return &BpmnEngineError{Msg: msg}
+		return nil, &BpmnEngineError{Msg: msg}
 	}
 }

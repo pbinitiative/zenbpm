@@ -1879,13 +1879,7 @@ func (s *Server) PublishMessage(ctx context.Context, req *proto.PublishMessageRe
 
 	result, err := engine.PublishMessageByKey(ctx, req.GetKey(), vars)
 	if err != nil {
-		var zerr *zenerr.ZenError
-		if isErrNotFound(err) {
-			zerr = zenerr.NotFound(fmt.Errorf("message subscription for key %d not found", req.GetKey()))
-		} else {
-			zerr = partition.Failure(fmt.Errorf("failed to publish message event %d: %w", req.GetKey(), err))
-		}
-		return &proto.PublishMessageResponse{Error: zerr.ToProtoError()}, nil
+		return &proto.PublishMessageResponse{Error: publishMessageFailure(req.GetKey(), err).ToProtoError()}, nil
 	}
 
 	return publishMessageResponse(result), nil
@@ -1902,6 +1896,15 @@ func publishMessageResponse(result bpmn.PublishMessageResult) *proto.PublishMess
 		return &proto.PublishMessageResponse{}
 	}
 	return &proto.PublishMessageResponse{ProcessInstanceKey: &result.ProcessInstanceKey, Outcome: &outcome}
+}
+
+// publishMessageFailure tells a publisher why its message was refused. The end of the instance or the archival
+// of the definition can take the subscription away while the message is published, which is then not found.
+func publishMessageFailure(subscriptionKey int64, err error) *zenerr.ZenError {
+	if isErrNotFound(err) || errors.Is(err, bpmn.ErrInstanceAlreadyTerminal) || errors.Is(err, bpmn.ErrProcessDefinitionArchived) {
+		return zenerr.NotFound(fmt.Errorf("message subscription for key %d not found", subscriptionKey))
+	}
+	return partition.Failure(fmt.Errorf("failed to publish message event %d: %w", subscriptionKey, err))
 }
 
 func (s *Server) SetMessageSubscriptionPointer(ctx context.Context, req *proto.SetMessageSubscriptionPointerRequest) (*proto.SetMessageSubscriptionPointerResponse, error) {

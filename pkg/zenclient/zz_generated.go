@@ -1279,7 +1279,7 @@ type ProcessInstancesSimple struct {
 	VersionTag               *string                    `json:"versionTag,omitempty"`
 }
 
-// PublishMessageResult The process instance a published message started or reached. Both properties are absent when a message for a message start event, an instantiating receive task or an event sub process did neither: a concurrent publication or the end of the instance took the subscription first, or the instance has no active element left and starts no further event sub process. They are also absent while a cluster is upgraded and the partition leader is of an earlier version, which does not tell what the message did.
+// PublishMessageResult The process instance a published message started or reached. Both properties are absent when a message for an event sub process did not reach its instance: a concurrent publication or the end of the instance took the subscription first, or the instance has no active element left and starts no further event sub process. A message for a message start event or a receive task always names the instance it started or reached. Both properties are also absent while a cluster is upgraded and the partition leader is of an earlier version, which does not tell what the message did.
 type PublishMessageResult struct {
 	// Outcome `started` when the message started a new process instance, also when no instance waited for its `correlationKey`; `correlated` when it consumed the subscription of a waiting instance. An instance which could not go on, such as at the limit of nested process instances, may have raised an incident instead.
 	Outcome *PublishMessageResultOutcome `json:"outcome,omitempty"`

@@ -95,16 +95,16 @@ func TestInstantiatingReceiveTask_PublishCreatesInstanceAndGuardsDuplicates(t *t
 	require.Len(t, activeInstancesForDefinition(store, def.Key), 1,
 		"no additional process instance may be created while one is already active")
 
-	// Once the instance is no longer active, re-arming makes a fresh definition subscription available so a
-	// subsequent message can create a new instance.
+	// The end of another instance of the definition re-arms its receive tasks too, which must leave this one alone.
 	require.NoError(t, engine.rearmInstantiatingReceiveTaskSubscriptions(t.Context(), def))
-	activeDefSubs := 0
-	for _, sub := range definitionMessageSubscriptionsForDefinition(store, def.Key) {
-		if sub.MessageSubscription().State == runtime.ActivityStateActive {
-			activeDefSubs++
-		}
-	}
-	assert.Equal(t, 1, activeDefSubs, "re-arming must create exactly one fresh active definition subscription")
+	assert.Equal(t, 0, activeDefinitionSubscriptionsForDefinition(store, def.Key),
+		"the receive task must not be re-armed while the instance it started is active")
+
+	// Once the instance is no longer active, a fresh definition subscription is available so a subsequent
+	// message can create a new instance.
+	require.NoError(t, engine.CancelInstanceByKey(t.Context(), instance.ProcessInstance().Key))
+	assert.Equal(t, 1, activeDefinitionSubscriptionsForDefinition(store, def.Key),
+		"re-arming must create exactly one fresh active definition subscription")
 }
 
 // TestInstantiatingReceiveTask_RecoveryDoesNotRearmWhileInstanceActive verifies that recovery (e.g. after a
@@ -225,7 +225,9 @@ func TestInstantiatingReceiveTask_CancelRearmsDefinitionSubscription(t *testing.
 	assert.Equal(t, 1, activeDefSubs, "cancelling the active instance must re-arm the instantiating receive task")
 }
 
-func TestInstantiatingReceiveTask_CreateInstanceFailureRearmsDefinitionSubscription(t *testing.T) {
+// TestInstantiatingReceiveTask_CreateInstanceFailureKeepsDefinitionSubscription verifies that the subscription is
+// consumed together with the save of the instance, so that a message which starts nothing leaves it active.
+func TestInstantiatingReceiveTask_CreateInstanceFailureKeepsDefinitionSubscription(t *testing.T) {
 	store, engine, def := setupInstantiatingReceiveTaskTest(t)
 	defer engine.Stop()
 	for _, sub := range definitionMessageSubscriptionsForDefinition(store, def.Key) {
@@ -247,14 +249,9 @@ func TestInstantiatingReceiveTask_CreateInstanceFailureRearmsDefinitionSubscript
 	_, err := engine.publishMessageOnReceiveTaskInstanceCreation(t.Context(), brokenSubscription, map[string]any{})
 	require.Error(t, err)
 
-	activeDefSubs := 0
-	for _, sub := range definitionMessageSubscriptionsForDefinition(store, def.Key) {
-		data := sub.MessageSubscription()
-		if data.ElementId == instantiatingReceiveTaskElement && data.State == runtime.ActivityStateActive {
-			activeDefSubs++
-		}
-	}
-	assert.Equal(t, 1, activeDefSubs, "failed instantiating instance creation must restore the real receive task subscription")
+	_, err = store.FindMessageSubscriptionByKey(t.Context(), brokenSubscription.Key, runtime.ActivityStateActive)
+	assert.NoError(t, err, "a failed instance creation must leave the subscription active")
+	assert.Empty(t, store.ProcessInstances)
 }
 
 func TestInstantiatingReceiveTask_RearmIsScopedToDefinitionAndElement(t *testing.T) {

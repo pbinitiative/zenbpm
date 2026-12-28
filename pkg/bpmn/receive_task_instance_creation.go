@@ -87,18 +87,22 @@ func (engine *Engine) createInstantiatingReceiveTaskSubscriptions(
 
 // publishMessageOnReceiveTaskInstanceCreation activates a (definition-level) message subscription that belongs
 // to an instantiating receive task. It consumes the subscription and creates a new process instance that starts at the receive task.
-// It returns that instance, or nil when a concurrent publisher consumed the subscription first.
+// It returns that instance.
+//
+// The task has one active instance at a time: the subscription is not renewed with its consumption, but armed
+// again when that instance ends or fails (rearmInstantiatingReceiveTaskSubscriptions). A publication which finds
+// it consumed by a concurrent one can start nothing and gets an error which wraps storage.ErrNotFound, as one
+// which comes later does.
+//
+// The instance is locked from its creation until the message is applied to it. Its receive task registers a
+// subscription of its own meanwhile, which another publication of the message would take otherwise.
 func (engine *Engine) publishMessageOnReceiveTaskInstanceCreation(ctx context.Context, message *runtime.DefinitionMessageSubscription, variables map[string]any) (runtime.ProcessInstance, error) {
 	engine.runningInstances.lockInstance(message.Key)
 	defer engine.runningInstances.unlockInstance(message.Key)
 
-	// Re-fetch under the trigger lock to confirm we are the winner. If another publisher already consumed
-	// this subscription it will be Completed / not found, in which case we silently no-op.
+	// Re-fetch under the trigger lock to confirm we are the winner.
 	refreshed, err := engine.persistence.FindMessageSubscriptionByKey(ctx, message.Key, runtime.ActivityStateActive)
 	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil, nil
-		}
 		return nil, errors.Join(newEngineErrorf("failed to find active definition message subscription: %d", message.Key), err)
 	}
 	defSub, ok := refreshed.(*runtime.DefinitionMessageSubscription)
@@ -106,50 +110,66 @@ func (engine *Engine) publishMessageOnReceiveTaskInstanceCreation(ctx context.Co
 		return nil, fmt.Errorf("expected DefinitionMessageSubscription for key %d, got %T", message.Key, refreshed)
 	}
 
-	batch := engine.persistence.NewBatch()
-	defSub.State = runtime.ActivityStateCompleted
-	if err := batch.SaveMessageSubscription(ctx, defSub); err != nil {
-		return nil, fmt.Errorf("failed to save definition message subscription %d: %w", defSub.Key, err)
+	var instance runtime.ProcessInstance
+	var tokens []runtime.ExecutionToken
+	err = engine.admitInstance(ctx, defSub.ProcessDefinitionKey, func(batch storage.Batch, processDefinition *runtime.ProcessDefinition) error {
+		// consumed with the save of the instance: where that fails, the subscription stays active
+		consumed := *defSub
+		consumed.State = runtime.ActivityStateCompleted
+		if err := batch.SaveMessageSubscription(ctx, &consumed); err != nil {
+			return fmt.Errorf("failed to save definition message subscription %d: %w", defSub.Key, err)
+		}
+		created, createdTokens, err := engine.saveInstanceWithStartingElements(ctx, batch, processDefinition, []string{defSub.ElementId}, variables)
+		if err != nil {
+			return err
+		}
+		engine.runningInstances.lockInstance(created.ProcessInstance().Key)
+		instance, tokens = created, createdTokens
+		return nil
+	})
+	if instance != nil {
+		defer engine.runningInstances.unlockInstance(instance.ProcessInstance().Key)
 	}
-	if err := batch.Flush(ctx); err != nil {
-		return nil, fmt.Errorf("failed to flush instantiating receive task consumption batch (subscription=%d, definition=%d): %w", defSub.Key, defSub.ProcessDefinitionKey, err)
-	}
-
-	instance, err := engine.CreateInstanceWithStartingElements(ctx, defSub.ProcessDefinitionKey, []string{defSub.ElementId}, variables, nil)
 	if err != nil {
-		processDefinition, pdErr := engine.persistence.FindProcessDefinitionByKey(ctx, defSub.ProcessDefinitionKey)
-		if pdErr != nil {
-			return nil, fmt.Errorf("failed to create process instance for instantiating receive task %s of definition %d: %w; additionally failed to load process definition to re-arm subscription: %w", defSub.ElementId, defSub.ProcessDefinitionKey, err, pdErr)
-		}
-		if rearmErr := engine.rearmInstantiatingReceiveTaskSubscriptions(ctx, &processDefinition); rearmErr != nil {
-			return nil, fmt.Errorf("failed to create process instance for instantiating receive task %s of definition %d: %w; additionally failed to re-arm subscription: %w", defSub.ElementId, defSub.ProcessDefinitionKey, err, rearmErr)
-		}
 		return nil, fmt.Errorf("failed to create process instance for instantiating receive task %s of definition %d: %w", defSub.ElementId, defSub.ProcessDefinitionKey, err)
 	}
 
-	if err := engine.completeInstantiatingReceiveTask(ctx, instance.ProcessInstance().Key, defSub.ElementId, variables); err != nil {
-		processDefinition, pdErr := engine.persistence.FindProcessDefinitionByKey(ctx, defSub.ProcessDefinitionKey)
-		if pdErr != nil {
-			return nil, fmt.Errorf("failed to complete instantiating receive task %s for process instance %d of definition %d: %w; additionally failed to load process definition to re-arm subscription: %w", defSub.ElementId, instance.ProcessInstance().Key, defSub.ProcessDefinitionKey, err, pdErr)
+	if err := engine.runInstantiatingReceiveTaskLocked(ctx, instance, tokens, defSub.ElementId, variables); err != nil {
+		err = fmt.Errorf("failed to complete instantiating receive task %s for process instance %d of definition %d: %w", defSub.ElementId, instance.ProcessInstance().Key, defSub.ProcessDefinitionKey, err)
+		if rearmErr := engine.rearmInstantiatingReceiveTaskSubscriptions(ctx, instance.ProcessInstance().Definition); rearmErr != nil {
+			err = fmt.Errorf("%w; additionally failed to re-arm subscription: %w", err, rearmErr)
 		}
-		if rearmErr := engine.rearmInstantiatingReceiveTaskSubscriptions(ctx, &processDefinition); rearmErr != nil {
-			return nil, fmt.Errorf("failed to complete instantiating receive task %s for process instance %d of definition %d: %w; additionally failed to re-arm subscription: %w", defSub.ElementId, instance.ProcessInstance().Key, defSub.ProcessDefinitionKey, err, rearmErr)
-		}
-		return nil, fmt.Errorf("failed to complete instantiating receive task %s for process instance %d of definition %d: %w", defSub.ElementId, instance.ProcessInstance().Key, defSub.ProcessDefinitionKey, err)
+		return nil, err
 	}
 	return instance, nil
 }
 
-// completeInstantiatingReceiveTask correlates the triggering message onto the receive task's own message
-// subscription of a freshly instantiated process instance, driving the token past the receive task.
-func (engine *Engine) completeInstantiatingReceiveTask(ctx context.Context, processInstanceKey int64, receiveTaskId string, variables map[string]any) error {
-	instance, err := engine.persistence.FindProcessInstanceByKey(ctx, processInstanceKey)
-	if err != nil {
-		return fmt.Errorf("failed to find process instance %d: %w", processInstanceKey, err)
+// runInstantiatingReceiveTaskLocked runs a new instance to its instantiating receive task, applies the message
+// which started the instance to the task, and runs the instance on. The caller holds the lock of the instance.
+func (engine *Engine) runInstantiatingReceiveTaskLocked(ctx context.Context, instance runtime.ProcessInstance, tokens []runtime.ExecutionToken, receiveTaskID string, variables map[string]any) error {
+	// the instance is saved: a caller which leaves must not strand it before its message
+	ctx, cancel := engine.continuationContext(ctx)
+	defer cancel()
+
+	engine.recordProcessInstanceStart(ctx, instance)
+	if err := engine.runProcessInstanceHoldingLock(ctx, instance, tokens); err != nil {
+		return fmt.Errorf("failed to run process instance %d: %w", instance.ProcessInstance().Key, err)
 	}
-	receiveTask := findReceiveTaskById(&instance.ProcessInstance().Definition.Definitions.Process, receiveTaskId)
+	if instance.ProcessInstance().State == runtime.ActivityStateTerminated {
+		// cancelled instead of run, as its definition was archived meanwhile (runAdmittedInstance)
+		return nil
+	}
+	return engine.completeInstantiatingReceiveTaskLocked(ctx, instance, receiveTaskID, variables)
+}
+
+// completeInstantiatingReceiveTaskLocked correlates the triggering message onto the receive task's own message
+// subscription of a freshly instantiated process instance, driving the token past the receive task. The caller
+// holds the lock of the instance.
+func (engine *Engine) completeInstantiatingReceiveTaskLocked(ctx context.Context, instance runtime.ProcessInstance, receiveTaskID string, variables map[string]any) error {
+	processInstanceKey := instance.ProcessInstance().Key
+	receiveTask := findReceiveTaskById(&instance.ProcessInstance().Definition.Definitions.Process, receiveTaskID)
 	if receiveTask == nil {
-		return fmt.Errorf("failed to find instantiating receive task %s in process definition %d", receiveTaskId, instance.ProcessInstance().Definition.Key)
+		return fmt.Errorf("failed to find instantiating receive task %s in process definition %d", receiveTaskID, instance.ProcessInstance().Definition.Key)
 	}
 
 	subscriptions, err := engine.persistence.FindProcessInstanceMessageSubscriptions(ctx, processInstanceKey, runtime.ActivityStateActive)
@@ -158,22 +178,33 @@ func (engine *Engine) completeInstantiatingReceiveTask(ctx context.Context, proc
 	}
 	for _, subscription := range subscriptions {
 		tokenSub, ok := subscription.(*runtime.TokenMessageSubscription)
-		if !ok || tokenSub.MessageSubscription().ElementId != receiveTaskId {
+		if !ok || tokenSub.MessageSubscription().ElementId != receiveTaskID {
 			continue
 		}
 		owns, err := engine.receiveTaskOwnsSubscription(ctx, instance, receiveTask, tokenSub)
 		if err != nil {
-			return fmt.Errorf("failed to resolve receive task subscription for instantiating receive task %s in process instance %d: %w", receiveTaskId, processInstanceKey, err)
+			return fmt.Errorf("failed to resolve receive task subscription for instantiating receive task %s in process instance %d: %w", receiveTaskID, processInstanceKey, err)
 		}
-		if owns {
-			return engine.PublishMessageOnToken(ctx, tokenSub, variables)
+		if !owns {
+			continue
 		}
+		batch, err := engine.NewEngineBatchClean()
+		if err != nil {
+			return fmt.Errorf("failed to create engine batch: %w", err)
+		}
+		tokens, err := engine.applyMessageToTokenLocked(ctx, &batch, tokenSub, instance, variables)
+		if err != nil {
+			batch.Clear(ctx)
+			return err
+		}
+		return engine.runProcessInstanceHoldingLock(ctx, instance, tokens)
 	}
-	return fmt.Errorf("no active message subscription found for instantiating receive task %s in process instance %d", receiveTaskId, processInstanceKey)
+	return fmt.Errorf("no active message subscription found for instantiating receive task %s in process instance %d", receiveTaskID, processInstanceKey)
 }
 
 // rearmInstantiatingReceiveTaskSubscriptions re-creates the process-definition-level message subscriptions for
-// the instantiating receive tasks of the given definition once a process instance is no longer active.
+// the instantiating receive tasks of the given definition once a process instance is no longer active. A task
+// which another active instance started at is left alone: it is armed again when that instance ends.
 func (engine *Engine) rearmInstantiatingReceiveTaskSubscriptions(ctx context.Context, processDefinition *runtime.ProcessDefinition) error {
 	if processDefinition == nil {
 		return nil
@@ -227,6 +258,13 @@ func (engine *Engine) queueInstantiatingReceiveTaskRearm(ctx context.Context, ba
 		return false, errors.Join(newEngineErrorf("failed to look up process definition %d before re-arming receive task %s", processDefinition.Key, receiveTask.GetId()), err)
 	}
 	if current.ArchivedAt != nil {
+		return false, nil
+	}
+	activeInstances, err := engine.persistence.FindActiveProcessInstancesByDefinitionKeyAndStartElementId(ctx, processDefinition.Key, receiveTask.GetId())
+	if err != nil {
+		return false, errors.Join(newEngineErrorf("failed to look up active process instances of definition %d started at receive task %s", processDefinition.Key, receiveTask.GetId()), err)
+	}
+	if len(activeInstances) > 0 {
 		return false, nil
 	}
 	subscription, err := engine.newReceiveTaskDefinitionSubscription(*processDefinition, receiveTask)

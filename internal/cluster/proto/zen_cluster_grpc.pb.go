@@ -74,6 +74,7 @@ const (
 	ZenService_GetProcessInstanceMessageSubscriptions_FullMethodName = "/cluster.ZenService/GetProcessInstanceMessageSubscriptions"
 	ZenService_GetProcessInstanceTimerSubscriptions_FullMethodName   = "/cluster.ZenService/GetProcessInstanceTimerSubscriptions"
 	ZenService_GetProcessInstanceErrorSubscriptions_FullMethodName   = "/cluster.ZenService/GetProcessInstanceErrorSubscriptions"
+	ZenService_AdvanceTimers_FullMethodName                          = "/cluster.ZenService/AdvanceTimers"
 	ZenService_ResolveIncident_FullMethodName                        = "/cluster.ZenService/ResolveIncident"
 	ZenService_SubscribeJob_FullMethodName                           = "/cluster.ZenService/SubscribeJob"
 	ZenService_CompleteJob_FullMethodName                            = "/cluster.ZenService/CompleteJob"
@@ -178,6 +179,9 @@ type ZenServiceClient interface {
 	GetProcessInstanceMessageSubscriptions(ctx context.Context, in *GetProcessInstanceMessageSubscriptionsRequest, opts ...grpc.CallOption) (*GetProcessInstanceMessageSubscriptionsResponse, error)
 	GetProcessInstanceTimerSubscriptions(ctx context.Context, in *GetProcessInstanceTimerSubscriptionsRequest, opts ...grpc.CallOption) (*GetProcessInstanceTimerSubscriptionsResponse, error)
 	GetProcessInstanceErrorSubscriptions(ctx context.Context, in *GetProcessInstanceErrorSubscriptionsRequest, opts ...grpc.CallOption) (*GetProcessInstanceErrorSubscriptionsResponse, error)
+	// AdvanceTimers moves the due dates of the waiting timers of one partition
+	// earlier, for tests only (recipient is the partition leader).
+	AdvanceTimers(ctx context.Context, in *AdvanceTimersRequest, opts ...grpc.CallOption) (*AdvanceTimersResponse, error)
 	ResolveIncident(ctx context.Context, in *ResolveIncidentRequest, opts ...grpc.CallOption) (*ResolveIncidentResponse, error)
 	// Subscribes client to receive jobs of type
 	SubscribeJob(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[SubscribeJobRequest, SubscribeJobResponse], error)
@@ -778,6 +782,16 @@ func (c *zenServiceClient) GetProcessInstanceErrorSubscriptions(ctx context.Cont
 	return out, nil
 }
 
+func (c *zenServiceClient) AdvanceTimers(ctx context.Context, in *AdvanceTimersRequest, opts ...grpc.CallOption) (*AdvanceTimersResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AdvanceTimersResponse)
+	err := c.cc.Invoke(ctx, ZenService_AdvanceTimers_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *zenServiceClient) ResolveIncident(ctx context.Context, in *ResolveIncidentRequest, opts ...grpc.CallOption) (*ResolveIncidentResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ResolveIncidentResponse)
@@ -991,6 +1005,9 @@ type ZenServiceServer interface {
 	GetProcessInstanceMessageSubscriptions(context.Context, *GetProcessInstanceMessageSubscriptionsRequest) (*GetProcessInstanceMessageSubscriptionsResponse, error)
 	GetProcessInstanceTimerSubscriptions(context.Context, *GetProcessInstanceTimerSubscriptionsRequest) (*GetProcessInstanceTimerSubscriptionsResponse, error)
 	GetProcessInstanceErrorSubscriptions(context.Context, *GetProcessInstanceErrorSubscriptionsRequest) (*GetProcessInstanceErrorSubscriptionsResponse, error)
+	// AdvanceTimers moves the due dates of the waiting timers of one partition
+	// earlier, for tests only (recipient is the partition leader).
+	AdvanceTimers(context.Context, *AdvanceTimersRequest) (*AdvanceTimersResponse, error)
 	ResolveIncident(context.Context, *ResolveIncidentRequest) (*ResolveIncidentResponse, error)
 	// Subscribes client to receive jobs of type
 	SubscribeJob(grpc.BidiStreamingServer[SubscribeJobRequest, SubscribeJobResponse]) error
@@ -1179,6 +1196,9 @@ func (UnimplementedZenServiceServer) GetProcessInstanceTimerSubscriptions(contex
 }
 func (UnimplementedZenServiceServer) GetProcessInstanceErrorSubscriptions(context.Context, *GetProcessInstanceErrorSubscriptionsRequest) (*GetProcessInstanceErrorSubscriptionsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetProcessInstanceErrorSubscriptions not implemented")
+}
+func (UnimplementedZenServiceServer) AdvanceTimers(context.Context, *AdvanceTimersRequest) (*AdvanceTimersResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method AdvanceTimers not implemented")
 }
 func (UnimplementedZenServiceServer) ResolveIncident(context.Context, *ResolveIncidentRequest) (*ResolveIncidentResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ResolveIncident not implemented")
@@ -2166,6 +2186,24 @@ func _ZenService_GetProcessInstanceErrorSubscriptions_Handler(srv interface{}, c
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ZenService_AdvanceTimers_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AdvanceTimersRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ZenServiceServer).AdvanceTimers(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ZenService_AdvanceTimers_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ZenServiceServer).AdvanceTimers(ctx, req.(*AdvanceTimersRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _ZenService_ResolveIncident_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ResolveIncidentRequest)
 	if err := dec(in); err != nil {
@@ -2573,6 +2611,10 @@ var ZenService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetProcessInstanceErrorSubscriptions",
 			Handler:    _ZenService_GetProcessInstanceErrorSubscriptions_Handler,
+		},
+		{
+			MethodName: "AdvanceTimers",
+			Handler:    _ZenService_AdvanceTimers_Handler,
 		},
 		{
 			MethodName: "ResolveIncident",

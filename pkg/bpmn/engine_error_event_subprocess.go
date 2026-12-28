@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/pbinitiative/zenbpm/internal/safego"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/model/bpmn20"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
 )
@@ -347,8 +346,8 @@ func (engine *Engine) scheduleErrorEventSubprocessRun(
 	subTokens []runtime.ExecutionToken,
 ) {
 	batch.AddPostFlushAction(ctx, func() {
-		safego.Go("event-subprocess-error", engine.logger, func() {
-			if err := engine.RunProcessInstance(engine.context, subProcessInstance, subTokens); err != nil {
+		engine.goContinuation(ctx, "event-subprocess-error", func(ctx context.Context) {
+			if err := engine.RunProcessInstance(ctx, subProcessInstance, subTokens); err != nil {
 				engine.logger.Error(fmt.Sprintf("failed to run error event subprocess instance %d: %s", subProcessInstance.ProcessInstance().Key, err.Error()))
 			}
 		})

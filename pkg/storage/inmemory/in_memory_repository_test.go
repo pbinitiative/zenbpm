@@ -41,6 +41,8 @@ func TestInMemoryStorage(t *testing.T) {
 	for name, testFunc := range tests {
 		t.Run(name, testFunc(store, t))
 	}
+	t.Run("TestAdvanceTimers", tester.TestAdvanceTimers(store, t))
+	t.Run("TestAnAdvanceTakesTheFiredTimersOfAWaitingCycleAlong", tester.TestAnAdvanceTakesTheFiredTimersOfAWaitingCycleAlong(store, t))
 	t.Run("TestHasActiveSubProcessInstance", tester.TestHasActiveSubProcessInstance(store, t))
 	t.Run("TestFindCancellableRootProcessInstanceKeys", tester.TestFindCancellableRootProcessInstanceKeys(store, t))
 	t.Run("TestProcessDefinitionDeletion", tester.TestProcessDefinitionDeletion(store, t))

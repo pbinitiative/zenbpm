@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/pbinitiative/zenbpm/internal/log"
-	"github.com/pbinitiative/zenbpm/internal/safego"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/model/bpmn20"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
 	otelPkg "github.com/pbinitiative/zenbpm/pkg/otel"
@@ -232,8 +231,8 @@ func (engine *Engine) startParallelMultiInstance(
 	}
 
 	batch.AddPostFlushAction(ctx, func() {
-		safego.Go("parallel-multi-instance", engine.logger, func() {
-			err := engine.RunProcessInstance(engine.context, parallelMultiInstance, tokens)
+		engine.goContinuation(ctx, "parallel-multi-instance", func(ctx context.Context) {
+			err := engine.RunProcessInstance(ctx, parallelMultiInstance, tokens)
 			if err != nil {
 				engine.logger.Error(fmt.Sprintf("failed to sub parallel multiInstance instance %d: %s", parallelMultiInstance.ProcessInstance().Key, err.Error()))
 			}
@@ -304,8 +303,8 @@ func (engine *Engine) startSequentialMultiInstance(ctx context.Context, batch *E
 	}
 
 	batch.AddPostFlushAction(ctx, func() {
-		safego.Go("sequential-multi-instance", engine.logger, func() {
-			err := engine.RunProcessInstance(engine.context, sequentialMultiInstance, tokens)
+		engine.goContinuation(ctx, "sequential-multi-instance", func(ctx context.Context) {
+			err := engine.RunProcessInstance(ctx, sequentialMultiInstance, tokens)
 			if err != nil {
 				engine.logger.Error(fmt.Sprintf("failed to start sequential multiInstance instance %d: %s", sequentialMultiInstance.ProcessInstance().Key, err.Error()))
 			}
@@ -405,8 +404,8 @@ func (engine *Engine) handleParentProcessContinuationForMultiInstance(ctx contex
 	}
 
 	batch.AddPostFlushAction(ctx, func() {
-		safego.Go("parent-continuation-multi-instance", engine.logger, func() {
-			err := engine.RunProcessInstance(engine.context, parentInstance, tokens)
+		engine.goContinuation(ctx, "parent-continuation-multi-instance", func(ctx context.Context) {
+			err := engine.RunProcessInstance(ctx, parentInstance, tokens)
 			if err != nil {
 				engine.logger.Error("failed to continue with parent process instance for multi instance %d: %w", instance.Key, err)
 			}

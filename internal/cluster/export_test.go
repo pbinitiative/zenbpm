@@ -29,6 +29,11 @@ func NewTestNode(t *testing.T, store *store.Store, controller *controller.Contro
 	}
 }
 
+// SetTestMode is what cluster.engine.testMode does to a started node.
+func SetTestMode(node *ZenNode) {
+	node.testMode = true
+}
+
 // ShortenDeployRetries makes deployments of the test give up soon.
 func ShortenDeployRetries(t *testing.T) {
 	t.Helper()

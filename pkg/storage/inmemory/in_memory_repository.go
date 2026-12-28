@@ -15,6 +15,7 @@ import (
 
 	bpmnruntime "github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
 	dmnruntime "github.com/pbinitiative/zenbpm/pkg/dmn/runtime"
+	"github.com/pbinitiative/zenbpm/pkg/ptr"
 	"github.com/pbinitiative/zenbpm/pkg/storage"
 )
 
@@ -719,6 +720,10 @@ var _ storage.TimerStorageWriter = &Storage{}
 func (mem *Storage) SaveTimer(_ context.Context, timer bpmnruntime.Timer) error {
 	mem.mu.Lock()
 	defer mem.mu.Unlock()
+	if stored, ok := mem.Timers[timer.GetKey()]; ok {
+		stored.TimerState = timer.TimerState
+		timer = stored
+	}
 	mem.Timers[timer.GetKey()] = timer
 	return nil
 }
@@ -740,6 +745,57 @@ func (mem *Storage) DeleteProcessDefinitionsTimers(_ context.Context, processDef
 		delete(mem.Timers, key)
 	}
 	return nil
+}
+
+var _ storage.TimerAdvancer = &Storage{}
+
+func (mem *Storage) AdvanceTimers(_ context.Context, by time.Duration, processInstanceKey *int64) (int64, error) {
+	mem.mu.Lock()
+	defer mem.mu.Unlock()
+	type timerElement struct {
+		processDefinitionKey, processInstanceKey int64
+		elementID                                string
+	}
+	elementOf := func(timer bpmnruntime.Timer) timerElement {
+		return timerElement{timer.ProcessDefinitionKey, ptr.Deref(timer.ProcessInstanceKey, 0), timer.ElementId}
+	}
+	advanced := int64(0)
+	waiting := map[timerElement]bool{}
+	for _, timer := range mem.Timers {
+		if timer.TimerState != bpmnruntime.TimerStateCreated {
+			continue
+		}
+		if processInstanceKey != nil && (timer.ProcessInstanceKey == nil || !mem.isInstanceOrBelow(*timer.ProcessInstanceKey, *processInstanceKey)) {
+			continue
+		}
+		waiting[elementOf(timer)] = true
+		advanced++
+	}
+	for key, timer := range mem.Timers {
+		if timer.TimerState != bpmnruntime.TimerStateCancelled && waiting[elementOf(timer)] {
+			timer.DueAt = timer.DueAt.Add(-by)
+			timer.Duration = timer.DueAt.Sub(timer.CreatedAt)
+			mem.Timers[key] = timer
+		}
+	}
+	return advanced, nil
+}
+
+// isInstanceOrBelow reports whether the process instance is the ancestor or
+// one of the instances below it. Callers must hold mem.mu.
+func (mem *Storage) isInstanceOrBelow(processInstanceKey int64, ancestorKey int64) bool {
+	for processInstanceKey != ancestorKey {
+		instance, ok := mem.ProcessInstances[processInstanceKey]
+		if !ok {
+			return false
+		}
+		parentKey := instance.GetParentProcessInstanceKey()
+		if parentKey == nil {
+			return false
+		}
+		processInstanceKey = *parentKey
+	}
+	return true
 }
 
 var _ storage.JobStorageReader = &Storage{}

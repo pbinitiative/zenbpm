@@ -144,6 +144,7 @@ func NewServer(node *cluster.ZenNode, conf config.Config, buildInfo buildinfo.In
 		r.Get("/v1/cluster/restore/operations", s.handleRestoreOperations)
 		r.Get("/v1/cluster/restore/operations/{operationId}", s.handleRestoreOperation)
 		r.Post("/v1/cluster/restore/operations/{operationId}/abort", s.handleAbortRestoreOperation)
+		r.Post("/v1/timers/advance", s.handleAdvanceTimers)
 		r.Get("/metrics", promhttp.Handler().ServeHTTP)
 		// verbose diagnostic endpoint. Deliberately keeps the legacy contract
 		// (raw cluster state, always 200) for existing consumers; readiness

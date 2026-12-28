@@ -2199,6 +2199,41 @@ func (s *Server) GetProcessInstanceTimerSubscriptions(ctx context.Context, req *
 	}, nil
 }
 
+// AdvanceTimers moves the due dates of the waiting timers of the partition the
+// request addresses, which this node must lead (see bpmn.Engine.AdvanceTimers).
+// With check_only it tells whether it would, and moves nothing.
+func (s *Server) AdvanceTimers(ctx context.Context, req *proto.AdvanceTimersRequest) (*proto.AdvanceTimersResponse, error) {
+	engine := s.controller.PartitionEngine(ctx, req.GetPartitionId())
+	if engine == nil {
+		err := zenerr.Unavailable(fmt.Errorf("engine with partition %d was not found", req.GetPartitionId()))
+		return &proto.AdvanceTimersResponse{Error: err.ToProtoError()}, nil
+	}
+	if req.GetCheckOnly() {
+		if err := engine.CheckAdvanceTimers(ctx, req.ProcessInstanceKey); err != nil {
+			return &proto.AdvanceTimersResponse{Error: advanceTimersError(err).ToProtoError()}, nil
+		}
+		return &proto.AdvanceTimersResponse{}, nil
+	}
+	advanced, err := engine.AdvanceTimers(ctx, time.Duration(req.GetDurationMs())*time.Millisecond, req.ProcessInstanceKey)
+	if err != nil {
+		return &proto.AdvanceTimersResponse{Error: advanceTimersError(err).ToProtoError()}, nil
+	}
+	return &proto.AdvanceTimersResponse{AdvancedTimers: &advanced}, nil
+}
+
+func advanceTimersError(err error) *zenerr.ZenError {
+	switch {
+	case errors.Is(err, bpmn.ErrTestModeDisabled):
+		return zenerr.Forbidden(err)
+	case isErrNotFound(err):
+		return zenerr.NotFound(err)
+	case errors.Is(err, bpmn.ErrTimersNotRunning), errors.Is(err, partition.ErrPartitionFenced):
+		return zenerr.Unavailable(err)
+	default:
+		return partition.Failure(err)
+	}
+}
+
 func (s *Server) GetProcessInstanceErrorSubscriptions(ctx context.Context, req *proto.GetProcessInstanceErrorSubscriptionsRequest) (*proto.GetProcessInstanceErrorSubscriptionsResponse, error) {
 	partitionId := zenflake.GetPartitionId(req.GetProcessInstanceKey())
 	queries := s.controller.PartitionQueries(ctx, partitionId)

@@ -1066,6 +1066,7 @@ func (c *Controller) createEngine(ctx context.Context, db *partition.DB, feelRun
 			!c.Config.Engine.ReconciliationScanDisabled,
 		),
 		bpmn.EngineWithJobRetryLimits(c.jobRetryLimits),
+		bpmn.EngineWithTestMode(c.Config.Engine.TestMode),
 		bpmn.EngineWithDefinitionSubscriptionRecoveryFilter(func(definition bpmnruntime.ProcessDefinition) bool {
 			return db.Partition == clusterState().DefinitionSubscriptionPartition(definition.BpmnProcessId)
 		}),

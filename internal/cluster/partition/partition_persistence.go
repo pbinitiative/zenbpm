@@ -1936,6 +1936,84 @@ func (rq *DB) DeleteProcessDefinitionsTimers(ctx context.Context, processDefinit
 	return rq.Queries.DeleteProcessDefinitionsTimers(ctx, processDefinitionKeys)
 }
 
+var _ storage.TimerAdvancer = &DB{}
+
+// The statements of AdvanceTimers are not among the queries of internal/sql,
+// as sqlc does not read an UPDATE which starts from a recursive WITH. Their
+// parameters are the duration in milliseconds, the process instance key or
+// NULL, and the states Created and Triggered.
+//
+// The instance above another one is found through the token which started it.
+const (
+	advanceTimersScope = `
+WITH RECURSIVE instance_tree(instance_key) AS (
+	SELECT ?2
+	UNION
+	SELECT child.key
+	FROM instance_tree
+		INNER JOIN execution_token AS parent_token ON parent_token.process_instance_key = instance_tree.instance_key
+		INNER JOIN process_instance AS child ON child.parent_process_execution_token = parent_token.key
+)`
+	advanceWaitingTimers = advanceTimersScope + `
+UPDATE timer
+SET due_at = due_at - ?1
+WHERE state = ?3
+	AND (?2 IS NULL OR process_instance_key IN (SELECT instance_key FROM instance_tree))`
+	// The timers of instances and those of the start events of definitions, which have no instance, are
+	// matched apart: neither index serves both, as each of them has one key which all timers may share.
+	advanceFiredTimersOfWaitingElements = advanceTimersScope + `
+UPDATE timer
+SET due_at = due_at - ?1
+WHERE key IN (
+	SELECT fired.key
+	FROM timer AS waiting
+		INNER JOIN timer AS fired INDEXED BY idx_fk_timer_process_instance_key
+			ON fired.process_instance_key = waiting.process_instance_key
+			AND fired.process_definition_key = waiting.process_definition_key
+			AND fired.element_id = waiting.element_id
+	WHERE waiting.state = ?3
+		AND fired.state = ?4
+		AND (?2 IS NULL OR waiting.process_instance_key IN (SELECT instance_key FROM instance_tree))
+	UNION ALL
+	SELECT fired.key
+	FROM timer AS waiting
+		INNER JOIN timer AS fired INDEXED BY idx_fk_timer_process_definition_key
+			ON fired.process_definition_key = waiting.process_definition_key
+			AND fired.element_id = waiting.element_id
+	WHERE ?2 IS NULL
+		AND waiting.state = ?3
+		AND fired.state = ?4
+		AND waiting.process_instance_key IS NULL
+		AND fired.process_instance_key IS NULL
+)`
+)
+
+func (rq *DB) AdvanceTimers(ctx context.Context, by time.Duration, processInstanceKey *int64) (int64, error) {
+	var scope any
+	if processInstanceKey != nil {
+		scope = *processInstanceKey
+	}
+	created, triggered := int64(bpmnruntime.TimerStateCreated), int64(bpmnruntime.TimerStateTriggered)
+	waiting, err := rq.generateStatement(advanceWaitingTimers, by.Milliseconds(), scope, created)
+	if err != nil {
+		return 0, fmt.Errorf("failed to create the statement which advances the waiting timers: %w", err)
+	}
+	fired, err := rq.generateStatement(advanceFiredTimersOfWaitingElements, by.Milliseconds(), scope, created, triggered)
+	if err != nil {
+		return 0, fmt.Errorf("failed to create the statement which advances the fired timers: %w", err)
+	}
+	results, err := rq.ExecuteStatements(ctx, []*proto.Statement{waiting, fired})
+	if err != nil {
+		return 0, fmt.Errorf("failed to advance timers: %w", err)
+	}
+	for _, result := range results {
+		if message := statementErrorMessage(result); message != "" {
+			return 0, fmt.Errorf("failed to advance timers: %s", message)
+		}
+	}
+	return results[0].GetE().GetRowsAffected(), nil
+}
+
 func SaveTimerWith(ctx context.Context, db *sql.Queries, timer bpmnruntime.Timer) error {
 	var processInstanceKey ssql.NullInt64
 	if timer.ProcessInstanceKey != nil {

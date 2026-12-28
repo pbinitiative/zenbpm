@@ -37,6 +37,7 @@ type timerManager struct {
 	ctx              context.Context
 	ctxCancelFunc    context.CancelFunc
 	ch               chan runtime.Timer
+	advances         chan timerAdvance // see advance
 	logger           hclog.Logger
 	processTimerFunc processTimerFunc
 	pollTimerFunc    pollTimerFunc
@@ -44,6 +45,7 @@ type timerManager struct {
 	waitingTimersWg  *sync.WaitGroup
 	runWg            *sync.WaitGroup
 	cancelledKeys    map[int64]struct{}
+	advanced         bool // whether the timers were ever advanced, see takeWaitingTimer
 	shuttingDown     bool
 }
 
@@ -58,6 +60,7 @@ func newTimerManager(processTimerFunc processTimerFunc, pollTimeFunc pollTimerFu
 		ctxCancelFunc:    cancel,
 		mu:               &sync.RWMutex{},
 		ch:               make(chan runtime.Timer),
+		advances:         make(chan timerAdvance),
 		pollTimerFunc:    pollTimeFunc,
 		processTimerFunc: processTimerFunc,
 		logger:           hclog.Default().Named("timer-manager"),
@@ -98,6 +101,18 @@ func (tm *timerManager) removeTimer(timer runtime.Timer) {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 	tm.deleteWaitingTimerLocked(timer.Key)
+}
+
+// takeWaitingTimer removes a due timer from the waiting list, and reports whether to process it.
+// While an advance fires a timer or replaces its waiter, that waiter may stand ready to hand the timer
+// over, and still do so afterwards: it finds the timer gone, or takes it before the new waiter does.
+// Where the timers were never advanced every timer handed over is processed.
+func (tm *timerManager) takeWaitingTimer(timer runtime.Timer) bool {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	waits := slices.ContainsFunc(tm.waitingTimers, func(wt waitingTimer) bool { return wt.timer.Key == timer.Key })
+	tm.deleteWaitingTimerLocked(timer.Key)
+	return waits || !tm.advanced
 }
 
 // deleteWaitingTimerLocked removes the waiting timer with the given key from the in-memory
@@ -168,8 +183,12 @@ func (tm *timerManager) runOnce(pollTicker *time.Ticker) (continueTimer bool) {
 			continueTimer = false
 			return
 		}
-		tm.removeTimer(timer)
+		if !tm.takeWaitingTimer(timer) {
+			return
+		}
 		tm.processTimerFunc(context.WithoutCancel(tm.ctx), timer)
+	case request := <-tm.advances:
+		tm.runAdvance(request)
 	case t := <-pollTicker.C:
 		nextPoll := t.Add(tm.pollTimerDelay)
 		err := tm.pollTimers(nextPoll)
@@ -184,6 +203,10 @@ func (tm *timerManager) runOnce(pollTicker *time.Ticker) (continueTimer bool) {
 	return
 }
 
+// addWaitingTimer starts a waiter for the timer unless one waits for it already. A waiter for a
+// later due date is replaced: due dates only ever move earlier (Engine.AdvanceTimers), so of two
+// copies of a timer the one due earlier is the current one, in whatever order they arrive here.
+// They are compared in milliseconds, the precision a due date is persisted with.
 func (tm *timerManager) addWaitingTimer(tft runtime.Timer) {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
@@ -194,9 +217,14 @@ func (tm *timerManager) addWaitingTimer(tft runtime.Timer) {
 		return
 	}
 	for _, wt := range tm.waitingTimers {
-		if wt.timer.Key == tft.Key {
+		if wt.timer.Key != tft.Key {
+			continue
+		}
+		if tft.DueAt.UnixMilli() >= wt.timer.DueAt.UnixMilli() {
 			return
 		}
+		tm.deleteWaitingTimerLocked(tft.Key)
+		break
 	}
 	timerCtx, timerCancel := context.WithCancel(context.Background())
 	tm.waitingTimers = append(tm.waitingTimers, waitingTimer{

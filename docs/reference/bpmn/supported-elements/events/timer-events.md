@@ -134,6 +134,31 @@ Timer boundary events support `zenbpm:output` mappings. When the timer fires, ex
 >   only if its period mixes months or years with days or a time: see the cycle forms under
 >   [Usage in BPMN](#usage-in-bpmn).
 
+## Testing processes with timers
+
+A test does not have to wait for a timer. On an engine in test mode, `POST /system/v1/timers/advance` makes the waiting timers due earlier:
+
+```sh
+curl -X POST http://localhost:8080/system/v1/timers/advance \
+  -H 'Content-Type: application/json' -d '{"duration":"PT5M"}'
+# {"advancedTimers":3}
+```
+
+> ⚠️ The test mode ([`cluster.engine.testMode`](../../../configuration.md#engine-configuration-engine), `CLUSTER_ENGINE_TEST_MODE`) is off by default and **must stay off in production**: anybody who reaches the endpoint makes the timers of all processes fire early. While it is off the endpoint answers 403.
+
+- **What moves** — the due date of every waiting timer, of the running instances and of the timer start events of deployed processes. With `processInstanceKey` in the body only the timers of that instance and of the instances below it move: sub processes, event sub processes, multi-instance bodies and called processes. The start events of deployed processes stay then.
+- **What stays** — the time. `now()`, timestamps, job locks and retry backoffs are not affected, and a timer created after the call waits its full time: two timers of five minutes, one after the other, take two calls.
+- **When the timers fire** — before the call returns, in the order of their due dates. The engine has also done the work which follows by then, up to where each instance waits for something else or ends, so a test on a single node can look at the effect right away. In a cluster of several nodes a query may be answered by a follower, which can be a moment behind. `advancedTimers` counts the timers which were moved, whether they were due or not.
+- **Repeating the call** moves the timers again.
+
+A cycle fires once per call, however many of its occurrences the duration passes, and then goes on as follows:
+
+| Cycle | The next occurrence |
+| ----- | ------------------- |
+| `R[n]/<duration>` | The whole cycle moves, with the occurrences which have fired: `R/PT5M` fires on every call which advances it by `PT5M`. Occurrences which were passed are left out, and count as repetitions. A call which passes the last one fires the cycle once and ends it. |
+| `R[n]/<start>/<duration>`, `R[n]/<duration>/<end>`, `R[n]/<start>/<end>` | The dates of the model stay, and the time does not move. While the start is ahead, every occurrence which fires early leaves the next one further away: with a start in five minutes and `PT5M` between the occurrences, the second one is ten minutes away after the first call. Once the start has passed, the occurrence which fired early comes again, and a cycle with a number of repetitions may end later than its dates say. |
+| Cron | The next time the expression names after the real time, which is the one that has just fired early: it comes again. |
+
 ## Related documentation
 
 - [Events overview](./index.mdx#boundary-events) — shared boundary event behavior: subscription lifecycle, interrupting vs non-interrupting.

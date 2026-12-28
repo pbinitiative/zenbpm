@@ -64,6 +64,8 @@ const (
 	// passes. Whether a mutation may be repeated is the operation's own
 	// matter: the code does not say that nothing was written.
 	UnavailableCode
+	// ForbiddenCode marks a call the configuration of a node does not allow.
+	ForbiddenCode
 )
 
 func (zenErrorCode ZenErrorCode) ToString() string {
@@ -88,6 +90,8 @@ func (zenErrorCode ZenErrorCode) ToString() string {
 		return "PAYLOAD_TOO_LARGE"
 	case UnavailableCode:
 		return "UNAVAILABLE"
+	case ForbiddenCode:
+		return "FORBIDDEN"
 	default:
 		return "UNKNOWN_ERROR"
 	}
@@ -132,6 +136,17 @@ func Conflict(err error) *ZenError {
 // UnavailableCode.
 func Unavailable(err error) *ZenError {
 	return &ZenError{UnavailableCode, err}
+}
+
+// PayloadTooLarge marks a request body beyond the configured limit.
+func PayloadTooLarge(err error) *ZenError {
+	return &ZenError{PayloadTooLargeCode, err}
+}
+
+// Forbidden marks a call the configuration of a node does not allow, see
+// ForbiddenCode.
+func Forbidden(err error) *ZenError {
+	return &ZenError{ForbiddenCode, err}
 }
 
 // IsUnavailable reports whether err (or any error it wraps) carries

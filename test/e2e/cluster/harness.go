@@ -52,6 +52,7 @@ type TestCluster struct {
 type clusterOptions struct {
 	partitions      int
 	bootstrapExpect int
+	testMode        bool
 }
 
 // ClusterOption configures a TestCluster.
@@ -69,6 +70,13 @@ func WithPartitions(n int) ClusterOption {
 func WithBootstrapExpect(n int) ClusterOption {
 	return func(o *clusterOptions) {
 		o.bootstrapExpect = n
+	}
+}
+
+// WithTestMode starts the nodes with an engine in test mode.
+func WithTestMode() ClusterOption {
+	return func(o *clusterOptions) {
+		o.testMode = true
 	}
 }
 
@@ -150,6 +158,7 @@ func NewTestCluster(t *testing.T, nodeCount int, opts ...ClusterOption) *TestClu
 					// pool sizes explicitly so FEEL-using processes work in e2e.
 					Script:            defaultScriptConfig(),
 					DesiredPartitions: uint32(o.partitions),
+					Engine:            config.Engine{TestMode: o.testMode},
 				},
 				HttpServer: config.HttpServer{
 					Addr: "127.0.0.1:0", // will be overridden by listener
@@ -343,6 +352,7 @@ func (tc *TestCluster) addNode(t *testing.T, beforeStart func(reservedClusterAdd
 	}
 	conf.Cluster.Raft.JoinAddresses = joinAddrs
 	conf.Cluster.DesiredPartitions = uint32(tc.opts.partitions)
+	conf.Cluster.Engine.TestMode = tc.opts.testMode
 
 	nodeCtx, nodeCancel := context.WithCancel(context.Background())
 

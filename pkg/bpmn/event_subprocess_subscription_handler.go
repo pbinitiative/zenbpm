@@ -43,15 +43,17 @@ type eventSubprocessTrigger struct {
 // startEventSubprocess implements the activation logic shared by message and timer (and potentially future new) start event subprocesses.
 // It locks the parent process instance, re-validates the trigger via t.refresh, optionally cancels the parent (when the start event is interrupting),
 // propagates trigger variables, creates the event subprocess instance and schedules its execution.
-func (engine *Engine) startEventSubprocess(ctx context.Context, t eventSubprocessTrigger) (retErr error) {
+// It reports whether the trigger was consumed. It was not when the parent ended or a concurrent activity took the trigger first,
+// or when the parent has no active token left; the trigger stays active then.
+func (engine *Engine) startEventSubprocess(ctx context.Context, t eventSubprocessTrigger) (consumed bool, retErr error) {
 	instance, err := engine.persistence.FindProcessInstanceByKey(ctx, t.processInstanceKey)
 	if err != nil {
-		return errors.Join(newEngineErrorf("no process instance with key: %d", t.processInstanceKey), err)
+		return false, errors.Join(newEngineErrorf("no process instance with key: %d", t.processInstanceKey), err)
 	}
 
 	subProcessDef, startEventDef, err := resolveEventSubprocessDefs(instance, t.elementId)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	batch, err := engine.NewEngineBatch(ctx, instance)
@@ -59,9 +61,9 @@ func (engine *Engine) startEventSubprocess(ctx context.Context, t eventSubproces
 		// If the parent instance was already terminated/completed by a sibling interrupting event subprocess that won the race,
 		// treat this trigger as a clean no-op rather than surfacing an error to the caller.
 		if errors.Is(err, ErrInstanceAlreadyTerminal) {
-			return nil
+			return false, nil
 		}
-		return fmt.Errorf("failed to create engine batch: %w", err)
+		return false, fmt.Errorf("failed to create engine batch: %w", err)
 	}
 	defer func() {
 		if retErr != nil {
@@ -69,7 +71,7 @@ func (engine *Engine) startEventSubprocess(ctx context.Context, t eventSubproces
 		}
 	}()
 	if err := validateExternalTriggerInstanceState(instance, fmt.Sprintf("trigger event subprocess element %s", t.elementId)); err != nil {
-		return err
+		return false, err
 	}
 
 	// Re-fetch the trigger state now that the parent process instance is locked. When multiple interrupting
@@ -78,45 +80,48 @@ func (engine *Engine) startEventSubprocess(ctx context.Context, t eventSubproces
 	// produce spurious errors and unnecessary work.
 	skip, err := t.refresh(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if skip {
 		batch.Clear(ctx)
-		return nil
+		return false, nil
 	}
 
 	propagatedVariables, businessKey, err := engine.resolveEventSubprocessActivationData(instance, subProcessDef, startEventDef, t.inputVariables)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := engine.validateChildProcessInstanceNestingDepth(instance); err != nil {
 		if errors.Is(err, ErrMaxProcessInstanceNestingDepthExceeded) {
-			return engine.writeEventSubprocessNestingDepthIncident(ctx, &batch, t, instance, err)
+			if err := engine.writeEventSubprocessNestingDepthIncident(ctx, &batch, t, instance, err); err != nil {
+				return false, err
+			}
+			return true, nil
 		}
-		return err
+		return false, err
 	}
 	variableHolder, tokens, err := engine.prepareParentForEventSubprocess(ctx, &batch, instance, startEventDef, propagatedVariables)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if len(tokens) == 0 { // Parent process is not active anymore — nothing to start.
+	if len(tokens) == 0 { // No element of the parent is active anymore; it may still wait for a running event subprocess.
 		batch.Clear(ctx)
-		return nil
+		return false, nil
 	}
 
 	subProcessInstance, subTokens, err := engine.buildEventSubprocessInstance(ctx, &batch, instance, subProcessDef, startEventDef, variableHolder, businessKey, tokens)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if err := t.markConsumed(ctx, &batch); err != nil {
-		return err
+		return false, err
 	}
 
 	// Non-interrupting event subprocesses can be triggered multiple times for a single parent process instance.
 	if !startEventDef.IsInterrupting && t.renew != nil {
 		if err := t.renew(ctx, &batch); err != nil {
-			return err
+			return false, err
 		}
 	}
 
@@ -125,7 +130,7 @@ func (engine *Engine) startEventSubprocess(ctx context.Context, t eventSubproces
 	// unconditionally when set.
 	if t.afterConsumed != nil {
 		if err := t.afterConsumed(ctx, &batch, instance.ProcessInstance().Definition); err != nil {
-			return err
+			return false, err
 		}
 	}
 
@@ -138,9 +143,9 @@ func (engine *Engine) startEventSubprocess(ctx context.Context, t eventSubproces
 	})
 
 	if err := batch.Flush(ctx); err != nil {
-		return errors.Join(newEngineErrorf("failed to flush event subprocess activation batch: %s", err), err)
+		return false, errors.Join(newEngineErrorf("failed to flush event subprocess activation batch: %s", err), err)
 	}
-	return nil
+	return true, nil
 }
 
 func (engine *Engine) writeEventSubprocessNestingDepthIncident(
@@ -305,6 +310,13 @@ func (engine *Engine) buildEventSubprocessInstance(
 // PublishMessageOnEventSubprocess activates a (possibly interrupting) message start event subprocess on the
 // parent process instance referenced by the given InstanceMessageSubscription.
 func (engine *Engine) PublishMessageOnEventSubprocess(ctx context.Context, message *runtime.InstanceMessageSubscription, messageVariables map[string]any) error {
+	_, err := engine.publishMessageOnEventSubprocess(ctx, message, messageVariables)
+	return err
+}
+
+// publishMessageOnEventSubprocess is PublishMessageOnEventSubprocess which also reports whether the parent
+// process instance consumed the message.
+func (engine *Engine) publishMessageOnEventSubprocess(ctx context.Context, message *runtime.InstanceMessageSubscription, messageVariables map[string]any) (bool, error) {
 	// Refreshed subscription is captured here so markConsumed below can save the up-to-date pointer.
 	current := message
 	return engine.startEventSubprocess(ctx, eventSubprocessTrigger{
@@ -371,7 +383,7 @@ func (engine *Engine) processTimerTriggerOnEventSubprocess(ctx context.Context, 
 	*runtime.ProcessInstance, []runtime.ExecutionToken, error,
 ) {
 	current := timer
-	err := engine.startEventSubprocess(ctx, eventSubprocessTrigger{
+	_, err := engine.startEventSubprocess(ctx, eventSubprocessTrigger{
 		processInstanceKey: *timer.ProcessInstanceKey,
 		elementId:          timer.ElementId,
 		inputVariables:     map[string]any{},

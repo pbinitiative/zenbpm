@@ -72,6 +72,26 @@ How a message reaches a catching event:
 3. The engine matches the message to the waiting subscription and applies the payload: **without output mappings, all payload variables are propagated to the instance**; with `zenbpm:output` mappings, only the mapped ones. See [Variables](../../variable-mapping.md).
 4. The token continues along the event's outgoing flow — or, for a start event, a new instance begins.
 
+#### Answer to a published message
+
+`POST /v1/messages` returns after the message was handled. Its `201` answer names the process instance:
+
+```json
+{ "processInstanceKey": 2251799813685251, "outcome": "started" }
+```
+
+| `outcome` | Meaning | `processInstanceKey` |
+| --- | --- | --- |
+| `started` | The message started a new instance, by a message start event or an instantiating [Receive task](../activities/tasks/receive-task.md). Also the outcome when no instance waited for the given correlation key and the message started one instead. | The new instance. |
+| `correlated` | The message consumed the subscription of a waiting instance: of a catch event, a boundary event, a receive task, an event-based gateway or an event sub process. An instance that could not go on, such as at the limit of nested process instances, may have raised an incident instead. | The instance that waited. |
+
+A message without a correlation key can be `correlated` too: it reaches an instance that waits for a message without one.
+
+- **Nested instances** — a [Sub process](../activities/sub-process.md), an [Event sub process](../activities/event-sub-process.md), a multi-instance body and a called process are process instances of their own. A message caught inside one names **that** instance, as `processInstanceKey` of a job does; its `parentProcessInstanceKey` leads to the instance around it. A message that *starts* an event sub process names the instance around the event sub process.
+- **Empty answer** — both properties are absent when a message for a message start event, an instantiating receive task or an event sub process neither started nor reached an instance. Either a message published at the same moment or the end of the instance took the subscription first, or the instance has no active element left and only waits for a running event sub process.
+- **Refused message** — a message is answered `404` when no subscription matches it, also when another message has just consumed the subscription.
+- **During an upgrade** — while nodes of an earlier version are in the cluster, the properties or the whole body can be missing. This does not mean that the message had no effect.
+
 #### Message start event
 
 Starts a new process instance whenever a matching message is published. The subscription exists at the process definition level, so no correlation key is involved. Without output mappings, the full message payload becomes the instance's initial variables. With `zenbpm:output` mappings, expressions evaluate against the payload before instance creation and only the mapped values become initial variables; unmapped payload fields are omitted. The start-event token does not evaluate these mappings again. If mapping evaluation fails, the subscription remains available and no instance is created.

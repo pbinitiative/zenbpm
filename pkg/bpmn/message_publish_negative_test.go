@@ -20,7 +20,7 @@ func TestPublishMessageByName_NoMatchingSubscription(t *testing.T) {
 		defer engine.Stop()
 		require.NoError(t, startErr)
 
-		err := engine.PublishMessageByName(t.Context(), "totally-unknown-message", nil, nil)
+		_, err := engine.PublishMessageByName(t.Context(), "totally-unknown-message", nil, nil)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, storage.ErrNotFound,
 			"publishing a message that nobody is subscribed to must surface as storage.ErrNotFound")
@@ -40,7 +40,7 @@ func TestPublishMessageByName_NoMatchingSubscription(t *testing.T) {
 		_, err := engine.LoadFromFile(t.Context(), "./test-cases/process_definition_start_event/message-start-event-process.bpmn")
 		require.NoError(t, err)
 
-		err = engine.PublishMessageByName(t.Context(), "messageStartEventProcessRef", nil, nil)
+		_, err = engine.PublishMessageByName(t.Context(), "messageStartEventProcessRef", nil, nil)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, storage.ErrNotFound,
 			"publishing before the definition's start-event subscriptions are registered must be a not-found")
@@ -56,7 +56,7 @@ func TestPublishMessageByName_NoMatchingSubscription(t *testing.T) {
 		require.NoError(t, startErr)
 
 		subsBefore := len(store.MessageSubscriptions)
-		err := engine.PublishMessageByKey(t.Context(), int64(0xdeadbeef), nil)
+		_, err := engine.PublishMessageByKey(t.Context(), int64(0xdeadbeef), nil)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, storage.ErrNotFound,
 			"publishing onto a non-existent subscription key must surface storage.ErrNotFound")

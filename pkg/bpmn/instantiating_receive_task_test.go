@@ -71,9 +71,9 @@ func TestInstantiatingReceiveTask_PublishCreatesInstanceAndGuardsDuplicates(t *t
 	require.NoError(t, err)
 	require.NoError(t, engine.RegisterProcessDefinitionSubscriptions(t.Context(), def.Key))
 
-	require.NoError(t, engine.PublishMessageByName(t.Context(), instantiatingReceiveMessageName, nil, map[string]any{
+	require.NoError(t, publishError(engine.PublishMessageByName(t.Context(), instantiatingReceiveMessageName, nil, map[string]any{
 		"messagePayloadVar": "value",
-	}))
+	})))
 
 	activeInstances := activeInstancesForDefinition(store, def.Key)
 	require.Len(t, activeInstances, 1, "publishing the instantiating message must create exactly one active process instance")
@@ -90,7 +90,7 @@ func TestInstantiatingReceiveTask_PublishCreatesInstanceAndGuardsDuplicates(t *t
 			"the definition subscription must be Completed while an instance is active")
 	}
 
-	err = engine.PublishMessageByName(t.Context(), instantiatingReceiveMessageName, nil, map[string]any{})
+	_, err = engine.PublishMessageByName(t.Context(), instantiatingReceiveMessageName, nil, map[string]any{})
 	require.Error(t, err, "publishing while an instance is active must not create a second instance")
 	require.Len(t, activeInstancesForDefinition(store, def.Key), 1,
 		"no additional process instance may be created while one is already active")
@@ -115,7 +115,7 @@ func TestInstantiatingReceiveTask_RecoveryDoesNotRearmWhileInstanceActive(t *tes
 	store, engine, def := setupInstantiatingReceiveTaskTest(t)
 	defer engine.Stop()
 
-	require.NoError(t, engine.PublishMessageByName(t.Context(), instantiatingReceiveMessageName, nil, map[string]any{}))
+	require.NoError(t, publishError(engine.PublishMessageByName(t.Context(), instantiatingReceiveMessageName, nil, map[string]any{})))
 	require.Len(t, activeInstancesForDefinition(store, def.Key), 1)
 	// While the instance is active the definition subscription is intentionally Completed (consumed).
 	require.Equal(t, 0, activeDefinitionSubscriptionsForDefinition(store, def.Key))
@@ -124,7 +124,7 @@ func TestInstantiatingReceiveTask_RecoveryDoesNotRearmWhileInstanceActive(t *tes
 	assert.Equal(t, 0, activeDefinitionSubscriptionsForDefinition(store, def.Key),
 		"recovery must not re-arm the definition subscription while an instance created by the receive task is still active")
 
-	require.Error(t, engine.PublishMessageByName(t.Context(), instantiatingReceiveMessageName, nil, map[string]any{}))
+	require.Error(t, publishError(engine.PublishMessageByName(t.Context(), instantiatingReceiveMessageName, nil, map[string]any{})))
 	require.Len(t, activeInstancesForDefinition(store, def.Key), 1,
 		"no additional process instance may be created by recovery while one is already active")
 }
@@ -210,7 +210,7 @@ func TestInstantiatingReceiveTask_CancelRearmsDefinitionSubscription(t *testing.
 	store, engine, def := setupInstantiatingReceiveTaskTest(t)
 	defer engine.Stop()
 
-	require.NoError(t, engine.PublishMessageByName(t.Context(), instantiatingReceiveMessageName, nil, map[string]any{}))
+	require.NoError(t, publishError(engine.PublishMessageByName(t.Context(), instantiatingReceiveMessageName, nil, map[string]any{})))
 	activeInstances := activeInstancesForDefinition(store, def.Key)
 	require.Len(t, activeInstances, 1)
 
@@ -244,7 +244,7 @@ func TestInstantiatingReceiveTask_CreateInstanceFailureRearmsDefinitionSubscript
 	}
 	require.NoError(t, store.SaveMessageSubscription(t.Context(), brokenSubscription))
 
-	err := engine.publishMessageOnReceiveTaskInstanceCreation(t.Context(), brokenSubscription, map[string]any{})
+	_, err := engine.publishMessageOnReceiveTaskInstanceCreation(t.Context(), brokenSubscription, map[string]any{})
 	require.Error(t, err)
 
 	activeDefSubs := 0

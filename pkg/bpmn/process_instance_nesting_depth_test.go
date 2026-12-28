@@ -151,7 +151,7 @@ func TestNestedMessageEventSubProcessTracksNestingDepth(t *testing.T) {
 	assert.Equal(t, int64(1), subProcessChild.ProcessInstance().NestingDepth)
 
 	correlationKey := "correlation-key-msg-nesting-depth"
-	require.NoError(t, bpmnEngine.PublishMessageByName(t.Context(), "messageNestingDepthRef", &correlationKey, map[string]any{}))
+	require.NoError(t, publishError(bpmnEngine.PublishMessageByName(t.Context(), "messageNestingDepthRef", &correlationKey, map[string]any{})))
 
 	eventSubProcessChild := waitForChildInstanceOfType(t, subProcessChild.ProcessInstance().Key, runtime.ProcessTypeSubProcess, 5*time.Second)
 	assert.Equal(t, int64(2), eventSubProcessChild.ProcessInstance().NestingDepth)
@@ -271,9 +271,14 @@ func TestNestedMessageEventSubProcessExceedingMaxProcessInstanceNestingDepthCrea
 
 	// the event subprocess would run at depth 2 (> maxNestingDepth); the publish itself must succeed
 	correlationKey := "correlation-key-msg-nesting-depth"
-	require.NoError(t, engine.PublishMessageByName(t.Context(), "messageNestingDepthRef", &correlationKey, map[string]any{
+	result, err := engine.PublishMessageByName(t.Context(), "messageNestingDepthRef", &correlationKey, map[string]any{
 		"rejectedPayload": "must-not-propagate",
-	}))
+	})
+	require.NoError(t, err)
+	assert.Equal(t, PublishMessageResult{
+		ProcessInstanceKey: subProcessChild.ProcessInstance().Key,
+		Outcome:            PublishMessageOutcomeCorrelated,
+	}, result, "the result leads the publisher to the instance with the incident")
 
 	incident := waitForNestingDepthIncident(t, engine, store, 5*time.Second)
 	assertNestingDepthIncident(t, engine, store, incident, maxNestingDepth)

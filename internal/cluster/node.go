@@ -1257,9 +1257,11 @@ func (node *ZenNode) ResolveIncident(ctx context.Context, key int64, retries *in
 	return nil
 }
 
-func (node *ZenNode) PublishMessage(ctx context.Context, name string, correlationKey *string, variables map[string]any) error {
+// PublishMessage publishes a message on the leader of the partition which holds its subscription. The response
+// names the process instance the message started or reached.
+func (node *ZenNode) PublishMessage(ctx context.Context, name string, correlationKey *string, variables map[string]any) (*proto.PublishMessageResponse, error) {
 	if err := node.rejectIfRestoring(); err != nil {
-		return err
+		return nil, err
 	}
 	if correlationKey == nil {
 		return node.publishDefinitionMessageByName(ctx, name, variables)
@@ -1267,11 +1269,11 @@ func (node *ZenNode) PublishMessage(ctx context.Context, name string, correlatio
 	return node.publishCorrelatedMessageByName(ctx, name, *correlationKey, variables)
 }
 
-func (node *ZenNode) publishCorrelatedMessageByName(ctx context.Context, name string, correlationKey string, variables map[string]any) error {
+func (node *ZenNode) publishCorrelatedMessageByName(ctx context.Context, name string, correlationKey string, variables map[string]any) (*proto.PublishMessageResponse, error) {
 	partitionId := node.store.ClusterState().GetPartitionIdForMessageSubscriptionPointer(name, correlationKey)
 	partitionNode := node.controller.InitializedPartition(ctx, partitionId)
 	if partitionNode == nil {
-		return zenerr.Unavailable(fmt.Errorf("partition %d not available for correlation key %s", partitionId, correlationKey))
+		return nil, zenerr.Unavailable(fmt.Errorf("partition %d not available for correlation key %s", partitionId, correlationKey))
 	}
 	msPointer, err := partitionNode.DB.FindActiveMessageSubscriptionPointer(
 		ctx,
@@ -1284,49 +1286,49 @@ func (node *ZenNode) publishCorrelatedMessageByName(ctx context.Context, name st
 				"no instance-level message subscription for name=%q correlationKey=%q; falling back to definition-level start (correlationKey ignored)",
 				name, correlationKey,
 			))
-			err = node.publishDefinitionMessageByName(ctx, name, variables)
+			resp, err := node.publishDefinitionMessageByName(ctx, name, variables)
 			if err != nil {
 				if zerr, ok := errors.AsType[*zenerr.ZenError](err); ok && zerr.Code == zenerr.NotFoundCode {
-					return zenerr.NotFound(fmt.Errorf("no active message subscription found for name %q (and correlationKey %q)", name, correlationKey))
+					return nil, zenerr.NotFound(fmt.Errorf("no active message subscription found for name %q (and correlationKey %q)", name, correlationKey))
 				}
-				return fmt.Errorf("failed to publish message with name %q (and correlationKey %q): %w", name, correlationKey, err)
+				return nil, fmt.Errorf("failed to publish message with name %q (and correlationKey %q): %w", name, correlationKey, err)
 			}
-			return nil
+			return resp, nil
 		}
-		return partition.Failure(fmt.Errorf("failed to find message subscription for name %q and correlationKey %q: %w", name, correlationKey, err))
+		return nil, partition.Failure(fmt.Errorf("failed to find message subscription for name %q and correlationKey %q: %w", name, correlationKey, err))
 	}
 
 	return node.publishMessageBySubscriptionKey(ctx, msPointer.MessageSubscriptionKey, variables)
 }
 
-func (node *ZenNode) publishDefinitionMessageByName(ctx context.Context, name string, variables map[string]any) error {
+func (node *ZenNode) publishDefinitionMessageByName(ctx context.Context, name string, variables map[string]any) (*proto.PublishMessageResponse, error) {
 	const definitionCorrelationKey = ""
 	partitionId := node.store.ClusterState().GetPartitionIdForMessageSubscriptionPointer(name, definitionCorrelationKey)
 	partitionNode := node.controller.InitializedPartition(ctx, partitionId)
 	if partitionNode == nil {
-		return zenerr.Unavailable(fmt.Errorf("partition %d not available for definition-level message %q", partitionId, name))
+		return nil, zenerr.Unavailable(fmt.Errorf("partition %d not available for definition-level message %q", partitionId, name))
 	}
 
 	msPointer, err := partitionNode.DB.FindActiveMessageSubscriptionPointer(ctx, name, definitionCorrelationKey)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			return zenerr.NotFound(fmt.Errorf("no active definition-level message subscription found for name %q", name))
+			return nil, zenerr.NotFound(fmt.Errorf("no active definition-level message subscription found for name %q", name))
 		}
-		return partition.Failure(fmt.Errorf("failed to find definition-level message subscription for name %q: %w", name, err))
+		return nil, partition.Failure(fmt.Errorf("failed to find definition-level message subscription for name %q: %w", name, err))
 	}
 	return node.publishMessageBySubscriptionKey(ctx, msPointer.MessageSubscriptionKey, variables)
 }
 
-func (node *ZenNode) publishMessageBySubscriptionKey(ctx context.Context, messageSubscriptionKey int64, variables map[string]any) error {
+func (node *ZenNode) publishMessageBySubscriptionKey(ctx context.Context, messageSubscriptionKey int64, variables map[string]any) (*proto.PublishMessageResponse, error) {
 	partitionId := zenflake.GetPartitionId(messageSubscriptionKey)
 	partitionClient, err := node.client.PartitionLeader(partitionId)
 	if err != nil {
-		return routingFailure(fmt.Errorf("failed to get partition leader: %w", err))
+		return nil, routingFailure(fmt.Errorf("failed to get partition leader: %w", err))
 	}
 
 	vars, err := json.Marshal(variables)
 	if err != nil {
-		return zenerr.TechnicalError(fmt.Errorf("failed to marshal variables: %w", err))
+		return nil, zenerr.TechnicalError(fmt.Errorf("failed to marshal variables: %w", err))
 	}
 
 	var historyTTL *int64
@@ -1341,13 +1343,13 @@ func (node *ZenNode) publishMessageBySubscriptionKey(ctx context.Context, messag
 		HistoryTTL: historyTTL,
 	})
 	if err != nil {
-		return callFailure(ctx, fmt.Errorf("client call to publish message failed: %w", err))
+		return nil, callFailure(ctx, fmt.Errorf("client call to publish message failed: %w", err))
 	}
 	if resp.Error != nil {
-		return zenerr.ToZenError(resp.Error, fmt.Errorf("client call to publish message failed"))
+		return nil, zenerr.ToZenError(resp.Error, fmt.Errorf("client call to publish message failed"))
 	}
 
-	return nil
+	return resp, nil
 }
 
 // GetProcessDefinitions does not have to go through the grpc as all partitions should have the same definitions so it can just read it from any of its partitions

@@ -414,7 +414,7 @@ func TestCallActivityCancelsOnInterruptingBoundaryEvent(t *testing.T) {
 	assert.NoError(t, err)
 	foundChildInstance := findChildCallActivityInstance(t, instance.ProcessInstance().Key)
 	variables := map[string]interface{}{"payload": "message payload"}
-	err = bpmnEngine.PublishMessageByName(t.Context(), "simple-boundary", &randomCorellationKey, variables)
+	_, err = bpmnEngine.PublishMessageByName(t.Context(), "simple-boundary", &randomCorellationKey, variables)
 	assert.NoError(t, err)
 	subscriptions, err := bpmnEngine.persistence.FindProcessInstanceMessageSubscriptions(t.Context(), instance.ProcessInstance().Key, runtime.ActivityStateActive)
 	assert.NoError(t, err)
@@ -450,7 +450,7 @@ func TestCallActivityCorrelateBoundaryEvent(t *testing.T) {
 	variables := map[string]interface{}{"payload": "message payload"}
 	correlationKey := new(string)
 	*correlationKey = "message-boundary-event-interruptingCorrelationKey"
-	err = bpmnEngine.PublishMessageByName(t.Context(), "simple-boundary", correlationKey, variables)
+	_, err = bpmnEngine.PublishMessageByName(t.Context(), "simple-boundary", correlationKey, variables)
 	assert.NoError(t, err)
 	waitForProcessCompletion(t, instance.ProcessInstance().Key, 2*time.Second, 50*time.Millisecond)
 	subscriptions, err := bpmnEngine.persistence.FindProcessInstanceMessageSubscriptions(t.Context(), foundChildInstance.ProcessInstance().Key, runtime.ActivityStateActive)
@@ -539,7 +539,7 @@ func TestSubProcessCancelsOnInterruptingBoundaryEvent(t *testing.T) {
 	variables := map[string]interface{}{"payload": "message payload"}
 	correlationKey := new(string)
 	*correlationKey = "testMessage"
-	err = bpmnEngine.PublishMessageByName(t.Context(), "OuterTestMessage", correlationKey, variables)
+	_, err = bpmnEngine.PublishMessageByName(t.Context(), "OuterTestMessage", correlationKey, variables)
 	assert.NoError(t, err)
 	subscriptions, err := bpmnEngine.persistence.FindProcessInstanceMessageSubscriptions(t.Context(), instance.ProcessInstance().Key, runtime.ActivityStateActive)
 	assert.NoError(t, err)
@@ -571,7 +571,7 @@ func TestSubProcessCorrelateBoundaryEvent(t *testing.T) {
 	variables := map[string]interface{}{"payload": "message payload"}
 	correlationKey := new(string)
 	*correlationKey = "testMessage"
-	err = bpmnEngine.PublishMessageByName(t.Context(), "InnerTestMessage", correlationKey, variables)
+	_, err = bpmnEngine.PublishMessageByName(t.Context(), "InnerTestMessage", correlationKey, variables)
 	assert.NoError(t, err)
 	waitForProcessCompletion(t, instance.ProcessInstance().Key, 2*time.Second, 50*time.Millisecond)
 	subscriptions, err := bpmnEngine.persistence.FindProcessInstanceMessageSubscriptions(t.Context(), foundChildInstance.ProcessInstance().Key, runtime.ActivityStateActive)
@@ -603,7 +603,7 @@ func TestMultiInstanceSubprocessCancelsOnInterruptingBoundaryEvent(t *testing.T)
 	variables := map[string]interface{}{"payload": "message payload"}
 	correlationKey := new(string)
 	*correlationKey = "1234"
-	err = bpmnEngine.PublishMessageByName(t.Context(), "boundary message", correlationKey, variables)
+	_, err = bpmnEngine.PublishMessageByName(t.Context(), "boundary message", correlationKey, variables)
 	assert.NoError(t, err)
 	require.Eventually(t, func() bool {
 		pi, piErr := bpmnEngine.persistence.FindProcessInstanceByKey(t.Context(), instance.ProcessInstance().Key)
@@ -750,7 +750,7 @@ func TestReceiveTaskMessageUsesInputMappedCorrelationKey(t *testing.T) {
 	require.NoError(t, err)
 
 	correlationKey := "receive-correlation-key"
-	err = bpmnEngine.PublishMessageByName(t.Context(), "shared receive boundary message", &correlationKey, map[string]any{"approved": true})
+	_, err = bpmnEngine.PublishMessageByName(t.Context(), "shared receive boundary message", &correlationKey, map[string]any{"approved": true})
 	require.NoError(t, err)
 
 	assert.Equal(t, true, instance.ProcessInstance().VariableHolder.GetLocalVariable("approved"))
@@ -778,7 +778,7 @@ func TestReceiveTaskBoundaryMessageWithSameNameUsesCorrelationKey(t *testing.T) 
 	}, 2*time.Second, 50*time.Millisecond)
 	boundaryCorrelationKey := new(string)
 	*boundaryCorrelationKey = "boundary-correlation-key"
-	err = bpmnEngine.PublishMessageByName(t.Context(), "shared receive boundary message", boundaryCorrelationKey, nil)
+	_, err = bpmnEngine.PublishMessageByName(t.Context(), "shared receive boundary message", boundaryCorrelationKey, nil)
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
 		processInstance, findErr := engineStorage.FindProcessInstanceByKey(t.Context(), instance.ProcessInstance().Key)
@@ -1157,7 +1157,7 @@ func TestMultiInstanceSubProcessCorrelateBoundaryEvent(t *testing.T) {
 	correlationKey := "1234"
 	// Retry until the subscription is persisted and the publish succeeds
 	require.Eventually(t, func() bool {
-		return bpmnEngine.PublishMessageByName(t.Context(), "Event_1r7iviyMessage", &correlationKey, variables) == nil
+		return publishError(bpmnEngine.PublishMessageByName(t.Context(), "Event_1r7iviyMessage", &correlationKey, variables)) == nil
 	}, 2*time.Second, 50*time.Millisecond)
 	// Find the multi-instance wrapper so we can scope sub-process searches to this test
 	var foundMultiInstance runtime.MultiInstanceInstance
@@ -1185,7 +1185,7 @@ func TestMultiInstanceSubProcessCorrelateBoundaryEvent(t *testing.T) {
 	correlationKey = "1234"
 	// Retry until the next subscription is persisted and the publish succeeds
 	require.Eventually(t, func() bool {
-		return bpmnEngine.PublishMessageByName(t.Context(), "Event_1r7iviyMessage", &correlationKey, variables) == nil
+		return publishError(bpmnEngine.PublishMessageByName(t.Context(), "Event_1r7iviyMessage", &correlationKey, variables)) == nil
 	}, 2*time.Second, 50*time.Millisecond)
 	assert.Eventually(t, func() bool {
 		pi, piErr := bpmnEngine.persistence.FindProcessInstanceByKey(t.Context(), instance.ProcessInstance().Key)
@@ -1270,7 +1270,7 @@ func TestMultiInstanceParallelSubProcessCorrelateBoundaryEventFailsToCreateParal
 	correlationKey := "1324"
 	// Retry until the subscription is persisted and the publish succeeds
 	require.Eventually(t, func() bool {
-		return bpmnEngine.PublishMessageByName(t.Context(), "Event_0g0g0nbMessage", &correlationKey, variables) == nil
+		return publishError(bpmnEngine.PublishMessageByName(t.Context(), "Event_0g0g0nbMessage", &correlationKey, variables)) == nil
 	}, 2*time.Second, 50*time.Millisecond)
 	var foundChildInstance runtime.ProcessInstance
 	assert.Eventually(t, func() bool {
@@ -1326,7 +1326,7 @@ func completeMultiInstanceReceiveTaskByName(t *testing.T, items []string) {
 	for _, item := range items {
 		correlationKey := item
 		require.Eventually(t, func() bool {
-			err := bpmnEngine.PublishMessageByName(t.Context(), "receive task message", &correlationKey, map[string]interface{}{
+			_, err := bpmnEngine.PublishMessageByName(t.Context(), "receive task message", &correlationKey, map[string]interface{}{
 				"testJobOutput": item + "newVal",
 			})
 			return err == nil
@@ -1350,7 +1350,7 @@ func completeMultiInstanceReceiveTaskBySubscription(t *testing.T, items []string
 			}
 			return false
 		}, 2*time.Second, 50*time.Millisecond)
-		err := bpmnEngine.PublishMessage(t.Context(), target, map[string]interface{}{
+		_, err := bpmnEngine.PublishMessage(t.Context(), target, map[string]interface{}{
 			"testJobOutput": item + "newVal",
 		})
 		assert.NoError(t, err)

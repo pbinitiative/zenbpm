@@ -48,16 +48,18 @@ type startEventInstanceCreationTrigger struct {
 //  5. re-creates a fresh subscription/timer (Active/Created state) for the same start event so that the next event can fire another process instance,
 //  6. flushes the batch (so that even if instance creation later fails the trigger is not re-fired and the renewal is persisted), and
 //  7. creates the new process instance.
-func (engine *Engine) handleStartEventInstanceCreation(ctx context.Context, t startEventInstanceCreationTrigger) error {
+//
+// It returns the created instance, or nil when the trigger was already consumed and nothing was started.
+func (engine *Engine) handleStartEventInstanceCreation(ctx context.Context, t startEventInstanceCreationTrigger) (runtime.ProcessInstance, error) {
 	engine.runningInstances.lockInstance(t.triggerKey)
 	defer engine.runningInstances.unlockInstance(t.triggerKey)
 
 	skip, err := t.refresh(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if skip {
-		return nil
+		return nil, nil
 	}
 
 	// Look up the process definition + start event so we can evaluate the output mapping and renew the
@@ -65,7 +67,7 @@ func (engine *Engine) handleStartEventInstanceCreation(ctx context.Context, t st
 	// trigger pointing at a missing definition/element does not get re-fired forever.
 	consumed, err := engine.consumeStartEventTrigger(ctx, t)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// NOTE: from this point on the original trigger has been persisted as "consumed" and the renewed
@@ -74,17 +76,17 @@ func (engine *Engine) handleStartEventInstanceCreation(ctx context.Context, t st
 	// back — re-firing the trigger would risk duplicate process instances. Callers (REST/gRPC) will
 	// surface the error to the client even though the subscription/timer state has advanced.
 	if consumed.definitionErr != nil {
-		return errors.Join(newEngineErrorf("no process definition with key %d", t.processDefinitionKey), consumed.definitionErr)
+		return nil, errors.Join(newEngineErrorf("no process definition with key %d", t.processDefinitionKey), consumed.definitionErr)
 	}
 	if consumed.startEvent == nil {
-		return fmt.Errorf("failed to find start event %q on process definition %d", t.elementId, t.processDefinitionKey)
+		return nil, fmt.Errorf("failed to find start event %q on process definition %d", t.elementId, t.processDefinitionKey)
 	}
 
-	if _, err := engine.CreateInstanceWithStartingElements(ctx, t.processDefinitionKey, []string{t.elementId}, consumed.instanceVariables, nil); err != nil {
-		return fmt.Errorf("failed to create process instance for start event %s of definition %d: %w", t.elementId, t.processDefinitionKey, err)
+	instance, err := engine.CreateInstanceWithStartingElements(ctx, t.processDefinitionKey, []string{t.elementId}, consumed.instanceVariables, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create process instance for start event %s of definition %d: %w", t.elementId, t.processDefinitionKey, err)
 	}
-
-	return nil
+	return instance, nil
 }
 
 // consumedStartEventTrigger is what the instance a consumed trigger starts is
@@ -225,7 +227,8 @@ func findStartEventById(process *bpmn20.TProcess, id string) *bpmn20.TStartEvent
 // publishMessageOnInstanceCreation activates a (definition-level) message subscription that creates a new
 // process instance. It routes to the instantiating receive task path when the subscription belongs to a
 // receive task marked with instantiate="true", otherwise it activates a message start event.
-func (engine *Engine) publishMessageOnInstanceCreation(ctx context.Context, message *runtime.DefinitionMessageSubscription, variables map[string]any) error {
+// It returns the created instance, or nil when a concurrent publisher consumed the subscription first.
+func (engine *Engine) publishMessageOnInstanceCreation(ctx context.Context, message *runtime.DefinitionMessageSubscription, variables map[string]any) (runtime.ProcessInstance, error) {
 	processDefinition, err := engine.persistence.FindProcessDefinitionByKey(ctx, message.ProcessDefinitionKey)
 	if err != nil {
 		engine.logger.Warn("failed to load process definition while routing definition message subscription; treating as message start event",
@@ -277,7 +280,7 @@ func (engine *Engine) publishMessageOnInstanceCreation(ctx context.Context, mess
 // registering a fresh timer for follow-up firings and creating a new process instance.
 func (engine *Engine) processTimerTriggerOnInstanceCreation(ctx context.Context, timer runtime.Timer) (*runtime.ProcessInstance, []runtime.ExecutionToken, error) {
 	current := timer
-	err := engine.handleStartEventInstanceCreation(ctx, startEventInstanceCreationTrigger{
+	_, err := engine.handleStartEventInstanceCreation(ctx, startEventInstanceCreationTrigger{
 		triggerKey:                timer.Key,
 		processDefinitionKey:      timer.ProcessDefinitionKey,
 		elementId:                 timer.ElementId,

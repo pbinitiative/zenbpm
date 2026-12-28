@@ -510,7 +510,7 @@ func TestEventBasedGatewaySelectsMessagePath(t *testing.T) {
 	// when
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "message" {
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 		}
 	}

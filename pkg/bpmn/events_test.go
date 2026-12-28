@@ -42,7 +42,7 @@ func TestIntermediateCatchEventReceivedMessageCompletesTheInstance(t *testing.T)
 	// when
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "globalMsgRef" {
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 		}
 	}
@@ -107,7 +107,7 @@ func TestReceiveTaskOutputMappingUsesInputSnapshotFromSubscriptionCreation(t *te
 		return
 	}
 
-	err = bpmnEngine.PublishMessage(t.Context(), subscription, nil)
+	_, err = bpmnEngine.PublishMessage(t.Context(), subscription, nil)
 	assert.NoError(t, err)
 
 	updatedInstance, err := engineStorage.FindProcessInstanceByKey(t.Context(), pi.ProcessInstance().Key)
@@ -130,7 +130,7 @@ func TestIntermediateMessageCatchEventCompletedAt(t *testing.T) {
 	before := time.Now()
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "globalMsgRef" {
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 		}
 	}
@@ -193,9 +193,9 @@ func TestIntermediateCatchEventMultipleInstancesWithSameMessageAndKey(t *testing
 
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "globalMsgRef" {
-			err := bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err := bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.Error(t, err)
 		}
 	}
@@ -218,7 +218,7 @@ func TestIntermediateCatchEventMultipleInstancesWithSameMessageAndKey(t *testing
 
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "globalMsgRef" && message.MessageSubscription().State == runtime.ActivityStateActive {
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 		}
 	}
@@ -248,7 +248,7 @@ func TestHavingIntermediateCatchEventAndServiceTaskInParallelTheProcessStateIsMa
 
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "event-1" {
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 		}
 	}
@@ -279,7 +279,7 @@ func TestMultipleIntermediateCatchEventsPossible(t *testing.T) {
 
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "msg-event-2" {
-			err := bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err := bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 		}
 	}
@@ -303,21 +303,21 @@ func TestMultipleIntermediateCatchEventsImplicitForkAndMergedCOMPLETED(t *testin
 
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "msg-event-1" {
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 		}
 	}
 
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "msg-event-2" {
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 		}
 	}
 
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "msg-event-3" {
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 		}
 	}
@@ -338,7 +338,7 @@ func TestMultipleIntermediateCatchEventsImplicitForkAndMergedACTIVE(t *testing.T
 
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "msg-event-2" {
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 		}
 	}
@@ -360,7 +360,7 @@ func TestMultipleIntermediateCatchEventsImplicitForkAndParallelGatewayCOMPLETED(
 		if message.MessageSubscription().State != runtime.ActivityStateActive {
 			continue
 		}
-		err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+		_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 		assert.NoError(t, err)
 	}
 
@@ -368,7 +368,7 @@ func TestMultipleIntermediateCatchEventsImplicitForkAndParallelGatewayCOMPLETED(
 		if message.MessageSubscription().State != runtime.ActivityStateActive {
 			continue
 		}
-		err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+		_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 		assert.NoError(t, err)
 	}
 
@@ -376,7 +376,7 @@ func TestMultipleIntermediateCatchEventsImplicitForkAndParallelGatewayCOMPLETED(
 		if message.MessageSubscription().State != runtime.ActivityStateActive {
 			continue
 		}
-		err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+		_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 		assert.NoError(t, err)
 	}
 
@@ -397,7 +397,7 @@ func TestMultipleIntermediateCatchEventsImplicitForkAndParallelGatewayACTIVE(t *
 
 	// when
 	for _, message := range engineStorage.MessageSubscriptions {
-		err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+		_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 		assert.NoError(t, err)
 	}
 
@@ -416,20 +416,20 @@ func TestMultipleIntermediateCatchEventsImplicitForkAndExclusiveGatewayCOMPLETED
 	// when
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "msg-event-1" {
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 		}
 	}
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "msg-event-2" {
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 		}
 	}
 
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "msg-event-3" {
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 		}
 	}
@@ -452,7 +452,7 @@ func TestMultipleIntermediateCatchEventsImplicitForkAndExclusiveGatewayACTIVE(t 
 	// when
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "msg-event-2" {
-			err := bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err := bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 		}
 	}
@@ -475,7 +475,7 @@ func TestPublishingARandomMessageDoesNoHarm(t *testing.T) {
 	// when
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "random-message" {
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 		}
 	}
@@ -500,7 +500,7 @@ func TestEventBasedGatewayCatchFlowAndEventCompletedAt(t *testing.T) {
 	before := time.Now()
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "message" {
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 		}
 	}
@@ -548,7 +548,7 @@ func TestEventBasedGatewayJustFiresOneEventAndInstanceCOMPLETED(t *testing.T) {
 	// when
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "msg-b" {
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 		}
 	}
@@ -573,7 +573,7 @@ func TestIntermediateMessageCatchEventPublishesVariablesIntoInstance(t *testing.
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "msg" {
 			vars := map[string]interface{}{"foo": "bar"}
-			err = bpmnEngine.PublishMessage(t.Context(), message, vars)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, vars)
 			assert.NoError(t, err)
 		}
 	}
@@ -597,7 +597,7 @@ func TestIntermediateMessageCatchEventOutputMappingReturnsEmpty(t *testing.T) {
 	// when
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "msg" && message.MessageSubscription().State == runtime.ActivityStateActive {
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 		}
 	}
@@ -643,7 +643,7 @@ func TestInterruptingBoundaryEventMessageCatchTriggered(t *testing.T) {
 
 	// when
 	variables := map[string]interface{}{"payload": "message payload"}
-	err = bpmnEngine.PublishMessageByName(t.Context(), "simple-boundary", &randomCorellationKey, variables)
+	_, err = bpmnEngine.PublishMessageByName(t.Context(), "simple-boundary", &randomCorellationKey, variables)
 	assert.NoError(t, err)
 
 	// then
@@ -669,7 +669,7 @@ func TestInterruptingBoundaryMessageEventCompletedAt(t *testing.T) {
 
 	before := time.Now()
 	ck := "message-boundary-event-interruptingCorrelationKey"
-	err = bpmnEngine.PublishMessageByName(t.Context(), "simple-boundary", &ck,
+	_, err = bpmnEngine.PublishMessageByName(t.Context(), "simple-boundary", &ck,
 		map[string]interface{}{"payload": "message payload"})
 	assert.NoError(t, err)
 	after := time.Now()
@@ -720,15 +720,15 @@ func TestNoninterruptingBoundaryEventMessageCatchTriggered(t *testing.T) {
 
 	// when
 	variables := map[string]interface{}{"payload": "message payload"}
-	err = bpmnEngine.PublishMessageByName(t.Context(), "simple-boundary", &randomCorellationKey, variables)
+	_, err = bpmnEngine.PublishMessageByName(t.Context(), "simple-boundary", &randomCorellationKey, variables)
 	assert.NoError(t, err)
 
 	variables = map[string]interface{}{"payload": "message payload"}
-	err = bpmnEngine.PublishMessageByName(t.Context(), "simple-boundary", &randomCorellationKey, variables)
+	_, err = bpmnEngine.PublishMessageByName(t.Context(), "simple-boundary", &randomCorellationKey, variables)
 	assert.NoError(t, err)
 
 	variables = map[string]interface{}{"payload": "message payload"}
-	err = bpmnEngine.PublishMessageByName(t.Context(), "simple-boundary", &randomCorellationKey, variables)
+	_, err = bpmnEngine.PublishMessageByName(t.Context(), "simple-boundary", &randomCorellationKey, variables)
 	assert.NoError(t, err)
 
 	// then
@@ -811,7 +811,7 @@ func TestMessageEventMultiInstanceBusinessRule(t *testing.T) {
 	count := 0
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "boundary message" {
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 			count++
 		}
@@ -856,7 +856,7 @@ func TestMessageEventMultiInstanceParallelBusinessRule(t *testing.T) {
 	count := 0
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "boundary message" {
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 			count++
 		}
@@ -919,7 +919,7 @@ func TestMessageEventMultiInstance(t *testing.T) {
 			count := 0
 			for _, message := range engineStorage.MessageSubscriptions {
 				if message.MessageSubscription().Name == "boundary message" && message.MessageSubscription().State == runtime.ActivityStateActive {
-					err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+					_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 					assert.NoError(t, err)
 					count++
 				}
@@ -966,7 +966,7 @@ func TestMessageEventMultiInstanceCallActivity(t *testing.T) {
 	count := 0
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "boundary message" {
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 			count++
 		}
@@ -1012,7 +1012,7 @@ func TestMessageEventMultiInstanceParallelCallActivity(t *testing.T) {
 	count := 0
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "boundary message" {
-			err = bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err = bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 			count++
 		}

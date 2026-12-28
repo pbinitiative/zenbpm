@@ -273,7 +273,7 @@ func TestInterruptingEventSubProcessTerminatesTheWaitingStartListenerJob(t *test
 	require.NoError(t, err)
 	job := requireSinglePendingJob(t, store, instance.ProcessInstance().Key)
 
-	require.NoError(t, engine.PublishMessageByName(t.Context(), "start-listener-esp-message", new("esp-1"), nil))
+	require.NoError(t, publishError(engine.PublishMessageByName(t.Context(), "start-listener-esp-message", new("esp-1"), nil)))
 
 	waitForInstanceState(t, engine, store, instance, runtime.ActivityStateCompleted)
 	assert.Equal(t, runtime.ActivityStateTerminated, reloadJob(t, store, job.Key).State)
@@ -303,7 +303,7 @@ func TestMessageStartEventWithListenerWaitsBehindItsJob(t *testing.T) {
 	require.NoError(t, engine.RegisterProcessDefinitionSubscriptions(t.Context(), definition.Key))
 
 	// the called process is not deployed: nothing behind the start event runs inside the publish
-	require.NoError(t, engine.PublishMessageByName(t.Context(), "start-listener-message", nil, map[string]any{"orderId": "order-1"}))
+	require.NoError(t, publishError(engine.PublishMessageByName(t.Context(), "start-listener-message", nil, map[string]any{"orderId": "order-1"})))
 
 	jobs, err := engine.persistence.FindActiveJobsByType(t.Context(), "start-listener-message-job")
 	require.NoError(t, err)
@@ -417,7 +417,7 @@ func TestEnteringAProcessElsewhereRunsNoListener(t *testing.T) {
 		definition := loadListenerFixture(t, engine, "start-listener-entries.bpmn")
 		require.NoError(t, engine.RegisterProcessDefinitionSubscriptions(t.Context(), definition.Key))
 
-		require.NoError(t, engine.PublishMessageByName(t.Context(), "start-listener-entries-message", nil, nil))
+		require.NoError(t, publishError(engine.PublishMessageByName(t.Context(), "start-listener-entries-message", nil, nil)))
 
 		assert.Equal(t, map[string]int{"entries-first-job": 0, "entries-second-job": 0, "entries-work": 2}, waitForEntriesJobs(t, engine),
 			"the instance starts at the receive task, and no start event listener ran")

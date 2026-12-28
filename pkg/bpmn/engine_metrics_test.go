@@ -49,6 +49,23 @@ func TestRecordMessageCorrelationFailure(t *testing.T) {
 	assert.Equal(t, int64(2), counterValue(t, reader, "message_correlation_failed"))
 }
 
+// TestAMessageWhichReachedNothingIsNotCountedAsCorrelated publishes twice on
+// one subscription: the second publication finds it consumed.
+func TestAMessageWhichReachedNothingIsNotCountedAsCorrelated(t *testing.T) {
+	metered, reader := newMetricsTestEngine(t)
+	_, engine := startPublishResultEngine(t)
+	engine.metrics = metered.metrics
+	def, err := engine.LoadFromFile(t.Context(), "./test-cases/process_definition_start_event/message-start-event-process.bpmn")
+	require.NoError(t, err)
+	require.NoError(t, engine.RegisterProcessDefinitionSubscriptions(t.Context(), def.Key))
+	subscription, err := engine.persistence.FindMessageSubscriptionByName(t.Context(), "messageStartEventProcessRef", nil, bpmnruntime.ActivityStateActive)
+	require.NoError(t, err)
+
+	assertOnlyTheFirstPublicationNamesAnInstance(t, engine, subscription, PublishMessageOutcomeStarted)
+
+	assert.Equal(t, int64(1), counterValue(t, reader, "messages_correlated"))
+}
+
 func TestMetricRecordersAreNilSafe(t *testing.T) {
 	ctx := t.Context()
 	for _, engine := range []*Engine{{}, {metrics: &otelPkg.EngineMetrics{}}} {

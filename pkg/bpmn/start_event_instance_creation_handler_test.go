@@ -40,7 +40,7 @@ func TestPublishMessageOnInstanceCreation_RenewsDefinitionSubscription(t *testin
 	originalKey := subsBefore[0].MessageSubscription().Key
 
 	// First publish: should consume the original sub and create a fresh Active one.
-	require.NoError(t, engine.PublishMessageByName(t.Context(), "messageStartEventProcessRef", nil, nil))
+	require.NoError(t, publishError(engine.PublishMessageByName(t.Context(), "messageStartEventProcessRef", nil, nil)))
 
 	subsAfterFirst := definitionMessageSubscriptionsForDefinition(store, def.Key)
 	assert.Len(t, subsAfterFirst, 2, "the consumed sub must remain (Completed) and a fresh Active sub must be created")
@@ -63,7 +63,7 @@ func TestPublishMessageOnInstanceCreation_RenewsDefinitionSubscription(t *testin
 	assert.Equal(t, "messageStartEventProcessRef", active.MessageSubscription().Name)
 
 	// Second publish: should consume the renewed sub and trigger a second instance.
-	require.NoError(t, engine.PublishMessageByName(t.Context(), "messageStartEventProcessRef", nil, nil))
+	require.NoError(t, publishError(engine.PublishMessageByName(t.Context(), "messageStartEventProcessRef", nil, nil)))
 
 	activeInstances := 0
 	for _, pi := range store.ProcessInstances {
@@ -179,7 +179,7 @@ func TestPublishMessageOnInstanceCreation_FailedOutputMappingKeepsSubscriptionAc
 	require.Len(t, subsBefore, 1)
 	originalKey := subsBefore[0].MessageSubscription().Key
 
-	err = engine.PublishMessageByName(t.Context(), "messageStartEventProcessRef", nil, map[string]any{"payload": "kept"})
+	_, err = engine.PublishMessageByName(t.Context(), "messageStartEventProcessRef", nil, map[string]any{"payload": "kept"})
 	require.Error(t, err, "an unevaluatable start-event output mapping must surface to the publisher")
 	assert.ErrorContains(t, err, "failed to apply output mappings")
 
@@ -215,7 +215,7 @@ func TestHandleStartEventInstanceCreation_SkipRefreshSkipsRenewal(t *testing.T) 
 	require.Len(t, subsBefore, 1)
 
 	markCalled := false
-	err = engine.handleStartEventInstanceCreation(t.Context(), startEventInstanceCreationTrigger{
+	_, err = engine.handleStartEventInstanceCreation(t.Context(), startEventInstanceCreationTrigger{
 		triggerKey:           subsBefore[0].MessageSubscription().Key,
 		processDefinitionKey: def.Key,
 		elementId:            subsBefore[0].MessageSubscription().ElementId,

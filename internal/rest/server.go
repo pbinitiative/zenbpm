@@ -419,10 +419,18 @@ func (s *Server) EvaluateDecision(ctx context.Context, request public.EvaluateDe
 		return public.EvaluateDecision500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
 	}
 
-	var decisionOutput any
-	err = json.Unmarshal(result.GetDecisionOutput(), &decisionOutput)
+	evaluatedResult, err := toEvaluatedDRDResult(result)
 	if err != nil {
 		return public.EvaluateDecision500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
+	}
+	return public.EvaluateDecision200JSONResponse(evaluatedResult), nil
+}
+
+func toEvaluatedDRDResult(result *proto.EvaluatedDRDResult) (public.EvaluatedDRDResult, error) {
+	var decisionOutput any
+	err := json.Unmarshal(result.GetDecisionOutput(), &decisionOutput)
+	if err != nil {
+		return public.EvaluatedDRDResult{}, err
 	}
 
 	evaluatedDecisions := make([]public.EvaluatedDecisionResult, 0, len(result.GetEvaluatedDecisions()))
@@ -440,7 +448,7 @@ func (s *Server) EvaluateDecision(ctx context.Context, request public.EvaluateDe
 				}
 				err = json.Unmarshal(evaluatedOutput.GetOutputValue(), &resultEvaluatedOutput.OutputValue)
 				if err != nil {
-					return public.EvaluateDecision500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
+					return public.EvaluatedDRDResult{}, err
 				}
 				evaluatedOutputs = append(evaluatedOutputs, resultEvaluatedOutput)
 			}
@@ -453,10 +461,9 @@ func (s *Server) EvaluateDecision(ctx context.Context, request public.EvaluateDe
 			matchedRules = append(matchedRules, resultMatchedRule)
 		}
 
-		resultDecisionOutput := make(map[string]any)
-		err = json.Unmarshal(result.GetDecisionOutput(), &resultDecisionOutput)
+		resultDecisionOutput, err := toDecisionOutput(evaluatedDecision)
 		if err != nil {
-			return public.EvaluateDecision500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
+			return public.EvaluatedDRDResult{}, err
 		}
 
 		evaluatedInputs := make([]public.EvaluatedDecisionInput, 0, len(evaluatedDecision.GetEvaluatedInputs()))
@@ -468,7 +475,7 @@ func (s *Server) EvaluateDecision(ctx context.Context, request public.EvaluateDe
 			}
 			err = json.Unmarshal(evaluatedInput.GetInputValue(), &resultEvaluatedInput.InputValue)
 			if err != nil {
-				return public.EvaluateDecision500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
+				return public.EvaluatedDRDResult{}, err
 			}
 			evaluatedInputs = append(evaluatedInputs, resultEvaluatedInput)
 		}
@@ -486,11 +493,26 @@ func (s *Server) EvaluateDecision(ctx context.Context, request public.EvaluateDe
 		})
 	}
 
-	return public.EvaluateDecision200JSONResponse{
+	return public.EvaluatedDRDResult{
 		DecisionInstanceKey: result.GetDecisionInstanceKey(),
 		DecisionOutput:      decisionOutput,
 		EvaluatedDecisions:  evaluatedDecisions,
 	}, nil
+}
+
+// toDecisionOutput takes the output out from under the decision id, which is how a partition sends it.
+// A null in place of the keyed output is a decision that produced none. An output without the id is an error.
+func toDecisionOutput(evaluatedDecision *proto.EvaluatedDecisionResult) (any, error) {
+	var keyedOutput map[string]any
+	err := json.Unmarshal(evaluatedDecision.GetDecisionOutput(), &keyedOutput)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the output of decision %s: %w", evaluatedDecision.GetDecisionId(), err)
+	}
+	decisionOutput, ok := keyedOutput[evaluatedDecision.GetDecisionId()]
+	if !ok && keyedOutput != nil {
+		return nil, fmt.Errorf("the output of decision %s is not keyed by its id", evaluatedDecision.GetDecisionId())
+	}
+	return decisionOutput, nil
 }
 
 func (s *Server) GetDecisionInstances(ctx context.Context, request public.GetDecisionInstancesRequestObject) (public.GetDecisionInstancesResponseObject, error) {

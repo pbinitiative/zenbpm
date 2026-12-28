@@ -34,7 +34,7 @@ func getDecisionInstance(t testing.TB, key int64) zenclient.DecisionInstanceDeta
 				DoOk()
 
 			require.NoError(t, err)
-			assertMatchesDecisionInstanceDetailSchema(t, resp)
+			assertMatchesSchema(t, "DecisionInstanceDetail", resp)
 
 			decision := zenclient.DecisionInstanceDetail{}
 
@@ -50,11 +50,10 @@ func getDecisionInstance(t testing.TB, key int64) zenclient.DecisionInstanceDeta
 	return zenclient.DecisionInstanceDetail{}
 }
 
-// assertMatchesDecisionInstanceDetailSchema validates a decision instance
-// detail as the server sent it against the published contract, so that every
-// output the engine produces (an object, a list, a bare value or null) is one
-// the spec allows.
-func assertMatchesDecisionInstanceDetailSchema(t testing.TB, body []byte) {
+// assertMatchesSchema validates a body as the server sent it against a schema
+// of the published contract, so that every output the engine produces (an
+// object, a list, a bare value or null) is one the spec allows.
+func assertMatchesSchema(t testing.TB, schemaName string, body []byte) {
 	t.Helper()
 
 	spec, err := public.GetSpec()
@@ -62,7 +61,7 @@ func assertMatchesDecisionInstanceDetailSchema(t testing.TB, body []byte) {
 
 	var value any
 	require.NoError(t, json.Unmarshal(body, &value))
-	assert.NoError(t, spec.Components.Schemas["DecisionInstanceDetail"].Value.VisitJSON(value), string(body))
+	assert.NoError(t, spec.Components.Schemas[schemaName].Value.VisitJSON(value), string(body))
 }
 
 func evaluatedDecisionsByID(evaluatedDecisions []zenclient.EvaluatedDecision) map[string]zenclient.EvaluatedDecision {

@@ -758,9 +758,13 @@ type ErrorSubscriptionPage struct {
 
 // EvaluatedDRDResult defines model for EvaluatedDRDResult.
 type EvaluatedDRDResult struct {
-	DecisionInstanceKey int64                     `json:"decisionInstanceKey"`
-	DecisionOutput      interface{}               `json:"decisionOutput"`
-	EvaluatedDecisions  []EvaluatedDecisionResult `json:"evaluatedDecisions"`
+	DecisionInstanceKey int64 `json:"decisionInstanceKey"`
+
+	// DecisionOutput Output of the requested decision, any JSON value including null. A decision table with one unnamed output gives the value itself and named outputs give an object. `RULE ORDER`, and `COLLECT` without an aggregator, give an array of these, also for one matching rule or none.
+	DecisionOutput interface{} `json:"decisionOutput"`
+
+	// EvaluatedDecisions The requested decision, followed by the decisions evaluated to satisfy its requirements
+	EvaluatedDecisions []EvaluatedDecisionResult `json:"evaluatedDecisions"`
 }
 
 // EvaluatedDecision defines model for EvaluatedDecision.
@@ -783,10 +787,12 @@ type EvaluatedDecisionDecisionType string
 
 // EvaluatedDecisionInput defines model for EvaluatedDecisionInput.
 type EvaluatedDecisionInput struct {
-	InputExpression string      `json:"inputExpression"`
-	InputId         string      `json:"inputId"`
-	InputName       string      `json:"inputName"`
-	InputValue      interface{} `json:"inputValue"`
+	InputExpression string `json:"inputExpression"`
+	InputId         string `json:"inputId"`
+	InputName       string `json:"inputName"`
+
+	// InputValue The evaluated input value, any JSON value including null
+	InputValue interface{} `json:"inputValue"`
 }
 
 // EvaluatedDecisionOutput defines model for EvaluatedDecisionOutput.
@@ -798,15 +804,17 @@ type EvaluatedDecisionOutput struct {
 
 // EvaluatedDecisionResult defines model for EvaluatedDecisionResult.
 type EvaluatedDecisionResult struct {
-	DecisionDefinitionVersion int                      `json:"decisionDefinitionVersion"`
-	DecisionId                string                   `json:"decisionId"`
-	DecisionName              string                   `json:"decisionName"`
-	DecisionOutput            map[string]interface{}   `json:"decisionOutput"`
-	DecisionType              string                   `json:"decisionType"`
-	DmnResourceDefinitionId   string                   `json:"dmnResourceDefinitionId"`
-	DmnResourceDefinitionKey  int64                    `json:"dmnResourceDefinitionKey"`
-	EvaluatedInputs           []EvaluatedDecisionInput `json:"evaluatedInputs"`
-	MatchedRules              []EvaluatedDecisionRule  `json:"matchedRules"`
+	DecisionDefinitionVersion int    `json:"decisionDefinitionVersion"`
+	DecisionId                string `json:"decisionId"`
+	DecisionName              string `json:"decisionName"`
+
+	// DecisionOutput Output of this decision, any JSON value including null, in the same shape as the `decisionOutput` of the whole result.
+	DecisionOutput           interface{}              `json:"decisionOutput"`
+	DecisionType             string                   `json:"decisionType"`
+	DmnResourceDefinitionId  string                   `json:"dmnResourceDefinitionId"`
+	DmnResourceDefinitionKey int64                    `json:"dmnResourceDefinitionKey"`
+	EvaluatedInputs          []EvaluatedDecisionInput `json:"evaluatedInputs"`
+	MatchedRules             []EvaluatedDecisionRule  `json:"matchedRules"`
 }
 
 // EvaluatedDecisionRule defines model for EvaluatedDecisionRule.

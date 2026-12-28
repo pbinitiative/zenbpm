@@ -313,6 +313,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/EvaluatedDRDResult"
               example:
+                decisionInstanceKey: 4503599627370600
                 evaluatedDecisions:
                   - decisionId: "loan-approval"
                     decisionName: "Loan Approval"
@@ -322,7 +323,7 @@ paths:
                     dmnResourceDefinitionId: "loan-approval"
                     matchedRules:
                       - ruleId: "rule1"
-                        ruleIndex: 0
+                        ruleIndex: 1
                         evaluatedOutputs:
                           - outputId: "output1"
                             outputName: "approved"
@@ -332,11 +333,20 @@ paths:
                       - inputId: "input1"
                         inputName: "Age"
                         inputExpression: "age"
-                        inputValue: { "age": 25 }
+                        inputValue: 25
                       - inputId: "input2"
                         inputName: "Income"
                         inputExpression: "income"
-                        inputValue: { "income": 50000 }
+                        inputValue: 50000
+                  - decisionId: "minimum-income"
+                    decisionName: "Minimum Income"
+                    decisionType: "LITERAL_EXPRESSION"
+                    decisionDefinitionVersion: 1
+                    dmnResourceDefinitionKey: 4503599627370495
+                    dmnResourceDefinitionId: "loan-approval"
+                    matchedRules: []
+                    decisionOutput: 30000
+                    evaluatedInputs: []
                 decisionOutput: { "approved": true }
         400:
           description: Bad request
@@ -3930,9 +3940,15 @@ components:
           format: int64
         evaluatedDecisions:
           type: array
+          description: The requested decision, followed by the decisions evaluated to satisfy its requirements
           items:
             $ref: "#/components/schemas/EvaluatedDecisionResult"
-        decisionOutput: {}
+        decisionOutput:
+          nullable: true
+          description: >
+            Output of the requested decision, any JSON value including null. A decision table with one
+            unnamed output gives the value itself and named outputs give an object. `RULE ORDER`, and
+            `COLLECT` without an aggregator, give an array of these, also for one matching rule or none.
     EvaluatedDecisionResult:
       type: object
       required:
@@ -3964,7 +3980,10 @@ components:
           items:
             $ref: "#/components/schemas/EvaluatedDecisionRule"
         decisionOutput:
-          type: object
+          nullable: true
+          description: >
+            Output of this decision, any JSON value including null, in the same shape as the
+            `decisionOutput` of the whole result.
         evaluatedInputs:
           type: array
           items:
@@ -3998,7 +4017,9 @@ components:
           type: string
         inputExpression:
           type: string
-        inputValue: {}
+        inputValue:
+          nullable: true
+          description: The evaluated input value, any JSON value including null
     EvaluatedDecisionOutput:
       type: object
       required:

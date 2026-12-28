@@ -101,11 +101,21 @@ Over REST the two parts are sent separately: put the decision id in the path and
 
 An evaluation returns three things:
 
-- **`decisionOutput`** — the result of the decision that was asked for, unwrapped from its name. A decision table with a single unnamed output returns the raw value; named outputs return a map; a `COLLECT` table returns a list. See [Result shape](./supported-elements/decision-table.md#result-shape).
-- **`evaluatedDecisions`** — the requested decision followed by every decision evaluated to satisfy its requirements, each with its evaluated inputs, matched rules and output. This is the audit trail.
+- **`decisionOutput`** — the result of the decision that was asked for, without the decision id around it. It can be any JSON value: a decision table with a single unnamed output returns the raw value; named outputs return a map; a `RULE ORDER` table, or a `COLLECT` table without an aggregator, returns a list; a single-hit table where no rule matches returns `null`. See [Result shape](./supported-elements/decision-table.md#result-shape).
+- **`evaluatedDecisions`** — the requested decision followed by every decision evaluated to satisfy its requirements, each with its evaluated inputs, matched rules and its own output. This is the audit trail. Over REST that output has the same shape as the top-level `decisionOutput`; in the Go library, `EvaluatedDecisionResult.DecisionOutput` is a map with the output under the decision id.
 - **`decisionInstanceKey`** — the key of the persisted [decision instance](#decision-instances).
 
 For a business rule task, `decisionOutput` is what lands in the task's `resultVariable`.
+
+> ⚠️ **Upgrade note:** releases up to and including 1.11.0 answered `POST /decision-definitions/{decisionId}/evaluate`
+> with `500` when the result was not an object or `null`, and gave every entry of `evaluatedDecisions` the output of the
+> requested decision. Now each entry has its own output, which can be any JSON value. A Go client built with an earlier
+> `pkg/zenclient` cannot decode an entry whose output is not an object: rebuild it, and read
+> `EvaluatedDecisionResult.DecisionOutput` as `interface{}` instead of a map. While the nodes of a cluster are upgraded
+> one after the other, a node still on the older release answers as before. In an upgrade from release 1.5.0 or earlier,
+> an upgraded node answers `500` while a node of the earlier release evaluates a decision whose id differs from its name,
+> or from its variable name for a literal expression. The evaluation is stored all the same, so repeating the request
+> stores another one: finish the upgrade before evaluating such decisions over REST.
 
 ## Evaluating a decision requirements graph
 

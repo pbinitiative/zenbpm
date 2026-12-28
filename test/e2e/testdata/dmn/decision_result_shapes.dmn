@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/" xmlns:dmndi="https://www.omg.org/spec/DMN/20191111/DMNDI/" xmlns:dc="http://www.omg.org/spec/DMN/20180521/DC/" xmlns:di="http://www.omg.org/spec/DMN/20180521/DI/" id="decisionResultShapes" name="Decision result shapes" namespace="http://example.com/dmn/decision-result-shapes">
+  <inputData id="shapeScoreInput" name="score">
+    <variable id="shapeScoreVariable" name="score" typeRef="number" />
+  </inputData>
+  <decision id="shapeTotal" name="Total">
+    <informationRequirement id="shapeTotalScoreRequirement">
+      <requiredInput href="#shapeScoreInput" />
+    </informationRequirement>
+    <decisionTable id="shapeTotalTable" hitPolicy="COLLECT" aggregation="SUM">
+      <input id="shapeTotalInput" label="Score">
+        <inputExpression id="shapeTotalInputExpression" typeRef="number">
+          <text>score</text>
+        </inputExpression>
+      </input>
+      <output id="shapeTotalOutput" label="Points" typeRef="number" />
+      <rule id="shapeTotalRule1">
+        <inputEntry id="shapeTotalRule1Input">
+          <text>&gt;= 1</text>
+        </inputEntry>
+        <outputEntry id="shapeTotalRule1Output">
+          <text>1</text>
+        </outputEntry>
+      </rule>
+      <rule id="shapeTotalRule2">
+        <inputEntry id="shapeTotalRule2Input">
+          <text>&gt;= 2</text>
+        </inputEntry>
+        <outputEntry id="shapeTotalRule2Output">
+          <text>2</text>
+        </outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+  <decision id="shapeList" name="List">
+    <variable id="shapeListVariable" name="shapeList" />
+    <informationRequirement id="shapeListTotalRequirement">
+      <requiredDecision href="#shapeTotal" />
+    </informationRequirement>
+    <context id="shapeListContext">
+      <contextEntry id="shapeListLabelEntry">
+        <variable id="shapeListLabelVariable" name="label" />
+        <literalExpression id="shapeListLabelExpression">
+          <text>"total"</text>
+        </literalExpression>
+      </contextEntry>
+      <contextEntry id="shapeListResultEntry">
+        <literalExpression id="shapeListResultExpression">
+          <text>[label, shapeTotal]</text>
+        </literalExpression>
+      </contextEntry>
+    </context>
+  </decision>
+  <decision id="shapeText" name="Text">
+    <variable id="shapeTextVariable" name="summary" typeRef="string" />
+    <informationRequirement id="shapeTextListRequirement">
+      <requiredDecision href="#shapeList" />
+    </informationRequirement>
+    <literalExpression id="shapeTextExpression">
+      <text>shapeList[1] + " points"</text>
+    </literalExpression>
+  </decision>
+  <decision id="shapeObject" name="Object">
+    <informationRequirement id="shapeObjectTextRequirement">
+      <requiredDecision href="#shapeText" />
+    </informationRequirement>
+    <decisionTable id="shapeObjectTable" hitPolicy="FIRST">
+      <input id="shapeObjectInput" label="Summary">
+        <inputExpression id="shapeObjectInputExpression" typeRef="string">
+          <text>summary</text>
+        </inputExpression>
+      </input>
+      <output id="shapeObjectResultOutput" label="Result" name="result" typeRef="string" />
+      <output id="shapeObjectReasonOutput" label="Reason" name="reason" typeRef="string" />
+      <rule id="shapeObjectRule">
+        <inputEntry id="shapeObjectRuleInput">
+          <text>"total points"</text>
+        </inputEntry>
+        <outputEntry id="shapeObjectRuleResult">
+          <text>"yes"</text>
+        </outputEntry>
+        <outputEntry id="shapeObjectRuleReason">
+          <text>summary</text>
+        </outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+  <decision id="shapeContext" name="Context">
+    <variable id="shapeContextVariable" name="shapeContext" />
+    <informationRequirement id="shapeContextScoreRequirement">
+      <requiredInput href="#shapeScoreInput" />
+    </informationRequirement>
+    <context id="shapeContextContext">
+      <contextEntry id="shapeContextScoreEntry">
+        <variable id="shapeContextScoreVariable" name="points" />
+        <literalExpression id="shapeContextScoreExpression">
+          <text>score</text>
+        </literalExpression>
+      </contextEntry>
+      <contextEntry id="shapeContextDoubleEntry">
+        <variable id="shapeContextDoubleVariable" name="double" />
+        <literalExpression id="shapeContextDoubleExpression">
+          <text>points * 2</text>
+        </literalExpression>
+      </contextEntry>
+    </context>
+  </decision>
+  <dmndi:DMNDI>
+    <dmndi:DMNDiagram id="shapeDiagram">
+      <dmndi:DMNShape id="shapeScoreInputShape" dmnElementRef="shapeScoreInput">
+        <dc:Bounds height="45" width="125" x="307" y="640" />
+      </dmndi:DMNShape>
+      <dmndi:DMNShape id="shapeTotalShape" dmnElementRef="shapeTotal">
+        <dc:Bounds height="80" width="180" x="160" y="500" />
+      </dmndi:DMNShape>
+      <dmndi:DMNShape id="shapeListShape" dmnElementRef="shapeList">
+        <dc:Bounds height="80" width="180" x="160" y="360" />
+      </dmndi:DMNShape>
+      <dmndi:DMNShape id="shapeTextShape" dmnElementRef="shapeText">
+        <dc:Bounds height="80" width="180" x="160" y="220" />
+      </dmndi:DMNShape>
+      <dmndi:DMNShape id="shapeObjectShape" dmnElementRef="shapeObject">
+        <dc:Bounds height="80" width="180" x="160" y="80" />
+      </dmndi:DMNShape>
+      <dmndi:DMNShape id="shapeContextShape" dmnElementRef="shapeContext">
+        <dc:Bounds height="80" width="180" x="400" y="500" />
+      </dmndi:DMNShape>
+      <dmndi:DMNEdge id="shapeTotalScoreEdge" dmnElementRef="shapeTotalScoreRequirement">
+        <di:waypoint x="350" y="640" />
+        <di:waypoint x="250" y="580" />
+      </dmndi:DMNEdge>
+      <dmndi:DMNEdge id="shapeListTotalEdge" dmnElementRef="shapeListTotalRequirement">
+        <di:waypoint x="250" y="500" />
+        <di:waypoint x="250" y="440" />
+      </dmndi:DMNEdge>
+      <dmndi:DMNEdge id="shapeTextListEdge" dmnElementRef="shapeTextListRequirement">
+        <di:waypoint x="250" y="360" />
+        <di:waypoint x="250" y="300" />
+      </dmndi:DMNEdge>
+      <dmndi:DMNEdge id="shapeObjectTextEdge" dmnElementRef="shapeObjectTextRequirement">
+        <di:waypoint x="250" y="220" />
+        <di:waypoint x="250" y="160" />
+      </dmndi:DMNEdge>
+      <dmndi:DMNEdge id="shapeContextScoreEdge" dmnElementRef="shapeContextScoreRequirement">
+        <di:waypoint x="390" y="640" />
+        <di:waypoint x="490" y="580" />
+      </dmndi:DMNEdge>
+    </dmndi:DMNDiagram>
+  </dmndi:DMNDI>
+</definitions>

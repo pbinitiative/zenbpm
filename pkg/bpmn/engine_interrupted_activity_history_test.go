@@ -27,7 +27,7 @@ func TestInterruptedActivityHistory(t *testing.T) {
 		require.NoError(t, err)
 
 		correlationKey := "message-boundary-event-interruptingCorrelationKey"
-		require.NoError(t, bpmnEngine.PublishMessageByName(t.Context(), "simple-boundary", &correlationKey, nil))
+		require.NoError(t, publishError(bpmnEngine.PublishMessageByName(t.Context(), "simple-boundary", &correlationKey, nil)))
 		waitForProcessInstanceState(t, bpmnEngine.persistence, processInstance.ProcessInstance().Key, runtime.ActivityStateCompleted)
 
 		requireFlowElementHistoryCompleted(t, processInstance.ProcessInstance().Key, "service-task-id")

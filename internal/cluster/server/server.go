@@ -1846,7 +1846,7 @@ func (s *Server) PublishMessageStartProcessInstance(ctx context.Context, req *pr
 		ctx = appcontext.WithHistoryTTL(ctx, types.TTL(*req.HistoryTTL))
 	}
 
-	if err := engine.PublishMessageByName(ctx, req.GetMessageName(), nil, vars); err != nil {
+	if _, err := engine.PublishMessageByName(ctx, req.GetMessageName(), nil, vars); err != nil {
 		var zerr *zenerr.ZenError
 		if isErrNotFound(err) {
 			zerr = zenerr.NotFound(fmt.Errorf("message subscription with messageName %s not found", req.GetMessageName()))
@@ -1877,7 +1877,8 @@ func (s *Server) PublishMessage(ctx context.Context, req *proto.PublishMessageRe
 		ctx = appcontext.WithHistoryTTL(ctx, types.TTL(*req.HistoryTTL))
 	}
 
-	if err := engine.PublishMessageByKey(ctx, req.GetKey(), vars); err != nil {
+	result, err := engine.PublishMessageByKey(ctx, req.GetKey(), vars)
+	if err != nil {
 		var zerr *zenerr.ZenError
 		if isErrNotFound(err) {
 			zerr = zenerr.NotFound(fmt.Errorf("message subscription for key %d not found", req.GetKey()))
@@ -1887,7 +1888,20 @@ func (s *Server) PublishMessage(ctx context.Context, req *proto.PublishMessageRe
 		return &proto.PublishMessageResponse{Error: zerr.ToProtoError()}, nil
 	}
 
-	return &proto.PublishMessageResponse{}, nil
+	return publishMessageResponse(result), nil
+}
+
+func publishMessageResponse(result bpmn.PublishMessageResult) *proto.PublishMessageResponse {
+	var outcome proto.PublishMessageOutcome
+	switch result.Outcome {
+	case bpmn.PublishMessageOutcomeStarted:
+		outcome = proto.PublishMessageOutcome_PUBLISH_MESSAGE_OUTCOME_STARTED
+	case bpmn.PublishMessageOutcomeCorrelated:
+		outcome = proto.PublishMessageOutcome_PUBLISH_MESSAGE_OUTCOME_CORRELATED
+	default:
+		return &proto.PublishMessageResponse{}
+	}
+	return &proto.PublishMessageResponse{ProcessInstanceKey: &result.ProcessInstanceKey, Outcome: &outcome}
 }
 
 func (s *Server) SetMessageSubscriptionPointer(ctx context.Context, req *proto.SetMessageSubscriptionPointerRequest) (*proto.SetMessageSubscriptionPointerResponse, error) {

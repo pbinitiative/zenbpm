@@ -127,38 +127,43 @@ func TestJobCompletionAcrossNodes(t *testing.T) {
 	}, 30*time.Second, 500*time.Millisecond, "jobs should be visible from node B")
 }
 
+// TestMessageCorrelationAcrossNodes shows a node which does not lead the
+// partition of the waiting instance passes on the key the leader answers with.
 func TestMessageCorrelationAcrossNodes(t *testing.T) {
-	// Create instance on node A, publish message on node B
-	tc := NewTestCluster(t, 3)
+	tc := NewTestCluster(t, 3, WithPartitions(1))
 	defer tc.Teardown(t)
 
 	WaitForHealthy(t, tc, 150*time.Second)
+	WaitForPartitions(t, tc, 1, 30*time.Second)
 
-	nodeA := tc.Nodes[0]
-	nodeB := tc.Nodes[1]
+	leader := tc.NodeByID(partitionLeaderID(t, tc))
+	require.NotNil(t, leader)
+	var follower *TestNode
+	for _, n := range tc.RunningNodes() {
+		if n.ID != leader.ID {
+			follower = n
+			break
+		}
+	}
+	require.NotNil(t, follower)
 
-	// Deploy a process with a message catch event
-	DeployDefinitionOnNode(t, nodeA, "simple-intermediate-message-catch-event.bpmn")
-
+	DeployDefinitionOnNode(t, leader, "simple-intermediate-message-catch-event.bpmn")
 	// Deploys are eventually consistent for follower reads — poll until visible.
-	defKey := GetFirstDefinitionKey(t, nodeA)
-
-	instanceKey := CreateInstanceOnNode(t, nodeA, defKey, nil)
+	defKey := GetFirstDefinitionKey(t, leader)
+	instanceKey := CreateInstanceOnNode(t, leader, defKey, nil)
 	require.NotZero(t, instanceKey)
 
-	// Publish message via node B
-	correlationKey := "test-key"
-	msgResp, err := nodeB.RestClient.PublishMessageWithResponse(context.Background(),
-		zenclient.PublishMessageJSONRequestBody{
-			MessageName:    "test-message",
-			CorrelationKey: &correlationKey,
-		})
-	// Message might fail if the process doesn't have a matching catch event
-	// but we verify the cross-node routing works
-	_ = msgResp
-	_ = err
-	// The important thing is the request was routed, not necessarily that it correlated
-	t.Log("Message publish cross-node routing verified")
+	// the follower reads the subscription from its replica, which may lag behind
+	var result zenclient.PublishMessageResult
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		response, err := follower.RestClient.PublishMessageWithResponse(context.Background(),
+			zenclient.PublishMessageJSONRequestBody{MessageName: "msg", CorrelationKey: new("key")})
+		require.NoError(collect, err)
+		require.NotNil(collect, response.JSON201, string(response.Body))
+		result = *response.JSON201
+	}, 30*time.Second, 500*time.Millisecond)
+	assert.Equal(t, new(instanceKey), result.ProcessInstanceKey)
+	assert.Equal(t, new(zenclient.PublishMessageResultOutcomeCorrelated), result.Outcome)
 }
 
 func TestDMNEvaluationAcrossNodes(t *testing.T) {

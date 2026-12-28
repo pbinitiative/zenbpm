@@ -69,12 +69,13 @@ func TestConcurrentInterruptingMessageEventSubProcesses_NoLockContention(t *test
 
 	var done sync.WaitGroup
 	errs := make([]error, len(instanceSubs))
+	results := make([]PublishMessageResult, len(instanceSubs))
 	for i, sub := range instanceSubs {
 		done.Add(1)
 		go func(idx int, s *runtime.InstanceMessageSubscription) {
 			defer done.Done()
 			startBarrier.Wait()
-			errs[idx] = engine.PublishMessage(t.Context(), s, map[string]any{
+			results[idx], errs[idx] = engine.PublishMessage(t.Context(), s, map[string]any{
 				"publisher": idx,
 			})
 		}(i, sub)
@@ -87,6 +88,11 @@ func TestConcurrentInterruptingMessageEventSubProcesses_NoLockContention(t *test
 	for i, e := range errs {
 		assert.NoError(t, e, "publish #%d returned an error", i)
 	}
+
+	// Only the winner may claim to have reached the instance.
+	expected := make([]PublishMessageResult, len(instanceSubs))
+	expected[0] = PublishMessageResult{ProcessInstanceKey: piKey, Outcome: PublishMessageOutcomeCorrelated}
+	assert.ElementsMatch(t, expected, results)
 
 	// Wait for the parent instance to be Completed by the winning interrupting event subprocess and
 	// for the event subprocess output mapping to have been propagated to the parent

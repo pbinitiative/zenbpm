@@ -629,8 +629,20 @@ message PublishMessageRequest {
   int64 historyTTL = 3;
 }
 
+// PublishMessageOutcome tells what a published message did to the process
+// instance its response names.
+enum PublishMessageOutcome {
+  // The message neither started nor reached an instance, or the leader is of an
+  // earlier version, which does not tell. The response carries no instance key.
+  PUBLISH_MESSAGE_OUTCOME_UNSPECIFIED = 0;
+  PUBLISH_MESSAGE_OUTCOME_STARTED = 1;
+  PUBLISH_MESSAGE_OUTCOME_CORRELATED = 2;
+}
+
 message PublishMessageResponse {
   ErrorResult error = 1;
+  int64 process_instance_key = 2;
+  PublishMessageOutcome outcome = 3;
 }
 
 message CreateInstanceRequest {

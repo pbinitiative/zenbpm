@@ -178,7 +178,7 @@ func TestReconciliationManager(t *testing.T) {
 
 		requestCtx, cancelRequest := context.WithCancel(t.Context())
 		store.cancelNextSuccessfulFlush(cancelRequest)
-		require.NoError(t, engine.PublishMessage(requestCtx, subscriptions[0], map[string]any{"foo": "after"}))
+		require.NoError(t, publishError(engine.PublishMessage(requestCtx, subscriptions[0], map[string]any{"foo": "after"})))
 		require.ErrorIs(t, requestCtx.Err(), context.Canceled)
 
 		persisted, err := store.FindProcessInstanceByKey(t.Context(), instance.ProcessInstance().Key)

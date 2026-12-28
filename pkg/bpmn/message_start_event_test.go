@@ -96,7 +96,7 @@ func TestPublishMessage_OnDefinitionSubscription_CreatesActiveProcessInstance(t 
 
 	require.Len(t, definitionMessageSubscriptionsForDefinition(store, def.Key), 1)
 
-	err = engine.PublishMessageByName(t.Context(), "messageStartEventProcessRef", nil, map[string]any{
+	_, err = engine.PublishMessageByName(t.Context(), "messageStartEventProcessRef", nil, map[string]any{
 		"messagePayloadVar": "messagePayloadValue",
 	})
 	require.NoError(t, err)
@@ -192,7 +192,7 @@ func TestLoadFromBytes_MessageStartEvent_RegisterIsDeterministic(t *testing.T) {
 		})
 	defer engine.RemoveHandler(h)
 
-	require.NoError(t, engine.PublishMessageByName(t.Context(), "messageStartEventProcessRef-v2", nil, nil))
+	require.NoError(t, publishError(engine.PublishMessageByName(t.Context(), "messageStartEventProcessRef-v2", nil, nil)))
 
 	// Exactly one active process instance must exist for v2; none for v1.
 	activeForV1, activeForV2 := 0, 0
@@ -236,7 +236,7 @@ func TestPublishMessage_OnDefinitionSubscription_NotFound_NoOp(t *testing.T) {
 	original.State = runtime.ActivityStateCompleted
 	require.NoError(t, store.SaveMessageSubscription(t.Context(), original))
 
-	err = engine.publishMessageOnInstanceCreation(t.Context(), original, map[string]any{})
+	_, err = engine.publishMessageOnInstanceCreation(t.Context(), original, map[string]any{})
 	assert.NoError(t, err, "publishing onto an already-consumed definition subscription must be a silent no-op")
 
 	for _, pi := range store.ProcessInstances {
@@ -360,7 +360,7 @@ func TestLoadFromBytes_MessageStartEvent_ReloadCreatesExactlyOneSubscription(t *
 	assert.Len(t, v2Subs, 1, "expected exactly one definition message subscription for v2")
 
 	// Publish the message - it must be routed to v2 (the only Active subscription).
-	require.NoError(t, engine.PublishMessageByName(t.Context(), "messageStartEventProcessRef", nil, nil))
+	require.NoError(t, publishError(engine.PublishMessageByName(t.Context(), "messageStartEventProcessRef", nil, nil)))
 
 	// Assert: exactly one active process instance exists for v2 and none for v1.
 	activeForV1, activeForV2 := 0, 0
@@ -420,7 +420,7 @@ func TestPublishMessageOnDefinitionSubscription_SubscriptionMarkedCompletedBefor
 
 	// publishMessageOnInstanceCreation → CreateInstanceWithStartingElements fails because
 	// there is no matching process definition.
-	err := engine.publishMessageOnInstanceCreation(t.Context(), defSub, map[string]any{})
+	_, err := engine.publishMessageOnInstanceCreation(t.Context(), defSub, map[string]any{})
 	require.Error(t, err, "expected an error because the process definition does not exist")
 
 	persisted, getErr := store.FindMessageSubscriptionByKey(t.Context(), subKey, runtime.ActivityStateCompleted)

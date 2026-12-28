@@ -170,6 +170,24 @@ func (e ProcessInstanceState) Valid() bool {
 	}
 }
 
+// Defines values for PublishMessageResultOutcome.
+const (
+	PublishMessageResultOutcomeCorrelated PublishMessageResultOutcome = "correlated"
+	PublishMessageResultOutcomeStarted    PublishMessageResultOutcome = "started"
+)
+
+// Valid indicates whether the value is a known member of the PublishMessageResultOutcome enum.
+func (e PublishMessageResultOutcome) Valid() bool {
+	switch e {
+	case PublishMessageResultOutcomeCorrelated:
+		return true
+	case PublishMessageResultOutcomeStarted:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SortOrder.
 const (
 	SortOrderAsc  SortOrder = "asc"
@@ -1260,6 +1278,18 @@ type ProcessInstancesSimple struct {
 	Version                  int                        `json:"version"`
 	VersionTag               *string                    `json:"versionTag,omitempty"`
 }
+
+// PublishMessageResult The process instance a published message started or reached. Both properties are absent when a message for a message start event, an instantiating receive task or an event sub process did neither: a concurrent publication or the end of the instance took the subscription first, or the instance has no active element left and starts no further event sub process. They are also absent while a cluster is upgraded and the partition leader is of an earlier version, which does not tell what the message did.
+type PublishMessageResult struct {
+	// Outcome `started` when the message started a new process instance, also when no instance waited for its `correlationKey`; `correlated` when it consumed the subscription of a waiting instance. An instance which could not go on, such as at the limit of nested process instances, may have raised an incident instead.
+	Outcome *PublishMessageResultOutcome `json:"outcome,omitempty"`
+
+	// ProcessInstanceKey Key of the started instance, or of the instance which waited for the message. A sub process, an event sub process, a multi-instance body and a called process are process instances of their own: a message caught inside one names it, as `processInstanceKey` of a job does, and its `parentProcessInstanceKey` leads to the instance around it. A message which starts an event sub process names the instance around the event sub process.
+	ProcessInstanceKey *int64 `json:"processInstanceKey,omitempty"`
+}
+
+// PublishMessageResultOutcome `started` when the message started a new process instance, also when no instance waited for its `correlationKey`; `correlated` when it consumed the subscription of a waiting instance. An instance which could not go on, such as at the limit of nested process instances, may have raised an incident instead.
+type PublishMessageResultOutcome string
 
 // StartElementInstanceData defines model for StartElementInstanceData.
 type StartElementInstanceData struct {
@@ -6032,6 +6062,7 @@ func (r UpdateJobRetriesResponse) ContentType() string {
 type PublishMessageResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	JSON201      *PublishMessageResult
 	JSON400      *Error
 	JSON404      *Error
 	JSON405      *MethodNotAllowed
@@ -8545,6 +8576,13 @@ func ParsePublishMessageResponse(rsp *http.Response) (*PublishMessageResponse, e
 	}
 
 	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest PublishMessageResult
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
 		var dest Error
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {

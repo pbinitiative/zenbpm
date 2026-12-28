@@ -117,7 +117,7 @@ func TestInterruptingMessageEventSubprocess_PropagatesStartEventOutputVariables(
 		"customerId": "cust-42",
 		"reason":     "manual-interrupt",
 	}
-	err = engine.PublishMessageByName(t.Context(), "globalMessageRef", &correlationKey, messageVars)
+	_, err = engine.PublishMessageByName(t.Context(), "globalMessageRef", &correlationKey, messageVars)
 	require.NoError(t, err)
 
 	// Wait for the interrupting event subprocess to run to completion and the

@@ -728,7 +728,7 @@ func (s *Server) PublishMessage(ctx context.Context, request public.PublishMessa
 	if request.Body.Variables != nil {
 		variables = *request.Body.Variables
 	}
-	err := s.node.PublishMessage(ctx, request.Body.MessageName, request.Body.CorrelationKey, variables)
+	resp, err := s.node.PublishMessage(ctx, request.Body.MessageName, request.Body.CorrelationKey, variables)
 	if err != nil {
 		var zerr *zenerr.ZenError
 		if errors.As(err, &zerr) {
@@ -745,7 +745,21 @@ func (s *Server) PublishMessage(ctx context.Context, request public.PublishMessa
 		}
 		return public.PublishMessage500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
 	}
-	return public.PublishMessage201Response{}, nil
+	return public.PublishMessage201JSONResponse(toPublishMessageResult(resp)), nil
+}
+
+// toPublishMessageResult leaves the result empty where the message neither started nor reached an instance.
+func toPublishMessageResult(resp *proto.PublishMessageResponse) public.PublishMessageResult {
+	var outcome public.PublishMessageResultOutcome
+	switch resp.GetOutcome() {
+	case proto.PublishMessageOutcome_PUBLISH_MESSAGE_OUTCOME_STARTED:
+		outcome = public.PublishMessageResultOutcomeStarted
+	case proto.PublishMessageOutcome_PUBLISH_MESSAGE_OUTCOME_CORRELATED:
+		outcome = public.PublishMessageResultOutcomeCorrelated
+	default:
+		return public.PublishMessageResult{}
+	}
+	return public.PublishMessageResult{ProcessInstanceKey: resp.ProcessInstanceKey, Outcome: &outcome}
 }
 
 func (s *Server) GetProcessDefinitions(ctx context.Context, request public.GetProcessDefinitionsRequestObject) (public.GetProcessDefinitionsResponseObject, error) {

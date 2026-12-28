@@ -12,21 +12,48 @@ import (
 	"go.opentelemetry.io/otel/metric"
 )
 
-func (engine *Engine) PublishMessageByName(ctx context.Context, name string, correlationKey *string, variables map[string]any) error {
+// PublishMessageOutcome tells what a published message did to the process instance its PublishMessageResult names.
+type PublishMessageOutcome int
+
+const (
+	// PublishMessageOutcomeNone means that a message for a start or an event sub process neither started nor
+	// reached an instance: a concurrent publication or the end of the instance took the subscription first, or
+	// the instance has no active element left and starts no further event sub process.
+	PublishMessageOutcomeNone PublishMessageOutcome = iota
+	// PublishMessageOutcomeStarted means that the message started a new process instance.
+	PublishMessageOutcomeStarted
+	// PublishMessageOutcomeCorrelated means that the message consumed the subscription of a waiting process
+	// instance. The instance may have raised an incident instead of going on.
+	PublishMessageOutcomeCorrelated
+)
+
+// PublishMessageResult names the process instance a published message started or reached.
+type PublishMessageResult struct {
+	// ProcessInstanceKey is the key of the started instance, or of the instance which held the message
+	// subscription. A sub process, an event sub process, a multi-instance body and a called process are
+	// instances of their own, so that a message caught inside one names it and not its parent. Zero for
+	// PublishMessageOutcomeNone.
+	ProcessInstanceKey int64
+	Outcome            PublishMessageOutcome
+}
+
+// PublishMessageByName publishes a message to the active subscription with the name and the correlation key.
+func (engine *Engine) PublishMessageByName(ctx context.Context, name string, correlationKey *string, variables map[string]any) (PublishMessageResult, error) {
 	message, err := engine.persistence.FindMessageSubscriptionByName(ctx, name, correlationKey, runtime.ActivityStateActive)
 	if err != nil {
 		engine.logger.Warn("failed to find active message subscription", "messageName", name, "err", err)
 		engine.recordMessageCorrelationFailure(ctx, "unknown", "subscription_not_found")
-		return errors.Join(newEngineErrorf("failed to find active message subscription with name: %s", name), err)
+		return PublishMessageResult{}, errors.Join(newEngineErrorf("failed to find active message subscription with name: %s", name), err)
 	}
 	return engine.PublishMessage(ctx, message, variables)
 }
 
-func (engine *Engine) PublishMessageByKey(ctx context.Context, subscriptionKey int64, variables map[string]any) error {
+// PublishMessageByKey publishes a message to the active subscription with the key.
+func (engine *Engine) PublishMessageByKey(ctx context.Context, subscriptionKey int64, variables map[string]any) (PublishMessageResult, error) {
 	message, err := engine.persistence.FindMessageSubscriptionByKey(ctx, subscriptionKey, runtime.ActivityStateActive)
 	if err != nil {
 		engine.recordMessageCorrelationFailure(ctx, "unknown", "subscription_not_found")
-		return errors.Join(newEngineErrorf("failed to find active message subscription: %d", subscriptionKey), err)
+		return PublishMessageResult{}, errors.Join(newEngineErrorf("failed to find active message subscription: %d", subscriptionKey), err)
 	}
 	return engine.PublishMessage(ctx, message, variables)
 }
@@ -44,8 +71,10 @@ func (engine *Engine) recordMessageCorrelationFailure(ctx context.Context, name 
 	))
 }
 
-// PublishMessage publishes a message given by subscription key and also adds variables to the process instance, which fetches this event
-func (engine *Engine) PublishMessage(ctx context.Context, message runtime.MessageSubscription, variables map[string]interface{}) (retErr error) {
+// PublishMessage publishes a message to the subscription and adds the variables to the process instance which
+// receives it. A subscription which was consumed meanwhile is an error where a token waits at it, and
+// PublishMessageOutcomeNone where it starts an instance or an event sub process.
+func (engine *Engine) PublishMessage(ctx context.Context, message runtime.MessageSubscription, variables map[string]interface{}) (result PublishMessageResult, retErr error) {
 	defer func() {
 		if engine.metrics == nil {
 			return
@@ -56,30 +85,38 @@ func (engine *Engine) PublishMessage(ctx context.Context, message runtime.Messag
 			engine.recordMessageCorrelationFailure(ctx, name, "publish_failed")
 			return
 		}
-		if engine.metrics.MessagesCorrelated != nil {
+		if result.Outcome != PublishMessageOutcomeNone && engine.metrics.MessagesCorrelated != nil {
 			engine.metrics.MessagesCorrelated.Add(ctx, 1, metric.WithAttributes(attribute.String("message_name", name)))
 		}
 	}()
 	switch message := message.(type) {
 	case *runtime.DefinitionMessageSubscription:
-		err := engine.publishMessageOnInstanceCreation(ctx, message, variables)
+		instance, err := engine.publishMessageOnInstanceCreation(ctx, message, variables)
 		if err != nil {
-			return fmt.Errorf("failed to process DefinitionMessageSubscription %+v: %w", message, err)
+			return PublishMessageResult{}, fmt.Errorf("failed to process DefinitionMessageSubscription %+v: %w", message, err)
 		}
+		if instance == nil {
+			return PublishMessageResult{}, nil
+		}
+		return PublishMessageResult{ProcessInstanceKey: instance.ProcessInstance().Key, Outcome: PublishMessageOutcomeStarted}, nil
 	case *runtime.InstanceMessageSubscription:
-		err := engine.PublishMessageOnEventSubprocess(ctx, message, variables)
+		consumed, err := engine.publishMessageOnEventSubprocess(ctx, message, variables)
 		if err != nil {
-			return fmt.Errorf("failed to process InstanceMessageSubscription %+v: %w", message, err)
+			return PublishMessageResult{}, fmt.Errorf("failed to process InstanceMessageSubscription %+v: %w", message, err)
 		}
+		if !consumed {
+			return PublishMessageResult{}, nil
+		}
+		return PublishMessageResult{ProcessInstanceKey: message.ProcessInstanceKey, Outcome: PublishMessageOutcomeCorrelated}, nil
 	case *runtime.TokenMessageSubscription:
 		err := engine.PublishMessageOnToken(ctx, message, variables)
 		if err != nil {
-			return fmt.Errorf("failed to process TokenMessageSubscription %+v: %w", message, err)
+			return PublishMessageResult{}, fmt.Errorf("failed to process TokenMessageSubscription %+v: %w", message, err)
 		}
+		return PublishMessageResult{ProcessInstanceKey: message.ProcessInstanceKey, Outcome: PublishMessageOutcomeCorrelated}, nil
 	default:
-		return fmt.Errorf("message type not supported")
+		return PublishMessageResult{}, fmt.Errorf("message type not supported")
 	}
-	return nil
 }
 
 // receiveTaskOwnsSubscription reports whether the correlated subscription belongs to the receive task's own

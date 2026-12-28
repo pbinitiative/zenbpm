@@ -35,9 +35,9 @@ func TestIntermediateMessageCatchEventPreservesInputScopeAndHistoryMetadata(t *t
 	require.NoError(t, err)
 
 	correlationKey := "key"
-	require.NoError(t, engine.PublishMessageByName(t.Context(), "msg", &correlationKey, map[string]any{
+	require.NoError(t, publishError(engine.PublishMessageByName(t.Context(), "msg", &correlationKey, map[string]any{
 		"foo": "message-value",
-	}))
+	})))
 
 	persistedInstance, err := store.FindProcessInstanceByKey(t.Context(), instance.ProcessInstance().Key)
 	require.NoError(t, err)

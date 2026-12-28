@@ -41,7 +41,7 @@ func TestNonInterruptingEventSubprocessDoesNotCompleteActiveParentElement(t *tes
 	piKey := instance.ProcessInstance().Key
 
 	correlationKey := "correlation-key-event-subprocess-non-interrupting"
-	require.NoError(t, engine.PublishMessageByName(t.Context(), "messageNonInterruptingRef", &correlationKey, nil))
+	require.NoError(t, publishError(engine.PublishMessageByName(t.Context(), "messageNonInterruptingRef", &correlationKey, nil)))
 
 	require.Eventually(t, func() bool {
 		persisted, findErr := store.FindProcessInstanceByKey(t.Context(), piKey)
@@ -92,7 +92,7 @@ func TestConcurrentNonInterruptingEventSubprocessesDelayParentCompletion(t *test
 
 	correlationKey := "correlation-key-event-subprocess-non-interrupting"
 	for range 2 {
-		require.NoError(t, engine.PublishMessageByName(t.Context(), "messageNonInterruptingRef", &correlationKey, nil))
+		require.NoError(t, publishError(engine.PublishMessageByName(t.Context(), "messageNonInterruptingRef", &correlationKey, nil)))
 	}
 
 	children := make([]*runtime.SubProcessInstance, 0, 2)
@@ -194,7 +194,7 @@ func TestNonInterruptingMessageEventSubprocess_CanFireMultipleTimes(t *testing.T
 		// Each publish must succeed: a fresh Active InstanceMessageSubscription must exist
 		// after consuming the previous one.
 		require.NoErrorf(t,
-			engine.PublishMessageByName(t.Context(), messageName, &correlationKey, nil),
+			publishError(engine.PublishMessageByName(t.Context(), messageName, &correlationKey, nil)),
 			"publish #%d must find an active subscription for the non-interrupting event subprocess", i+1)
 
 		// After each publish exactly one Active subscription must remain — the renewal —

@@ -750,7 +750,7 @@ func TestTheScopeOfATaskEndsWhenItsTokenIsTakenOutOfTheTask(t *testing.T) {
 			},
 			completed: []string{"before-first", "before-second"}, waitingFor: "listened-work",
 			takeTokenOut: func(t *testing.T, engine *Engine, instanceKey int64, _ runtime.Job) {
-				require.NoError(t, engine.PublishMessageByName(t.Context(), "listened-task-interrupt", new("g"), nil))
+				require.NoError(t, publishError(engine.PublishMessageByName(t.Context(), "listened-task-interrupt", new("g"), nil)))
 				waitForPendingJobOfType(t, engine, instanceKey, "recovering-work")
 			},
 		},

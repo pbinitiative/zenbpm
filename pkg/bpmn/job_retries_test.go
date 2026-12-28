@@ -535,7 +535,7 @@ func TestAJobInterruptedDuringItsBackoffIsNeverHandedOutAgain(t *testing.T) {
 			require.NoError(t, engine.CancelInstanceByKey(t.Context(), job.ProcessInstanceKey))
 		},
 		"by an interrupting boundary event": func(t *testing.T, engine *Engine, _ runtime.Job) {
-			require.NoError(t, engine.PublishMessageByName(t.Context(), "order-cancelled", new("order-1"), nil))
+			require.NoError(t, publishError(engine.PublishMessageByName(t.Context(), "order-cancelled", new("order-1"), nil)))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

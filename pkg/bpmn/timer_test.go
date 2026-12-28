@@ -58,7 +58,7 @@ func TestEventBasedGatewaySelectsJustOnePath(t *testing.T) {
 	_, _ = bpmnEngine.CreateInstanceByKey(t.Context(), process.Key, nil)
 
 	for _, message := range engineStorage.MessageSubscriptions {
-		err := bpmnEngine.PublishMessage(t.Context(), message, nil)
+		_, err := bpmnEngine.PublishMessage(t.Context(), message, nil)
 		assert.NoError(t, err)
 	}
 	time.Sleep((2 * time.Second) + (1 * time.Millisecond))
@@ -80,7 +80,7 @@ func TestEventBasedGatewaySelectsJustOnePath(t *testing.T) {
 		if message.MessageSubscription().State != runtime.ActivityStateActive {
 			continue
 		}
-		err := bpmnEngine.PublishMessage(t.Context(), message, nil)
+		_, err := bpmnEngine.PublishMessage(t.Context(), message, nil)
 		assert.NoError(t, err)
 	}
 

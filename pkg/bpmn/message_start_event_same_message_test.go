@@ -114,7 +114,7 @@ func TestCreateInstance_ManualStart_OnEventDrivenStartEvent_WithFailingEventSubp
 	// Publish the message on the event subprocess message start event using the correct message name and correlation key
 	ck := correlationKey
 	require.NoError(t,
-		engine.PublishMessageByName(t.Context(), "globalMessageRef", &ck, nil),
+		publishError(engine.PublishMessageByName(t.Context(), "globalMessageRef", &ck, nil)),
 		"publishing message %q with correlation key %q must succeed now that a matching active subscription exists",
 		"globalMessageRef", correlationKey)
 

@@ -364,14 +364,14 @@ func TestSimpleCountLoopWithMessage(t *testing.T) {
 
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "msg" {
-			err := bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err := bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 		}
 	}
 
 	for _, message := range engineStorage.MessageSubscriptions {
 		if message.MessageSubscription().Name == "msg" && message.MessageSubscription().State == runtime.ActivityStateActive {
-			err := bpmnEngine.PublishMessage(t.Context(), message, nil)
+			_, err := bpmnEngine.PublishMessage(t.Context(), message, nil)
 			assert.NoError(t, err)
 		}
 	}

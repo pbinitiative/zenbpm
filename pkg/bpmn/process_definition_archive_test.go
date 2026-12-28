@@ -195,7 +195,7 @@ func TestArchivingAProcessDefinitionWithAnInstantiatingReceiveTaskLeavesNoSubscr
 	defer engine.Stop()
 	ctx := t.Context()
 
-	require.NoError(t, engine.PublishMessageByName(ctx, instantiatingReceiveMessageName, nil, map[string]any{}))
+	require.NoError(t, publishError(engine.PublishMessageByName(ctx, instantiatingReceiveMessageName, nil, map[string]any{})))
 	require.Len(t, activeInstancesForDefinition(store, def.Key), 1)
 
 	require.NoError(t, engine.ArchiveProcessDefinition(ctx, def.Key, time.Now(), true))
@@ -652,7 +652,9 @@ func TestAStartEventFiringDuringTheArchivalLeavesNoActiveSubscription(t *testing
 
 	store.flush.arm()
 	published := make(chan error, 1)
-	go func() { published <- engine.PublishMessageByName(ctx, "start-renewed-start-process", nil, nil) }()
+	go func() {
+		published <- publishError(engine.PublishMessageByName(ctx, "start-renewed-start-process", nil, nil))
+	}()
 	store.flush.await(t) // the trigger is consumed and renewed, and the batch is not written yet
 	archived := archiveInBackground(ctx, &engine, 100)
 	awaitArchivalWaitingForAdmission(t, &engine, archived)

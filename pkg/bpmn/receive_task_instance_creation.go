@@ -87,7 +87,8 @@ func (engine *Engine) createInstantiatingReceiveTaskSubscriptions(
 
 // publishMessageOnReceiveTaskInstanceCreation activates a (definition-level) message subscription that belongs
 // to an instantiating receive task. It consumes the subscription and creates a new process instance that starts at the receive task.
-func (engine *Engine) publishMessageOnReceiveTaskInstanceCreation(ctx context.Context, message *runtime.DefinitionMessageSubscription, variables map[string]any) error {
+// It returns that instance, or nil when a concurrent publisher consumed the subscription first.
+func (engine *Engine) publishMessageOnReceiveTaskInstanceCreation(ctx context.Context, message *runtime.DefinitionMessageSubscription, variables map[string]any) (runtime.ProcessInstance, error) {
 	engine.runningInstances.lockInstance(message.Key)
 	defer engine.runningInstances.unlockInstance(message.Key)
 
@@ -96,47 +97,47 @@ func (engine *Engine) publishMessageOnReceiveTaskInstanceCreation(ctx context.Co
 	refreshed, err := engine.persistence.FindMessageSubscriptionByKey(ctx, message.Key, runtime.ActivityStateActive)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			return nil
+			return nil, nil
 		}
-		return errors.Join(newEngineErrorf("failed to find active definition message subscription: %d", message.Key), err)
+		return nil, errors.Join(newEngineErrorf("failed to find active definition message subscription: %d", message.Key), err)
 	}
 	defSub, ok := refreshed.(*runtime.DefinitionMessageSubscription)
 	if !ok {
-		return fmt.Errorf("expected DefinitionMessageSubscription for key %d, got %T", message.Key, refreshed)
+		return nil, fmt.Errorf("expected DefinitionMessageSubscription for key %d, got %T", message.Key, refreshed)
 	}
 
 	batch := engine.persistence.NewBatch()
 	defSub.State = runtime.ActivityStateCompleted
 	if err := batch.SaveMessageSubscription(ctx, defSub); err != nil {
-		return fmt.Errorf("failed to save definition message subscription %d: %w", defSub.Key, err)
+		return nil, fmt.Errorf("failed to save definition message subscription %d: %w", defSub.Key, err)
 	}
 	if err := batch.Flush(ctx); err != nil {
-		return fmt.Errorf("failed to flush instantiating receive task consumption batch (subscription=%d, definition=%d): %w", defSub.Key, defSub.ProcessDefinitionKey, err)
+		return nil, fmt.Errorf("failed to flush instantiating receive task consumption batch (subscription=%d, definition=%d): %w", defSub.Key, defSub.ProcessDefinitionKey, err)
 	}
 
 	instance, err := engine.CreateInstanceWithStartingElements(ctx, defSub.ProcessDefinitionKey, []string{defSub.ElementId}, variables, nil)
 	if err != nil {
 		processDefinition, pdErr := engine.persistence.FindProcessDefinitionByKey(ctx, defSub.ProcessDefinitionKey)
 		if pdErr != nil {
-			return fmt.Errorf("failed to create process instance for instantiating receive task %s of definition %d: %w; additionally failed to load process definition to re-arm subscription: %w", defSub.ElementId, defSub.ProcessDefinitionKey, err, pdErr)
+			return nil, fmt.Errorf("failed to create process instance for instantiating receive task %s of definition %d: %w; additionally failed to load process definition to re-arm subscription: %w", defSub.ElementId, defSub.ProcessDefinitionKey, err, pdErr)
 		}
 		if rearmErr := engine.rearmInstantiatingReceiveTaskSubscriptions(ctx, &processDefinition); rearmErr != nil {
-			return fmt.Errorf("failed to create process instance for instantiating receive task %s of definition %d: %w; additionally failed to re-arm subscription: %w", defSub.ElementId, defSub.ProcessDefinitionKey, err, rearmErr)
+			return nil, fmt.Errorf("failed to create process instance for instantiating receive task %s of definition %d: %w; additionally failed to re-arm subscription: %w", defSub.ElementId, defSub.ProcessDefinitionKey, err, rearmErr)
 		}
-		return fmt.Errorf("failed to create process instance for instantiating receive task %s of definition %d: %w", defSub.ElementId, defSub.ProcessDefinitionKey, err)
+		return nil, fmt.Errorf("failed to create process instance for instantiating receive task %s of definition %d: %w", defSub.ElementId, defSub.ProcessDefinitionKey, err)
 	}
 
 	if err := engine.completeInstantiatingReceiveTask(ctx, instance.ProcessInstance().Key, defSub.ElementId, variables); err != nil {
 		processDefinition, pdErr := engine.persistence.FindProcessDefinitionByKey(ctx, defSub.ProcessDefinitionKey)
 		if pdErr != nil {
-			return fmt.Errorf("failed to complete instantiating receive task %s for process instance %d of definition %d: %w; additionally failed to load process definition to re-arm subscription: %w", defSub.ElementId, instance.ProcessInstance().Key, defSub.ProcessDefinitionKey, err, pdErr)
+			return nil, fmt.Errorf("failed to complete instantiating receive task %s for process instance %d of definition %d: %w; additionally failed to load process definition to re-arm subscription: %w", defSub.ElementId, instance.ProcessInstance().Key, defSub.ProcessDefinitionKey, err, pdErr)
 		}
 		if rearmErr := engine.rearmInstantiatingReceiveTaskSubscriptions(ctx, &processDefinition); rearmErr != nil {
-			return fmt.Errorf("failed to complete instantiating receive task %s for process instance %d of definition %d: %w; additionally failed to re-arm subscription: %w", defSub.ElementId, instance.ProcessInstance().Key, defSub.ProcessDefinitionKey, err, rearmErr)
+			return nil, fmt.Errorf("failed to complete instantiating receive task %s for process instance %d of definition %d: %w; additionally failed to re-arm subscription: %w", defSub.ElementId, instance.ProcessInstance().Key, defSub.ProcessDefinitionKey, err, rearmErr)
 		}
-		return fmt.Errorf("failed to complete instantiating receive task %s for process instance %d of definition %d: %w", defSub.ElementId, instance.ProcessInstance().Key, defSub.ProcessDefinitionKey, err)
+		return nil, fmt.Errorf("failed to complete instantiating receive task %s for process instance %d of definition %d: %w", defSub.ElementId, instance.ProcessInstance().Key, defSub.ProcessDefinitionKey, err)
 	}
-	return nil
+	return instance, nil
 }
 
 // completeInstantiatingReceiveTask correlates the triggering message onto the receive task's own message

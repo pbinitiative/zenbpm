@@ -148,7 +148,7 @@ func TestManualTask(t *testing.T) {
 		require.Len(t, subscriptions, 2, "both boundary messages are subscribed before interruption")
 
 		correlationKey := "manual-task-boundary"
-		require.NoError(t, engine.PublishMessageByName(t.Context(), "manual-task-boundary-message", &correlationKey, nil))
+		require.NoError(t, publishError(engine.PublishMessageByName(t.Context(), "manual-task-boundary-message", &correlationKey, nil)))
 
 		waitForProcessInstanceState(t, store, processInstanceKey, runtime.ActivityStateCompleted)
 		requireCancelledManualTaskIterations(t, engine, store, childKey, 2)

@@ -3193,6 +3193,15 @@ paths:
       tags:
         - message
       summary: Publish a message
+      description: |
+        Publishes a message by its name. With a `correlationKey` the message goes to the process
+        instance which waits for this name and key. If none waits, or without a `correlationKey`,
+        the message goes to the subscription for the name alone. This is usually a process which
+        begins with a message of this name, and the message starts a new instance of it. It can
+        also be an instance which waits for a message that defines no correlation key.
+        `outcome` tells the two apart. Without any such subscription the answer is `404`.
+
+        The call returns after the message was handled, and names the instance in the answer.
       requestBody:
         required: true
         content:
@@ -3219,7 +3228,16 @@ paths:
                 receivedAt: "2025-08-22T16:25:10Z"
       responses:
         201:
-          description: Message sent
+          description: >
+            Message sent. The body names the process instance the message started or reached. It is
+            missing while a cluster is upgraded and a node of an earlier version answers the request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublishMessageResult"
+              example:
+                processInstanceKey: 2251799813685251
+                outcome: "started"
         400:
           description: Bad request
           content:
@@ -4217,6 +4235,34 @@ components:
             this process instance. Present on process-instance list responses
             and omitted from responses where the count is not calculated.
             Zero when the listed instance has no open incidents.
+    PublishMessageResult:
+      type: object
+      description: >
+        The process instance a published message started or reached. Both properties are absent
+        when a message for a message start event, an instantiating receive task or an event sub
+        process did neither: a concurrent publication or the end of the instance took the
+        subscription first, or the instance has no active element left and starts no further event
+        sub process. They are also absent while a cluster is upgraded and the partition leader is
+        of an earlier version, which does not tell what the message did.
+      properties:
+        processInstanceKey:
+          type: integer
+          format: int64
+          description: >
+            Key of the started instance, or of the instance which waited for the message. A sub
+            process, an event sub process, a multi-instance body and a called process are process
+            instances of their own: a message caught inside one names it, as `processInstanceKey`
+            of a job does, and its `parentProcessInstanceKey` leads to the instance around it. A
+            message which starts an event sub process names the instance around the event sub
+            process.
+        outcome:
+          type: string
+          enum: [started, correlated]
+          description: >
+            `started` when the message started a new process instance, also when no instance waited
+            for its `correlationKey`; `correlated` when it consumed the subscription of a waiting
+            instance. An instance which could not go on, such as at the limit of nested process
+            instances, may have raised an incident instead.
     ProcessInstanceProcessType:
       type: string
       enum:

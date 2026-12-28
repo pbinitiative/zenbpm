@@ -139,7 +139,7 @@ func TestEventSubProcessBusinessKey(t *testing.T) {
 				_, err := store.FindMessageSubscriptionByName(t.Context(), "globalMessageRef", &correlationKey, runtime.ActivityStateActive)
 				return err == nil
 			}, 2*time.Second, 25*time.Millisecond)
-			require.NoError(t, engine.PublishMessageByName(t.Context(), "globalMessageRef", &correlationKey, nil))
+			require.NoError(t, publishError(engine.PublishMessageByName(t.Context(), "globalMessageRef", &correlationKey, nil)))
 			require.Eventually(t, func() bool {
 				engine.runningInstances.lockInstance(parent.ProcessInstance().Key)
 				defer engine.runningInstances.unlockInstance(parent.ProcessInstance().Key)
@@ -187,7 +187,7 @@ func TestEventSubProcessBusinessKeyFailureDoesNotInterruptParent(t *testing.T) {
 		return err == nil
 	}, 2*time.Second, 25*time.Millisecond)
 
-	err = engine.PublishMessageByName(t.Context(), "globalMessageRef", &correlationKey, nil)
+	_, err = engine.PublishMessageByName(t.Context(), "globalMessageRef", &correlationKey, nil)
 	require.ErrorContains(t, err, "business key expression must evaluate to a string")
 
 	_, err = store.FindMessageSubscriptionByName(t.Context(), "globalMessageRef", &correlationKey, runtime.ActivityStateActive)

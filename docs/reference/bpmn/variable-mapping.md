@@ -7,6 +7,31 @@ sidebar_label: Variable mapping
 
 ZenBPM stores process data as variables. BPMN elements can read variables from their current scope, create local variables while they execute, and propagate selected values back to the parent or catching scope.
 
+## Input mappings
+
+Input mappings create the local variables of an element when a token enters it. Each mapping evaluates its `source` and stores the result under the name given in `target`:
+
+```xml
+<zenbpm:ioMapping>
+  <zenbpm:input source="=order.totalAmount" target="amount" />
+  <zenbpm:input source="EUR" target="currency" />
+</zenbpm:ioMapping>
+```
+
+- A `source` that starts with `=` is a FEEL expression. Any other `source` is taken as text, as it stands: `EUR` above sets `currency` to the text `EUR`.
+- An expression reads the variables of the process instance. It can't read the target of another input mapping of the same element.
+- The results stay local to the element. They don't change the variables of the process instance; data leaves an element only through [output mappings](#output-mappings).
+
+What an element does with its local variables depends on its type:
+
+| Element type | Use of the mapped variables |
+| --- | --- |
+| Tasks that create a job, such as Service Tasks and User Tasks | They are the variables of the job. The job doesn't receive the other variables of the process instance, so without input mappings a worker gets none of them. |
+| Business Rule Tasks that call a decision | They are the input of the decision. |
+| Call Activities | The called instance starts with a copy of the parent's variables plus the mapped values. See [Call activity](supported-elements/activities/call-activity.md). |
+
+When the input mappings of a task don't evaluate, for example because an expression reads a variable that isn't there, the engine raises an incident on the element. Resolving the incident evaluates the mappings again with the variables as they are then, and the engine refuses the resolution while they still don't evaluate.
+
 ## Output mappings
 
 Output mappings control which variables are written from an element's local scope back to the parent process scope. ZenBPM uses different default propagation rules for activities and catching events.

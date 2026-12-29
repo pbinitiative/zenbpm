@@ -25,7 +25,7 @@ Business Process Model and Notation (BPMN) is a graphical representation for spe
 - **Lightweight Design**: Minimal resource footprint with fast startup time and efficient execution
 - **BPMN 2.0 Support**: Executes standard BPMN 2.0 processes, including subprocesses, call activities, multi-instance activities, and timer, message and error events ([supported elements](reference/bpmn/supported-elements/index.mdx))
 - **DMN Support**: Evaluates decision tables, literal expressions and decision requirements graphs, on their own or from business rule tasks ([supported elements](reference/dmn/supported-elements/index.md))
-- **Job Workers**: Workers pick up jobs over gRPC or REST, with retries, backoff and job locks, and official [Go and Java clients](static/client-libraries.md) are available
+- **Job Workers**: Workers pick up jobs over gRPC or REST, with retries, backoff and job locks, and official [Go and Java clients](static/client-libraries.mdx) are available
 - **REST API**: Comprehensive REST API for process management
 - **gRPC Interface**: High-performance gRPC interface for system integration
 - **Distributed Architecture**: Support for clustering and distributed execution

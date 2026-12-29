@@ -2,6 +2,10 @@
 sidebar_position: 110
 description: "ZenBPM's official Go and Java client libraries: deploy processes, start instances and run job workers over REST and gRPC, with a Spring Boot starter for Java."
 ---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
 # Client Libraries
 
 ZenBPM provides officially supported client libraries in multiple programming languages to help developers integrate with the engine more easily.
@@ -23,7 +27,8 @@ In Go, use the `CreateProcessDefinitionWithBodyWithResponse` or
 `CreateProcessDefinitionMultipartBody` and `CreateProcessDefinitionMultipartRequestBody`
 types have been removed.
 
-## Go Client
+<Tabs groupId="client-language">
+<TabItem value="go" label="Go" default>
 
 The Go client is part of the ZenBPM engine and is available as package `github.com/pbinitiative/zenbpm/pkg/zenclient`.
 
@@ -144,7 +149,8 @@ The failure names the delivery token of its delivery, `job.GetDeliveryToken()`, 
 however often it reaches the engine, and not at all once the job was handed out again, as after the
 lock of the delivery lapsed while the handler still worked: the newer delivery decides. See
 [Delivery tokens](../reference/jobs.md#delivery-tokens).
-## Java Client
+</TabItem>
+<TabItem value="java" label="Java">
 
 The Java client is available on GitHub at [pbinitiative/zenbpm-java-client](https://github.com/pbinitiative/zenbpm-java-client). Its Maven group and Java package prefix are `org.pbinitiative.zenbpm`.
 
@@ -323,6 +329,9 @@ The BPMN service task's job type must match the annotation. Declare `xmlns:zenbp
 ```
 
 Deploy the BPMN `File` and start the instance through `ZenbpmRestService`, passing `Map.of("email", "customer@example.com")` and a business key. The `EmailWorker` then receives and completes the `send-email` job over gRPC; the mappings copy its `emailSent` and `confirmation` outputs into process variables.
+
+</TabItem>
+</Tabs>
 
 ## Future Clients
 

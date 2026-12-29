@@ -1,0 +1,41 @@
+---
+id: first-process-in-the-ui
+title: Run your first process in the UI
+sidebar_position: 2
+description: Deploy a BPMN process, start an instance and complete its job in the ZenBPM UI, without writing code.
+---
+
+# Run your first process in the UI
+
+This chapter runs a process from start to end in your browser, with no code and no API calls. You upload a ready-made process, start an instance, and complete its one job by hand.
+
+## Before you start {#before-you-start}
+
+Start the engine together with the web UI, as [Run the engine](run-the-engine.mdx#optional-ui) shows, and open `http://localhost:9000`. The home page shows two cards, **Processes** and **Decisions**, with the number of definitions and instances in the engine.
+
+## Step 1: Upload the process {#step-1-upload}
+
+The process is `first-bpmn-process.bpmn`, in the `getting-started/02-first-bpmn-process/` folder of the examples you cloned. It has one service task, *Log Greeting*.
+
+Open **Processes**, choose **Upload BPMN** and pick the file. The UI confirms the deployment, and **First BPMN process** appears in the list of definitions.
+
+## Step 2: Start an instance {#step-2-start}
+
+Open the process and choose **Start Instance**. Leave the variables at `{}` and choose **Start**. Then choose **View Instance** on the confirmation.
+
+## Step 3: See it wait {#step-3-wait}
+
+The instance is **Active**, and the diagram marks *Log Greeting*. The engine has created a job for this task and waits for it to be completed. The **Jobs** tab lists the job, with the type `log-worker`.
+
+In a real application, a job worker completes such jobs: a small program, written by a developer, that subscribes to the job type, does the work and reports the result. The UI can't run a worker, so in this chapter you take its place.
+
+## Step 4: Complete the job {#step-4-complete}
+
+Choose **Complete** in the job's row. The dialog offers a box for variables to send back. This process needs none, so leave it at `{}` and choose **Complete**.
+
+The instance is now **Completed**: it moved from *Log Greeting* to the end event, as it would have after a worker completed the job.
+
+## Next {#next}
+
+- [Complete a human task in the UI](human-task-in-the-ui.mdx): a step that waits for a person, with a form.
+- [First BPMN process](first-bpmn-process.mdx): the same process over the REST API, with a worker in Go or Java that completes the job for you.

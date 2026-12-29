@@ -15,7 +15,7 @@ The finished file is [`order-shipping.bpmn`](https://github.com/pbinitiative/zen
 
 ## Before you start
 
-Run the engine and the UI: in a clone of [zenbpm-examples](https://github.com/pbinitiative/zenbpm-examples), run `docker compose up -d` in the root folder. The UI is at `http://localhost:9000`.
+Run the engine and the UI: in a clone of [zenbpm-examples](https://github.com/pbinitiative/zenbpm-examples), run `docker compose up -d` in the root folder. The UI is at `http://localhost:9000`. New to the UI? [Run your first process in the UI](../getting-started/first-process-in-the-ui.mdx) walks through it.
 
 ## Steps
 
@@ -39,7 +39,7 @@ Click the empty canvas. Under **General**, set **ID** to a stable, readable valu
 
 ### 4. Give each service task a job type
 
-Select the task. Under **Task definition**, set **Type**, such as `reserve-stock`. When an instance reaches the task, the engine creates a job of this type and waits until a job worker for that type completes it. **Retries** is optional.
+Select the task. Under **Task definition**, set **Type**, such as `reserve-stock`. When an instance reaches the task, the engine creates a job of this type and waits until a job worker for that type completes it. [Run your first process in the UI](../getting-started/first-process-in-the-ui.mdx#step-3-wait) shows such a job waiting. **Retries** is optional.
 
 ![The Task definition group of a service task with the Type and Retries fields](./assets/designer-4-task-definition.png)
 

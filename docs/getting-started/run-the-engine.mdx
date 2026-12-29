@@ -69,7 +69,7 @@ ZenBPM has a web UI. It's off by default; start it alongside the engine with:
 docker compose --profile ui up -d
 ```
 
-Then open http://localhost:9000. This tutorial uses only the terminal, but the UI is handy for watching instances.
+Then open http://localhost:9000. The next two chapters use the UI; the chapters after them use only the terminal, where the UI is handy for watching instances.
 
 ## Stop {#stop}
 
@@ -95,4 +95,7 @@ The compose file mounts a small single-node config (`conf/zenbpm/conf.yaml`) tha
 
 ## Next {#next}
 
-The engine is running. Next, [First BPMN process](first-bpmn-process) — deploy a process, write a worker, and watch an instance execute.
+The engine is running. Choose how to go on:
+
+- [Run your first process in the UI](first-process-in-the-ui.mdx): deploy a process and watch an instance run in your browser, without code.
+- [First BPMN process](first-bpmn-process.mdx): deploy a process over the REST API, write a worker, and watch an instance execute.

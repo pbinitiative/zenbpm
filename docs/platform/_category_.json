@@ -1,0 +1,8 @@
+{
+  "label": "Platform",
+  "position": 3,
+  "link": {
+    "type": "generated-index",
+    "description": "Deploy processes, run instances, and work tasks entirely through ZenBPM UI — no code, no API calls."
+  }
+}

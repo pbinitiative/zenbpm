@@ -1,9 +1,13 @@
+// Package state holds the replicated state of the main cluster: its nodes,
+// partitions, restore operation and process definition allocations.
 package state
 
 import (
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"math/rand"
+	"slices"
 
 	"github.com/hashicorp/raft"
 	"github.com/pbinitiative/zenbpm/internal/cluster/zenerr"
@@ -15,12 +19,33 @@ import (
 // information about currently active partition and Nodes in the cluster.
 // +k8s:deepcopy-gen=true
 type Cluster struct {
-	// Config stores desired cluster configuration. At the start of the cluster its picked up from app configuration and later updated by calling GRPC API.
+	// Config stores the desired cluster configuration. Each node seeds it from
+	// its own application configuration; no raft command writes it (the
+	// ConfigurationUpdate call is not implemented), so it is only replicated
+	// when a node restores a snapshot.
 	Config ClusterConfig `json:"clusterConfig"`
 	// Partitions stores current cluster partition state
 	Partitions map[uint32]Partition `json:"partitions"`
 	// Nodes stores information about current cluster members
 	Nodes map[string]Node `json:"nodes"`
+	// Restore is the current (or most recent) cluster restore operation. While
+	// it gates the cluster (see RestoreOperation.GatesCluster) engines are
+	// stopped and client-facing mutations are rejected.
+	Restore RestoreOperation `json:"restore"`
+	// ProcessDefinitions holds, per BPMN process id, the cluster-wide version
+	// and key allocation every partition deploys (see AllocateProcessDefinition).
+	ProcessDefinitions map[string]ProcessDefinitionVersions `json:"processDefinitions,omitempty"`
+	// ProcessDefinitionKeyClockMillis is the millisecond the last allocated
+	// definition key was built from. It only moves forward, so every
+	// allocation gets a millisecond of its own whatever the writers' clocks
+	// say, which keeps the keys unique.
+	ProcessDefinitionKeyClockMillis int64 `json:"processDefinitionKeyClockMillis,omitempty"`
+	// MinProtocolVersion is the protocol version the raft log requires of
+	// every member: the highest version of any command it holds (see
+	// CurrentProtocolVersion). It is raised when such a command is applied and
+	// never lowered; a node running a binary below it cannot join, since it
+	// would stop when the log delivers the command.
+	MinProtocolVersion int32 `json:"minProtocolVersion,omitempty"`
 }
 
 func (c Cluster) GetNode(nodeId string) (Node, error) {
@@ -33,6 +58,9 @@ func (c Cluster) GetNode(nodeId string) (Node, error) {
 	return Node{}, zenerr.ErrNodeNotFound
 }
 
+// GetLeastStressedPartitionLeader returns the node with the fewest partitions
+// among those leading one. A cluster which knows no partition leader at the
+// moment is zenerr.Unavailable.
 func (c Cluster) GetLeastStressedPartitionLeader() (Node, error) {
 	minNode := Node{}
 node:
@@ -48,7 +76,7 @@ node:
 		}
 	}
 	if minNode.Id == "" {
-		return minNode, fmt.Errorf("failed to find node")
+		return minNode, zenerr.Unavailable(fmt.Errorf("no partition leader available"))
 	}
 	return minNode, nil
 }
@@ -66,35 +94,96 @@ func (c Cluster) GetLeastStressedNode() (Node, error) {
 	return minNode, nil
 }
 
-// GetPartitionFollower preferably returns partition follower node and if it does not exist it returns the leader
+// GetPartitionFollower preferably returns partition follower node and if it
+// does not exist it returns the leader. A partition the cluster does not have
+// and is not going to form is zenerr.ErrPartitionAbsent, one which is still
+// forming or which no healthy node serves at the moment zenerr.Unavailable.
 func (c Cluster) GetPartitionFollower(partition uint32) (Node, error) {
-	partitionState, ok := c.Partitions[partition]
-	if !ok {
-		return Node{}, fmt.Errorf("partition not found")
+	if _, ok := c.Partitions[partition]; !ok {
+		if c.PartitionAbsent(partition) {
+			return Node{}, fmt.Errorf("%w: partition %d", zenerr.ErrPartitionAbsent, partition)
+		}
+		return Node{}, zenerr.Unavailable(fmt.Errorf("partition %d has not formed yet", partition))
 	}
-	partitionLeaderId := partitionState.LeaderId
-	var partitionFollower Node
+
+	var aliveLeader Node
 	for _, node := range c.Nodes {
-		nodePartition, hasPartition := node.Partitions[partition]
-		if !hasPartition {
+		if node.State == NodeStateShutdown {
 			continue
 		}
-		if nodePartition.Role == RoleFollower && nodePartition.State == NodePartitionStateInitialized {
-			partitionFollower = node
-			break
+		p, ok := node.Partitions[partition]
+		if !ok || p.State != NodePartitionStateInitialized {
+			continue
+		}
+		switch p.Role {
+		case RoleFollower:
+			return node, nil // prefer any alive initialized follower
+		case RoleLeader:
+			aliveLeader = node // remember as fallback
 		}
 	}
-	var winningNode Node
-	if partitionFollower.Addr == "" {
-		leader, ok := c.Nodes[partitionLeaderId]
-		if !ok || leader.Partitions[partition].State != NodePartitionStateInitialized {
-			return Node{}, fmt.Errorf("partition has no initialized node")
-		}
-		winningNode = leader
-	} else {
-		winningNode = partitionFollower
+
+	if aliveLeader.Addr != "" {
+		return aliveLeader, nil
 	}
-	return winningNode, nil
+	return Node{}, zenerr.Unavailable(fmt.Errorf("no healthy node hosts partition %d", partition))
+}
+
+// ActivePartitionLeader returns the address and id of the node that currently
+// leads the partition, or empty strings when the recorded leader is shut down,
+// no longer holds the leader role for the partition, or is unknown.
+func (c Cluster) ActivePartitionLeader(partitionID uint32) (addr string, nodeID string) {
+	partitionState, ok := c.Partitions[partitionID]
+	if !ok || partitionState.LeaderId == "" {
+		return "", ""
+	}
+	leader, ok := c.Nodes[partitionState.LeaderId]
+	if !ok || leader.State == NodeStateShutdown {
+		return "", ""
+	}
+	leaderPartition, ok := leader.Partitions[partitionID]
+	if !ok || leaderPartition.Role != RoleLeader {
+		return "", ""
+	}
+	return leader.Addr, leader.Id
+}
+
+// PartitionAbsent reports whether the cluster does not have the partition and
+// is not going to form it, so that a key routed to it names nothing and never
+// will: partition 0, which is reserved for global resources, or one past the
+// partitions the cluster formed. It only says so once every desired partition
+// has been formed (see partitionsFormed). Before that, a partition missing
+// from the state may still be forming, and a node which has not caught up with
+// the log does not know the partitions at all; neither can tell an absent
+// partition from one without a leader yet. A partition which exists but has
+// no leader at the moment is never absent.
+func (c Cluster) PartitionAbsent(partitionID uint32) bool {
+	if _, ok := c.Partitions[partitionID]; ok {
+		return false
+	}
+	return c.partitionsFormed()
+}
+
+// partitionsFormed reports whether the state knows the desired partition
+// count and every one of the partitions 1 to that count has been formed, that
+// is, has reported a leader into the state at least once. The cluster leader
+// forms them one by one in that order (see Controller.performLeaderOperations).
+//
+// The desired count is the node's own (see Config), so this relies on every
+// node being configured with the same count. config.Cluster.ValidateDesiredPartitions
+// pins it to 1 today; a node with a smaller count would take a partition of
+// the cluster for absent, one with a larger count would never see the
+// partitions formed. Lifting that limit needs the count replicated first.
+func (c Cluster) partitionsFormed() bool {
+	if c.Config.DesiredPartitions == 0 {
+		return false
+	}
+	for partitionID := uint32(1); partitionID <= c.Config.DesiredPartitions; partitionID++ {
+		if _, ok := c.Partitions[partitionID]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // PartitionLeaderInitialized reports whether the recorded leader exists and
@@ -150,6 +239,25 @@ func (c Cluster) GetPartitionIdFromString(str string) uint32 {
 		bitSum = bitSum + uint32(character)
 	}
 	return bitSum%uint32(len(c.Partitions)) + 1
+}
+
+// DefinitionSubscriptionPartition returns the partition that owns the
+// definition-level subscriptions (timer/message start events, instantiating
+// receive tasks) of a process. Deployment registers them there and nowhere
+// else, engine startup recovers them there, and restore reconciliation imports
+// them there, so the three must always agree on this function.
+func (c Cluster) DefinitionSubscriptionPartition(processId string) uint32 {
+	partitionIds := make([]uint32, 0, len(c.Partitions))
+	for partitionId := range c.Partitions {
+		partitionIds = append(partitionIds, partitionId)
+	}
+	slices.Sort(partitionIds)
+	if len(partitionIds) == 0 {
+		return 0
+	}
+	hash := fnv.New32a()
+	_, _ = hash.Write([]byte(processId))
+	return partitionIds[int(hash.Sum32()%uint32(len(partitionIds)))] // #nosec G115 -- partition counts are far below MaxUint32
 }
 
 // GetPartitionIdForMessageSubscriptionPointer returns the partition that owns the routing pointer for a
@@ -221,6 +329,11 @@ type Node struct {
 	State      NodeState                `json:"state"`
 	Role       Role                     `json:"role"`
 	Partitions map[uint32]NodePartition `json:"partitions"`
+	// ProtocolVersion is the version of the main raft command set the node's
+	// binary implements, as the node announced it since it last started; zero
+	// while it has not (a node that is still starting, or one running a binary
+	// that predates the announcement). See CurrentProtocolVersion.
+	ProtocolVersion int32 `json:"protocolVersion,omitempty"`
 	// TODO: add zones
 }
 

@@ -1,3 +1,7 @@
+---
+description: "How to run the Trivy scans of ZenBPM's container image, file system and secrets on your machine, and how their findings reach GitHub code scanning."
+---
+
 # Trivy Security Scans
 
 ## Run Locally

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/raft"
 	"github.com/pbinitiative/zenbpm/internal/cluster/command/proto"
 	"github.com/pbinitiative/zenbpm/internal/cluster/network"
 	"github.com/pbinitiative/zenbpm/internal/cluster/state"
@@ -15,6 +16,7 @@ import (
 	"github.com/pbinitiative/zenbpm/internal/config"
 	"github.com/pbinitiative/zenbpm/internal/rqlitecompat/random"
 	"github.com/rqlite/rqlite/v10/tcp"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -24,8 +26,8 @@ func TestNonOpenStore(t *testing.T) {
 		NodeId: random.String(),
 	}
 	s, ln := newMustTestStore(t, c)
-	defer func() { require.NoError(t, s.Close(true)) }()
 	defer func() { require.NoError(t, ln.Close()) }()
+	defer func() { require.NoError(t, s.Close(true)) }()
 
 	if err := s.Stepdown(false); err != zenerr.ErrNotOpen {
 		t.Fatalf("wrong error received for non-open store: %s", err)
@@ -68,8 +70,8 @@ func TestOpenStoreSingleNode(t *testing.T) {
 	}
 
 	s, ln := newMustTestStore(t, c)
-	defer func() { require.NoError(t, s.Close(true)) }()
 	defer func() { require.NoError(t, ln.Close()) }()
+	defer func() { require.NoError(t, s.Close(true)) }()
 	if err := s.Open(); err != nil {
 		t.Fatalf("failed to open store: %s", err.Error())
 	}
@@ -167,6 +169,286 @@ func TestStoreRestartSingleNode(t *testing.T) {
 	}, 5*time.Second, 100*time.Millisecond, "expected testNode to be found in the store in error state")
 }
 
+// TestShutdownNodeIsIdempotent verifies that calling shutdownNode twice on
+// a node that is already in NodeStateShutdown does not produce a second
+// Raft log entry.
+//
+// Regression: the raft observer fires FailedHeartbeatObservation every
+// heartbeat interval for a dead peer. shutdownNode was writing a fresh
+// NodeChange on every call, producing unbounded Raft log growth and a
+// runaway cluster-state-change notification loop on all nodes.
+func TestShutdownNodeIsIdempotent(t *testing.T) {
+	c := config.Cluster{
+		Raft: config.ClusterRaft{
+			Dir: t.TempDir(),
+		},
+		NodeId: random.String(),
+	}
+
+	s, ln := newMustTestStore(t, c)
+	defer func() { require.NoError(t, ln.Close()) }()
+	defer func() { require.NoError(t, s.Close(true)) }()
+	if err := s.Open(); err != nil {
+		t.Fatalf("failed to open store: %s", err)
+	}
+
+	if err := s.Bootstrap(&state.Node{
+		Id:         s.raftID,
+		Addr:       s.Addr(),
+		Partitions: map[uint32]state.NodePartition{},
+	}); err != nil {
+		t.Fatalf("failed to bootstrap single-node store: %s", err)
+	}
+	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatalf("failed to wait for leader: %s", err)
+	}
+
+	// Seed a peer in the SHUTDOWN state by writing the NodeChange directly,
+	// which is the same path shutdownNode itself takes. This ensures the
+	// precondition (node already marked Shutdown) is established via the FSM.
+	peerId := "peer-1"
+	if err := s.WriteNodeChange(&proto.NodeChange{
+		NodeId: &peerId,
+		State:  proto.NodeState_NODE_STATE_SHUTDOWN.Enum(),
+		Role:   proto.Role_ROLE_TYPE_FOLLOWER.Enum(),
+	}); err != nil {
+		t.Fatalf("failed to seed peer as Shutdown: %s", err)
+	}
+	testPoll(t, func() bool {
+		n, ok := s.state.Nodes[peerId]
+		return ok && n.State == state.NodeStateShutdown
+	}, 50*time.Millisecond, 5*time.Second)
+
+	indexBefore := s.raft.LastIndex()
+
+	// A fresh shutdownNode call for an already-shutdown node must be a no-op.
+	if err := s.shutdownNode(raft.ServerID(peerId)); err != nil {
+		t.Fatalf("shutdownNode returned error on idempotent call: %s", err)
+	}
+
+	// Small grace period so any (unwanted) new log entry would be committed and
+	// visible to LastIndex. 100ms is well beyond the single-node apply window.
+	time.Sleep(100 * time.Millisecond)
+	indexAfter := s.raft.LastIndex()
+
+	if indexAfter != indexBefore {
+		t.Fatalf("shutdownNode on already-shutdown node produced new log entries: before=%d after=%d",
+			indexBefore, indexAfter)
+	}
+}
+
+// TestShutdownNodeClearsPartitionRoles verifies that when a node is marked
+// as Shutdown its NodePartition entries are no longer advertised as
+// RoleFollower — otherwise GetPartitionFollower could still route reads to
+// a dead address.
+//
+// The test asserts the end-state of cluster state after shutdownNode; the
+// exact mechanism (extra NodePartitionChange writes vs. FSM-level clearing)
+// is an implementation choice.
+func TestShutdownNodeClearsPartitionRoles(t *testing.T) {
+	c := config.Cluster{
+		Raft: config.ClusterRaft{
+			Dir: t.TempDir(),
+		},
+		NodeId: random.String(),
+	}
+
+	s, ln := newMustTestStore(t, c)
+	defer func() { require.NoError(t, ln.Close()) }()
+	defer func() { require.NoError(t, s.Close(true)) }()
+	if err := s.Open(); err != nil {
+		t.Fatalf("failed to open store: %s", err)
+	}
+
+	if err := s.Bootstrap(&state.Node{
+		Id:         s.raftID,
+		Addr:       s.Addr(),
+		Partitions: map[uint32]state.NodePartition{},
+	}); err != nil {
+		t.Fatalf("failed to bootstrap single-node store: %s", err)
+	}
+	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatalf("failed to wait for leader: %s", err)
+	}
+
+	peerId := "peer-1"
+
+	// Register the peer as a Started Follower on partition 1. This mirrors
+	// the pre-crash state of a live partition follower.
+	if err := s.WriteNodeChange(&proto.NodeChange{
+		NodeId: &peerId,
+		State:  proto.NodeState_NODE_STATE_STARTED.Enum(),
+		Role:   proto.Role_ROLE_TYPE_FOLLOWER.Enum(),
+	}); err != nil {
+		t.Fatalf("failed to register peer: %s", err)
+	}
+	if err := s.WritePartitionChange(&proto.NodePartitionChange{
+		NodeId:      &peerId,
+		PartitionId: new(uint32(1)),
+		State:       proto.NodePartitionState_NODE_PARTITION_STATE_INITIALIZED.Enum(),
+		Role:        proto.Role_ROLE_TYPE_FOLLOWER.Enum(),
+	}); err != nil {
+		t.Fatalf("failed to set peer partition role: %s", err)
+	}
+	testPoll(t, func() bool {
+		n, ok := s.state.Nodes[peerId]
+		if !ok {
+			return false
+		}
+		p, ok := n.Partitions[1]
+		return ok && p.Role == state.RoleFollower
+	}, 50*time.Millisecond, 5*time.Second)
+
+	// Now mark the peer as shutdown.
+	if err := s.shutdownNode(raft.ServerID(peerId)); err != nil {
+		t.Fatalf("shutdownNode returned error: %s", err)
+	}
+
+	// After shutdown, the node's partition role must not be Follower —
+	// otherwise a stale Follower entry keeps the dead node eligible for
+	// follower-routed reads.
+	testPoll(t, func() bool {
+		n, ok := s.state.Nodes[peerId]
+		if !ok {
+			return false
+		}
+		if n.State != state.NodeStateShutdown {
+			return false
+		}
+		p, ok := n.Partitions[1]
+		if !ok {
+			// acceptable: partition entry removed entirely
+			return true
+		}
+		return p.Role != state.RoleFollower
+	}, 50*time.Millisecond, 5*time.Second)
+}
+
+// TestResumeNodeRestoresPartitionFollowerRole verifies that a follower whose
+// NodePartition.Role was cleared to UNKNOWN by shutdownNode has it restored
+// to Follower on heartbeat resume. Without this, role selectors that switch
+// on Role silently skip the node (see Cluster.GetPartitionFollower), causing
+// read load to pile on the leader after a transient cluster partition.
+//
+// The partition-leader slot is intentionally not restored here — that's the
+// partition raft's authority, driven by PartitionNodeLeaderChange.
+func TestResumeNodeRestoresPartitionFollowerRole(t *testing.T) {
+	c := config.Cluster{
+		Raft: config.ClusterRaft{
+			Dir: t.TempDir(),
+		},
+		NodeId: random.String(),
+	}
+
+	s, ln := newMustTestStore(t, c)
+	defer func() { require.NoError(t, ln.Close()) }()
+	defer func() { require.NoError(t, s.Close(true)) }()
+	if err := s.Open(); err != nil {
+		t.Fatalf("failed to open store: %s", err)
+	}
+
+	if err := s.Bootstrap(&state.Node{
+		Id:         s.raftID,
+		Addr:       s.Addr(),
+		Partitions: map[uint32]state.NodePartition{},
+	}); err != nil {
+		t.Fatalf("failed to bootstrap single-node store: %s", err)
+	}
+	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatalf("failed to wait for leader: %s", err)
+	}
+
+	peerId := "peer-1"
+
+	// Register a follower on partition 1, mirroring the pre-partition state.
+	if err := s.WriteNodeChange(&proto.NodeChange{
+		NodeId: new(peerId),
+		State:  proto.NodeState_NODE_STATE_STARTED.Enum(),
+		Role:   proto.Role_ROLE_TYPE_FOLLOWER.Enum(),
+	}); err != nil {
+		t.Fatalf("failed to register peer: %s", err)
+	}
+	if err := s.WritePartitionChange(&proto.NodePartitionChange{
+		NodeId:      new(peerId),
+		PartitionId: new(uint32(1)),
+		State:       proto.NodePartitionState_NODE_PARTITION_STATE_INITIALIZED.Enum(),
+		Role:        proto.Role_ROLE_TYPE_FOLLOWER.Enum(),
+	}); err != nil {
+		t.Fatalf("failed to set peer partition role: %s", err)
+	}
+	testPoll(t, func() bool {
+		n, ok := s.ClusterState().Nodes[peerId]
+		if !ok {
+			return false
+		}
+		p, ok := n.Partitions[1]
+		return ok && p.Role == state.RoleFollower
+	}, 50*time.Millisecond, 5*time.Second)
+
+	// Shut the peer down: clears its partition role to UNKNOWN (zero value).
+	if err := s.shutdownNode(raft.ServerID(peerId)); err != nil {
+		t.Fatalf("shutdownNode returned error: %s", err)
+	}
+	testPoll(t, func() bool {
+		n, ok := s.ClusterState().Nodes[peerId]
+		if !ok || n.State != state.NodeStateShutdown {
+			return false
+		}
+		p, ok := n.Partitions[1]
+		return !ok || p.Role != state.RoleFollower
+	}, 50*time.Millisecond, 5*time.Second)
+
+	// Resume the peer. NodeState flips back to Started and the partition
+	// role is restored to Follower as a side-effect of the NodeChange FSM apply.
+	if err := s.resumeNode(raft.ServerID(peerId)); err != nil {
+		t.Fatalf("resumeNode returned error: %s", err)
+	}
+	testPoll(t, func() bool {
+		n, ok := s.ClusterState().Nodes[peerId]
+		if !ok || n.State != state.NodeStateStarted {
+			return false
+		}
+		p, ok := n.Partitions[1]
+		return ok && p.Role == state.RoleFollower
+	}, 50*time.Millisecond, 5*time.Second)
+}
+
+// TestNodeChangeRecordsProtocolVersionUntilShutdown verifies that a node's
+// announced protocol version is recorded, kept by changes that do not carry
+// one, and cleared when the node shuts down, so that a node coming back
+// announces again and one coming back with an older binary is not mistaken
+// for the one that left.
+func TestNodeChangeRecordsProtocolVersionUntilShutdown(t *testing.T) {
+	s := newBootstrappedTestStore(t)
+	peerId := "peer-1"
+
+	require.NoError(t, s.WriteNodeChange(&proto.NodeChange{
+		NodeId: new(peerId), State: proto.NodeState_NODE_STATE_STARTED.Enum(), Role: proto.Role_ROLE_TYPE_FOLLOWER.Enum(),
+	}))
+	assert.Zero(t, s.ClusterState().Nodes[peerId].ProtocolVersion, "a node the leader added has announced nothing yet")
+
+	require.NoError(t, s.WriteNodeChange(&proto.NodeChange{NodeId: new(peerId), ProtocolVersion: new(int32(3))}))
+	peer := s.ClusterState().Nodes[peerId]
+	assert.Equal(t, int32(3), peer.ProtocolVersion)
+	assert.Equal(t, state.NodeStateStarted, peer.State, "an announcement changes nothing else")
+
+	require.NoError(t, s.WriteNodeChange(&proto.NodeChange{NodeId: new(peerId), Addr: new("127.0.0.1:9")}))
+	assert.Equal(t, int32(3), s.ClusterState().Nodes[peerId].ProtocolVersion, "a change without a version keeps the announced one")
+
+	require.NoError(t, s.shutdownNode(raft.ServerID(peerId)))
+	assert.Zero(t, s.ClusterState().Nodes[peerId].ProtocolVersion, "a shutdown clears the announced version")
+	require.NoError(t, s.WriteNodeChange(&proto.NodeChange{NodeId: new(peerId), ProtocolVersion: new(int32(3))}))
+	assert.Zero(t, s.ClusterState().Nodes[peerId].ProtocolVersion, "an announcement in flight does not survive the shutdown")
+	require.NoError(t, s.WriteNodeChange(&proto.NodeChange{NodeId: new(peerId), State: proto.NodeState_NODE_STATE_SHUTDOWN.Enum(), ProtocolVersion: new(int32(3))}))
+	assert.Zero(t, s.ClusterState().Nodes[peerId].ProtocolVersion, "a version announced with the shutdown is dropped")
+	require.NoError(t, s.resumeNode(raft.ServerID(peerId)))
+	assert.Zero(t, s.ClusterState().Nodes[peerId].ProtocolVersion, "a resumed node has to announce again")
+	require.NoError(t, s.WriteNodeChange(&proto.NodeChange{NodeId: new(peerId), ProtocolVersion: new(int32(3))}))
+	assert.Equal(t, int32(3), s.ClusterState().Nodes[peerId].ProtocolVersion, "the resumed node announced again")
+
+	assert.Equal(t, state.CurrentProtocolVersion, s.ClusterState().Nodes[s.raftID].ProtocolVersion, "the leader announced its own version when it took leadership")
+}
+
 // Test_SingleNodeSnapshot tests that the Store correctly takes a snapshot
 // and recovers from it.
 func TestSingleNodeSnapshot(t *testing.T) {
@@ -177,8 +459,8 @@ func TestSingleNodeSnapshot(t *testing.T) {
 	}
 
 	s, ln := newMustTestStore(t, c)
-	defer func() { require.NoError(t, s.Close(true)) }()
 	defer func() { require.NoError(t, ln.Close()) }()
+	defer func() { require.NoError(t, s.Close(true)) }()
 	if err := s.Open(); err != nil {
 		t.Fatalf("failed to open store: %s", err.Error())
 	}
@@ -288,6 +570,105 @@ func (m *mockSnapshotSink) ID() string {
 
 func (m *mockSnapshotSink) Cancel() error {
 	return nil
+}
+
+// TestWriteRestoreChange verifies that restore operation transitions are
+// replicated through the Raft log, applied atomically by the FSM, and that a
+// refused transition surfaces as *state.RestoreRejectedError while leaving the
+// state untouched.
+func TestWriteRestoreChange(t *testing.T) {
+	c := config.Cluster{
+		Raft: config.ClusterRaft{
+			Dir: t.TempDir(),
+		},
+		NodeId: random.String(),
+	}
+
+	s, ln := newMustTestStore(t, c)
+	defer func() { require.NoError(t, ln.Close()) }()
+	defer func() { require.NoError(t, s.Close(true)) }()
+	if err := s.Open(); err != nil {
+		t.Fatalf("failed to open store: %s", err)
+	}
+	if err := s.Bootstrap(&state.Node{
+		Id:         s.raftID,
+		Addr:       s.Addr(),
+		Partitions: map[uint32]state.NodePartition{},
+	}); err != nil {
+		t.Fatalf("failed to bootstrap single-node store: %s", err)
+	}
+	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatalf("failed to wait for leader: %s", err)
+	}
+
+	require.False(t, s.ClusterState().RestoreInProgress(), "no restore expected initially")
+
+	acquire := func(id string, now int64) (state.RestoreOperation, error) {
+		return s.WriteRestoreChange(t.Context(), &proto.RestoreOperationChange{
+			Action:          proto.RestoreOperationChange_RESTORE_ACTION_ACQUIRE.Enum(),
+			OperationId:     new(id),
+			CoordinatorId:   new(s.raftID),
+			TotalPartitions: new(uint32(2)),
+			TimestampMillis: new(now),
+			LeaseMillis:     new(int64(30_000)),
+		})
+	}
+	op, err := acquire("op-1", 1_000)
+	require.NoError(t, err)
+	require.Equal(t, "op-1", op.ID)
+	require.Equal(t, uint64(1), op.Epoch)
+	require.Equal(t, state.RestoreStatusActive, op.Status)
+	testPoll(t, func() bool {
+		return s.ClusterState().RestoreInProgress()
+	}, 50*time.Millisecond, 5*time.Second)
+
+	// a second coordinator cannot acquire while the lease is alive
+	_, err = acquire("op-2", 2_000)
+	var rejected *state.RestoreRejectedError
+	require.ErrorAs(t, err, &rejected)
+	require.Equal(t, "op-1", rejected.Current.ID)
+	require.Equal(t, "op-1", s.ClusterState().Restore.ID, "rejected acquire must not change the state")
+
+	// the owner advances the phase; a stale epoch is fenced out
+	_, err = s.WriteRestoreChange(t.Context(), &proto.RestoreOperationChange{
+		Action:          proto.RestoreOperationChange_RESTORE_ACTION_UPDATE.Enum(),
+		OperationId:     new("op-1"),
+		Epoch:           new(uint64(7)),
+		Phase:           proto.RestorePhase_RESTORE_PHASE_LOADING.Enum(),
+		TimestampMillis: new(int64(3_000)),
+	})
+	require.ErrorAs(t, err, &rejected)
+	op, err = s.WriteRestoreChange(t.Context(), &proto.RestoreOperationChange{
+		Action:              proto.RestoreOperationChange_RESTORE_ACTION_UPDATE.Enum(),
+		OperationId:         new("op-1"),
+		Epoch:               new(uint64(1)),
+		Phase:               proto.RestorePhase_RESTORE_PHASE_LOADING.Enum(),
+		CompletedPartitions: new(uint32(1)),
+		TimestampMillis:     new(int64(3_000)),
+		LeaseMillis:         new(int64(30_000)),
+	})
+	require.NoError(t, err)
+	require.Equal(t, state.RestorePhaseLoading, op.Phase)
+	require.Equal(t, uint32(1), op.CompletedPartitions)
+	require.True(t, op.DataModified)
+
+	// completing lifts the gate
+	op, err = s.WriteRestoreChange(t.Context(), &proto.RestoreOperationChange{
+		Action:          proto.RestoreOperationChange_RESTORE_ACTION_COMPLETE.Enum(),
+		OperationId:     new("op-1"),
+		Epoch:           new(uint64(1)),
+		TimestampMillis: new(int64(4_000)),
+	})
+	require.NoError(t, err)
+	require.Equal(t, state.RestoreStatusCompleted, op.Status)
+	testPoll(t, func() bool {
+		return !s.ClusterState().RestoreInProgress()
+	}, 50*time.Millisecond, 5*time.Second)
+
+	// a new restore takes the next epoch
+	op, err = acquire("op-2", 5_000)
+	require.NoError(t, err)
+	require.Equal(t, uint64(2), op.Epoch)
 }
 
 func newMustTestStore(t *testing.T, c config.Cluster) (*Store, net.Listener) {

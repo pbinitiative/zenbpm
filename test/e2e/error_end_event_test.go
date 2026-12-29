@@ -418,11 +418,6 @@ func TestErrorEndEventWithParallelGateway(t *testing.T) {
 	})
 }
 
-type processTokenExpectation struct {
-	elementID string
-	state     bpmnruntime.TokenState
-}
-
 func cleanupErrorEndEventProcessInstances(t testing.TB, processInstanceKey int64, childProcessInstanceKeys ...int64) {
 	t.Helper()
 
@@ -488,41 +483,6 @@ func deleteErrorEndEventProcessInstancesErrorSubscriptions(t testing.TB, db *par
 		Parameters: parameters,
 	}})
 	require.NoError(t, err)
-}
-
-func getAllProcessInstanceTokens(t testing.TB, processInstanceKey int64) ([]bpmnruntime.ExecutionToken, error) {
-	t.Helper()
-
-	partitionStore, err := app.node.GetPartitionStore(t.Context(), zenflake.GetPartitionId(processInstanceKey))
-	if err != nil {
-		return nil, fmt.Errorf("failed to get partition store for process instance %d: %w", processInstanceKey, err)
-	}
-
-	tokens, err := partitionStore.GetAllTokensForProcessInstance(t.Context(), processInstanceKey)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get tokens for process instance %d: %w", processInstanceKey, err)
-	}
-
-	return tokens, nil
-}
-
-func assertProcessTokensExact(t testing.TB, processInstanceKey int64, expected []processTokenExpectation) {
-	t.Helper()
-
-	tokens, err := getAllProcessInstanceTokens(t, processInstanceKey)
-	require.NoError(t, err)
-
-	actualSnapshot := make([]string, 0, len(tokens))
-	for _, token := range tokens {
-		actualSnapshot = append(actualSnapshot, fmt.Sprintf("%s:%s", token.ElementId, token.State.String()))
-	}
-
-	expectedSnapshot := make([]string, 0, len(expected))
-	for _, expectedToken := range expected {
-		expectedSnapshot = append(expectedSnapshot, fmt.Sprintf("%s:%s", expectedToken.elementID, expectedToken.state.String()))
-	}
-
-	assert.ElementsMatch(t, expectedSnapshot, actualSnapshot)
 }
 
 func assertProcessActiveElementInstancesExact(t testing.TB, actual []zenclient.ElementInstance, expected []string) {

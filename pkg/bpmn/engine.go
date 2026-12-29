@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pbinitiative/zenbpm/internal/appcontext"
@@ -31,6 +32,17 @@ import (
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/model/bpmn20"
 )
 
+// engineLifecycle owns the background managers started by an Engine. NewEngine
+// returns Engine by value, so this state must be shared by every value copy.
+type engineLifecycle struct {
+	managerMu sync.Mutex
+
+	timerManager atomic.Pointer[timerManager]
+
+	reconciliationMu      sync.RWMutex
+	reconciliationManager *reconciliationManager
+}
+
 // Engine holds the state of the bpmn engine.
 // It interacts with the outside world using persistence storage interface and outside world interacts with it using public methods (message correlations, job updates, ...).
 type Engine struct {
@@ -44,14 +56,64 @@ type Engine struct {
 	tracer         trace.Tracer
 	meter          metric.Meter
 	metrics        *otelPkg.EngineMetrics
-	timerManager   *timerManager
+	lifecycle      *engineLifecycle
 	dmnEngine      *dmn.ZenDmnEngine
 	feelRuntime    script.FeelRuntime
 	jsRuntime      script.JsRuntime
 
+	// ownsFeelRuntime reports whether the engine created feelRuntime itself and is therefore responsible for stopping it.
+	// Runtimes injected through EngineWithStorageAndFeel remain owned by the caller and are never stopped by the engine.
+	ownsFeelRuntime bool
+
+	// ownsJsRuntime reports whether the engine created jsRuntime itself and is therefore responsible for stopping it.
+	// Runtimes injected through EngineWithJs remain owned by the caller and are never stopped by the engine.
+	ownsJsRuntime bool
+
+	// stopOnce guarantees that Stop releases engine-owned script pools (DMN engine, FEEL and JavaScript runtimes)
+	// exactly once, even when Stop is called multiple times or from multiple goroutines. Background-manager shutdown
+	// and context cancellation are intentionally NOT guarded by it (see Stop). It is a pointer because Engine values
+	// are copied (NewEngine returns Engine by value).
+	stopOnce *sync.Once
+
+	// constructed is set once newEngine has finished applying options and creating default runtimes.
+	// Runtime-injecting options consult it to reject being applied to an already constructed engine,
+	// which would orphan an engine-owned runtime and swap the runtime under in-flight evaluations.
+	constructed bool
+
 	// pollTimerDelay is the interval between timer polling cycles.
 	// Defaults to 10 seconds if not set via EngineWithPollTimerDelay.
 	pollTimerDelay time.Duration
+
+	// reconciliationInterval is the interval between bounded scans for
+	// durable Running tokens whose foreground continuation was interrupted.
+	reconciliationInterval time.Duration
+
+	// reconciliationBatchSize limits how many Running tokens a single
+	// recovery scan reads from persistence.
+	reconciliationBatchSize int64
+
+	// reconciliationGracePeriod reduces contention with foreground continuations
+	// for recently active Running tokens. Correctness relies on reloading tokens
+	// under the instance lock, including when the grace period has elapsed.
+	reconciliationGracePeriod time.Duration
+	// disablePeriodicReconciliation leaves startup recovery and explicit wakeups enabled.
+	disablePeriodicReconciliation bool
+
+	// maxProcessInstanceNestingDepth is the maximum allowed nesting depth of a process instance in the parent-child chain
+	// (call activities, sub processes, multi-instance bodies). Creating a child instance deeper than this limit
+	// stops execution and raises an incident, protecting the engine from infinite loops of recursively spawned
+	// process instances. Values <= 0 disable the check. Defaults to DefaultMaxProcessInstanceNestingDepth.
+	maxProcessInstanceNestingDepth int64
+
+	// maxProcessInstanceFlowNodeCount is the maximum total number of flow node executions
+	// allowed within one process instance (summed across all flow nodes). It guards against infinite
+	// sequence-flow loops (e.g., an exclusive gateway looping back forever). Exceeding the limit fails
+	// the token and raises an incident.
+	// Values <= 0 disable the check. Defaults to DefaultMaxProcessInstanceFlowNodeCount.
+	maxProcessInstanceFlowNodeCount int64
+
+	// jobRetryLimits are the defaults and caps of the retries of jobs. Defaults to DefaultJobRetryLimits.
+	jobRetryLimits JobRetryLimits
 
 	// cache that holds process instances being processed by the engine
 	runningInstances *RunningInstancesCache
@@ -61,6 +123,18 @@ type Engine struct {
 	// concurrently-completing instances of the same definition would both observe "no active
 	// definition subscription" and both insert one, leaving duplicate active subscriptions.
 	instantiatingRearmMu *sync.Mutex
+	// definitionMu serialises definition deployments and imports: the
+	// read-check-save of a version must not interleave with another one, or
+	// two identical deployments arriving together save the same key twice.
+	definitionMu *sync.Mutex
+	// archivalMu orders the admission of new process instances against the
+	// archival of their definitions. A start holds it for reading from the
+	// check of its stored definition until its instance is saved; an archival
+	// holds it for writing while it writes the archival mark. The archival
+	// therefore finds every instance admitted before the mark, and a start
+	// after the mark finds the definition archived. Lock order: definitionMu,
+	// archivalMu, instantiatingRearmMu.
+	archivalMu *sync.RWMutex
 
 	// recoverDefinitionSubscriptions reports whether this engine owns startup recovery of
 	// process-definition-level subscriptions for the supplied definition. Standalone engines recover all
@@ -71,8 +145,48 @@ type Engine struct {
 
 type EngineOption = func(*Engine)
 
+type engineFactories struct {
+	newFeelRuntime func() script.FeelRuntime
+	newJsRuntime   func() script.JsRuntime
+	newDmnEngine   func(storage.Storage, script.FeelRuntime) *dmn.ZenDmnEngine
+}
+
+// DefaultMaxProcessInstanceNestingDepth is the default maximum nesting depth of a process
+// instance in the parent-child chain. It can be overridden via EngineWithMaxProcessInstanceNestingDepth.
+const DefaultMaxProcessInstanceNestingDepth int64 = 100
+
+// DefaultMaxProcessInstanceFlowNodeCount is the default maximum total number of flow element
+// executions allowed within one process instance. It can be overridden via
+// EngineWithMaxProcessInstanceFlowNodeCount.
+// It is intentionally much larger than DefaultMaxProcessInstanceNestingDepth: legitimate loops may run
+// thousands of iterations while legitimate nesting rarely exceeds double digits.
+const DefaultMaxProcessInstanceFlowNodeCount int64 = 10000
+
+const (
+	defaultReconciliationInterval    = 60 * time.Second
+	defaultReconciliationGracePeriod = 60 * time.Second
+	defaultReconciliationBatchSize   = int64(256)
+)
+
 // NewEngine creates a new instance of the BPMN Engine;
 func NewEngine(options ...EngineOption) Engine {
+	return newEngine(engineFactories{
+		newFeelRuntime: func() script.FeelRuntime {
+			return feel.NewFeelinRuntime(1, 1)
+		},
+		newJsRuntime: func() script.JsRuntime {
+			return js.NewJsRuntime(1, 1)
+		},
+		newDmnEngine: func(persistence storage.Storage, feelRuntime script.FeelRuntime) *dmn.ZenDmnEngine {
+			return dmn.NewEngine(
+				dmn.EngineWithStorage(persistence),
+				dmn.EngineWithFeel(feelRuntime),
+			)
+		},
+	}, options...)
+}
+
+func newEngine(factories engineFactories, options ...EngineOption) Engine {
 	ctx, cancel := context.WithCancel(context.Background())
 	logger := hclog.Default()
 	meter := otel.GetMeterProvider().Meter("bpmn-engine")
@@ -82,30 +196,48 @@ func NewEngine(options ...EngineOption) Engine {
 		logger.Error("Failed to initialize metrics for the engine", "err", err)
 	}
 	persistence := inmemory.NewStorage()
-	feelRuntime := feel.NewFeelinRuntime(1, 1)
-	jsRuntime := js.NewJsRuntime(1, 1)
 
 	engine := Engine{
-		context:              ctx,
-		contextCancel:        cancel,
-		taskhandlersMu:       &sync.RWMutex{},
-		taskHandlers:         []*taskHandler{},
-		exporters:            []exporter.EventExporter{},
-		persistence:          persistence,
-		logger:               logger,
-		runningInstances:     newRunningInstanceCache(),
-		instantiatingRearmMu: &sync.Mutex{},
-		tracer:               tracer,
-		meter:                meter,
-		metrics:              metrics,
-		feelRuntime:          feelRuntime,
-		jsRuntime:            jsRuntime,
-		dmnEngine:            dmn.NewEngine(dmn.EngineWithStorage(persistence), dmn.EngineWithFeel(feelRuntime)),
+		context:                         ctx,
+		contextCancel:                   cancel,
+		taskhandlersMu:                  &sync.RWMutex{},
+		taskHandlers:                    []*taskHandler{},
+		exporters:                       []exporter.EventExporter{},
+		persistence:                     persistence,
+		logger:                          logger,
+		runningInstances:                newRunningInstanceCache(),
+		instantiatingRearmMu:            &sync.Mutex{},
+		definitionMu:                    &sync.Mutex{},
+		archivalMu:                      &sync.RWMutex{},
+		tracer:                          tracer,
+		meter:                           meter,
+		metrics:                         metrics,
+		lifecycle:                       &engineLifecycle{},
+		maxProcessInstanceNestingDepth:  DefaultMaxProcessInstanceNestingDepth,
+		maxProcessInstanceFlowNodeCount: DefaultMaxProcessInstanceFlowNodeCount,
+		jobRetryLimits:                  DefaultJobRetryLimits(),
+		stopOnce:                        &sync.Once{},
 	}
 
 	for _, option := range options {
 		option(&engine)
 	}
+
+	// Create default runtimes only when none were injected through options.
+	// This avoids paying the pool startup cost (and leaving cleanup goroutines behind) for runtimes
+	// that would immediately be replaced. Defaults created here are owned by the engine and stopped in Stop;
+	// injected runtimes remain owned by their callers.
+	if engine.feelRuntime == nil {
+		engine.feelRuntime = factories.newFeelRuntime()
+		engine.ownsFeelRuntime = true
+	}
+	if engine.jsRuntime == nil {
+		engine.jsRuntime = factories.newJsRuntime()
+		engine.ownsJsRuntime = true
+	}
+	// The DMN engine always reuses the BPMN engine's FEEL runtime and storage, so it never owns a FEEL pool of its own.
+	engine.dmnEngine = factories.newDmnEngine(engine.persistence, engine.feelRuntime)
+	engine.constructed = true
 
 	return engine
 }
@@ -114,32 +246,66 @@ func EngineWithExporter(exporter exporter.EventExporter) EngineOption {
 	return func(engine *Engine) { engine.AddEventExporter(exporter) }
 }
 
+// EngineWithStorage sets the storage used by the BPMN engine and its embedded DMN engine.
+// It is meant for construction time only (through NewEngine).
+// The engine's FEEL runtime (default or injected) is reused for DMN evaluation, so no independent FEEL pool is created.
 func EngineWithStorage(persistence storage.Storage) EngineOption {
 	return func(engine *Engine) {
 		engine.persistence = persistence
-		// The BPMN engine owns this runtime. Reuse it for DMN evaluation instead
-		// of creating a second default FEEL worker pool with no shutdown owner.
-		engine.dmnEngine = dmn.NewEngine(
-			dmn.EngineWithStorage(persistence),
-			dmn.EngineWithFeel(engine.feelRuntime),
-		)
 	}
 }
 
+// EngineWithStorageAndFeel sets the storage and the FEEL runtime used by the BPMN engine and its embedded DMN engine.
+// The supplied runtime remains owned by the caller: the engine will never stop it.
+// It must only be passed to NewEngine, where options are applied before any default runtime is created, so no
+// engine-owned pool ever needs to be released here. Applying it to an already constructed engine panics: doing so
+// would orphan the engine-owned runtime and replace the runtime underneath in-flight evaluations.
 func EngineWithStorageAndFeel(persistence storage.Storage, feelRuntime script.FeelRuntime) EngineOption {
 	return func(engine *Engine) {
+		engine.mustBeUnderConstruction("EngineWithStorageAndFeel")
 		engine.persistence = persistence
-		engine.feelRuntime.Stop()
 		engine.feelRuntime = feelRuntime
-		engine.dmnEngine = dmn.NewEngine(dmn.EngineWithStorage(persistence), dmn.EngineWithFeel(feelRuntime))
+		engine.ownsFeelRuntime = false
 	}
 }
 
+// EngineWithJs sets the JavaScript runtime used by the BPMN engine.
+// The supplied runtime remains owned by the caller: the engine will never stop it.
+// It must only be passed to NewEngine, where options are applied before any default runtime is created, so no
+// engine-owned pool ever needs to be released here. Applying it to an already constructed engine panics: doing so
+// would orphan the engine-owned runtime and replace the runtime underneath in-flight evaluations.
 func EngineWithJs(jsRuntime script.JsRuntime) EngineOption {
 	return func(engine *Engine) {
-		engine.jsRuntime.Stop()
+		engine.mustBeUnderConstruction("EngineWithJs")
 		engine.jsRuntime = jsRuntime
+		engine.ownsJsRuntime = false
 	}
+}
+
+// mustBeUnderConstruction panics when a construction-only option is applied to an engine that newEngine has
+// already finished building.
+func (engine *Engine) mustBeUnderConstruction(option string) {
+	if engine.constructed {
+		panic(fmt.Sprintf("bpmn: %s must only be passed to NewEngine; applying it to a constructed engine is not supported", option))
+	}
+}
+
+// stopOwnedFeelRuntime stops the FEEL runtime if the engine owns it and clears
+// ownership so the runtime cannot be stopped a second time. It is only called from Stop.
+func (engine *Engine) stopOwnedFeelRuntime() {
+	if engine.ownsFeelRuntime && engine.feelRuntime != nil {
+		engine.feelRuntime.Stop()
+	}
+	engine.ownsFeelRuntime = false
+}
+
+// stopOwnedJsRuntime stops the JavaScript runtime if the engine owns it and
+// clears ownership so the runtime cannot be stopped a second time. It is only called from Stop.
+func (engine *Engine) stopOwnedJsRuntime() {
+	if engine.ownsJsRuntime && engine.jsRuntime != nil {
+		engine.jsRuntime.Stop()
+	}
+	engine.ownsJsRuntime = false
 }
 
 func EngineWithLogger(logger hclog.Logger) EngineOption {
@@ -157,9 +323,34 @@ func EngineWithPollTimerDelay(d time.Duration) EngineOption {
 	}
 }
 
+// EngineWithReconciliation configures durable Running-token recovery. When scanEnabled
+// is false, startup recovery and wakeups still run, but periodic scans do not.
+func EngineWithReconciliation(interval, gracePeriod time.Duration, batchSize int64, scanEnabled bool) EngineOption {
+	return func(engine *Engine) {
+		engine.reconciliationInterval = interval
+		engine.reconciliationGracePeriod = gracePeriod
+		engine.reconciliationBatchSize = batchSize
+		engine.disablePeriodicReconciliation = !scanEnabled
+	}
+}
+
 func EngineWithDefinitionSubscriptionRecoveryFilter(filter func(runtime.ProcessDefinition) bool) EngineOption {
 	return func(engine *Engine) {
 		engine.recoverDefinitionSubscriptions = filter
+	}
+}
+
+func EngineWithMaxProcessInstanceNestingDepth(maxNestingDepth int64) EngineOption {
+	return func(engine *Engine) {
+		engine.maxProcessInstanceNestingDepth = maxNestingDepth
+	}
+}
+
+// EngineWithMaxProcessInstanceFlowNodeCount overrides the maximum total number of flow node executions
+// allowed within one process instance. Values <= 0 disable the check.
+func EngineWithMaxProcessInstanceFlowNodeCount(maxFlowNodeCount int64) EngineOption {
+	return func(engine *Engine) {
+		engine.maxProcessInstanceFlowNodeCount = maxFlowNodeCount
 	}
 }
 
@@ -258,7 +449,7 @@ func (engine *Engine) handleProcessInstanceInnerCancel(ctx context.Context, inst
 				return nil, fmt.Errorf("failed to cancel called process for token %d: %w", token.Key, err)
 			}
 		}
-		if err := completeExistingFlowElementInstance(ctx, batch, token); err != nil {
+		if err := endInterruptedElementInstance(ctx, batch, instance, token); err != nil {
 			return nil, err
 		}
 		token.State = runtime.TokenStateCanceled
@@ -276,8 +467,9 @@ func (engine *Engine) terminateExecutionTokens(
 	ctx context.Context,
 	batch *EngineBatch,
 	elementInstanceKeysToTerminate []int64,
-	processInstanceKey int64,
+	instance runtime.ProcessInstance,
 ) ([]runtime.ExecutionToken, error) {
+	processInstanceKey := instance.ProcessInstance().Key
 	activeTokens, err := engine.persistence.GetActiveTokensForProcessInstance(ctx, processInstanceKey)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find tokens for instance %d: %w", processInstanceKey, err)
@@ -291,7 +483,7 @@ func (engine *Engine) terminateExecutionTokens(
 	activeTokensLeft := make([]runtime.ExecutionToken, 0, len(activeTokens))
 	for _, activeToken := range activeTokens {
 		if _, terminate := keysToTerminate[activeToken.ElementInstanceKey]; terminate {
-			err = engine.terminateExecutionToken(ctx, batch, processInstanceKey, activeToken)
+			err = engine.terminateExecutionToken(ctx, batch, instance, activeToken)
 			if err != nil {
 				return nil, fmt.Errorf("failed to terminate execution token %d: %w", activeToken.Key, err)
 			}
@@ -306,11 +498,11 @@ func (engine *Engine) terminateExecutionTokens(
 func (engine *Engine) terminateExecutionToken(
 	ctx context.Context,
 	batch *EngineBatch,
-	processInstanceKey int64,
+	instance runtime.ProcessInstance,
 	activeToken runtime.ExecutionToken,
 ) error {
 
-	err := engine.cancelBoundarySubscriptions(ctx, batch, processInstanceKey, activeToken)
+	err := engine.cancelBoundarySubscriptions(ctx, batch, instance.ProcessInstance().Key, activeToken)
 	if err != nil {
 		return fmt.Errorf("failed to cancel subscriptions for execution token %d: %w", activeToken.Key, err)
 	}
@@ -339,7 +531,7 @@ func (engine *Engine) terminateExecutionToken(
 		}
 	}
 
-	if err := completeExistingFlowElementInstance(ctx, batch, activeToken); err != nil {
+	if err := endInterruptedElementInstance(ctx, batch, instance, activeToken); err != nil {
 		return err
 	}
 	activeToken.State = runtime.TokenStateCanceled
@@ -355,6 +547,10 @@ func (engine *Engine) startExecutionTokens(ctx context.Context, batch *EngineBat
 	executionTokens := make([]runtime.ExecutionToken, 0, 1)
 	for _, elementId := range startingElementIds {
 		var flowNode = processInstance.ProcessInstance().Definition.Definitions.Process.GetFlowNodeById(elementId)
+		if flowNode == nil {
+			return nil, fmt.Errorf("cannot start a token at element %q of process instance %d: the process has no flow node with that id",
+				elementId, processInstance.ProcessInstance().Key)
+		}
 		executionToken := runtime.ExecutionToken{
 			Key:                engine.generateKey(),
 			ElementInstanceKey: engine.generateKey(),
@@ -404,7 +600,103 @@ func newChildProcessInstanceData(parent runtime.ProcessInstance, businessKey *st
 	return runtime.ProcessInstanceData{
 		BusinessKey:   businessKey,
 		HistoryTTLSec: parent.ProcessInstance().HistoryTTLSec,
+		NestingDepth:  parent.ProcessInstance().NestingDepth + 1,
 	}
+}
+
+// ErrMaxProcessInstanceNestingDepthExceeded is wrapped into the error returned by validateProcessInstanceNestingDepth when a child process instance
+// would exceed the configured maximum nesting depth. Callers that trigger child-instance creation outside of
+// token processing (e.g. message/timer event subprocess activation) use it to translate the failure into an incident.
+var ErrMaxProcessInstanceNestingDepthExceeded = errors.New("maximum process instance nesting depth exceeded")
+
+// validateProcessInstanceNestingDepth guards every child-instance creation path against potential infinite loops
+// of process instances recursively spawning child instances (e.g. a call activity calling its own process).
+// The returned error wraps ErrMaxProcessInstanceNestingDepthExceeded.
+func (engine *Engine) validateProcessInstanceNestingDepth(instance runtime.ProcessInstance) error {
+	return engine.validateProcessInstanceNestingDepthValue(
+		instance.ProcessInstance().NestingDepth,
+		instance.ProcessInstance().Definition.BpmnProcessId,
+	)
+}
+
+// validateChildProcessInstanceNestingDepth checks a prospective child before callers mutate its parent scope.
+func (engine *Engine) validateChildProcessInstanceNestingDepth(parent runtime.ProcessInstance) error {
+	return engine.validateProcessInstanceNestingDepthValue(
+		parent.ProcessInstance().NestingDepth+1,
+		parent.ProcessInstance().Definition.BpmnProcessId,
+	)
+}
+
+func (engine *Engine) validateProcessInstanceNestingDepthValue(nestingDepth int64, bpmnProcessID string) error {
+	if engine.maxProcessInstanceNestingDepth <= 0 {
+		return nil
+	}
+	if nestingDepth > engine.maxProcessInstanceNestingDepth {
+		return fmt.Errorf(
+			"potential infinite loop detected: creating process instance of process %s would exceed the maximum allowed process instance nesting depth of %d; check the process model for recursively called processes or raise the configured limit: %w",
+			bpmnProcessID, engine.maxProcessInstanceNestingDepth, ErrMaxProcessInstanceNestingDepthExceeded,
+		)
+	}
+	return nil
+}
+
+// ErrMaxProcessInstanceFlowNodeCountExceeded is wrapped into the error returned by
+// validateAndIncrementFlowNodeCount when the total number of flow node executions within a
+// single process instance exceeds the configured maximum. RunProcessInstance uses it to translate
+// the failure into an incident instead of aborting the run with an engine error.
+var ErrMaxProcessInstanceFlowNodeCountExceeded = errors.New("maximum process instance total flow node count exceeded")
+
+// flowNodeRunCount caches the process instance's total flow node execution counter for the
+// duration of one RunProcessInstance call. It starts from the refreshed process-instance snapshot,
+// and all later increments are tracked in memory because batch increments are not visible until flush.
+type flowNodeRunCount struct {
+	cached bool
+	count  int64
+}
+
+// validateAndIncrementFlowNodeCount guards token processing against infinite sequence-flow
+// loops within a single process instance (e.g., an exclusive gateway looping back forever).
+//
+// It increments the persisted total flow node execution counter of the process instance (queued into
+// batch so the write rides the same storage flush as the rest of the token processing) and returns
+// an error wrapping ErrMaxProcessInstanceFlowNodeCountExceeded when the limit is breached. A limit <= 0
+// disables the check entirely (no reads, no writes).
+//
+// The counter counts the flow nodes a token enters. A token which goes on in an element it waited
+// in, behind the job of an execution listener, enters nothing (entersElement is false): it is
+// neither counted nor checked, so an element counts one however many listeners it carries.
+func (engine *Engine) validateAndIncrementFlowNodeCount(
+	ctx context.Context,
+	batch *EngineBatch,
+	instance runtime.ProcessInstance,
+	token runtime.ExecutionToken,
+	runCount *flowNodeRunCount,
+	entersElement bool,
+) error {
+	if engine.maxProcessInstanceFlowNodeCount <= 0 {
+		return nil
+	}
+	if !runCount.cached {
+		runCount.count = instance.ProcessInstance().FlowNodeCount
+		runCount.cached = true
+	}
+	if !entersElement {
+		return nil
+	}
+	runCount.count++
+	if err := batch.IncrementFlowNodeCount(ctx, instance.ProcessInstance().Key); err != nil {
+		return fmt.Errorf("failed to increment flow node count of process instance %d: %w",
+			instance.ProcessInstance().Key, err)
+	}
+	if runCount.count > engine.maxProcessInstanceFlowNodeCount {
+		// The tripping activation itself is discarded (the incident write replaces the batch that
+		// carried its increment), so the executed and persisted count is runCount.count-1.
+		return fmt.Errorf(
+			"potential infinite loop detected: process instance %d has executed %d flow nodes and activating element %s would exceed the maximum allowed process instance flow node count of %d; check the process model for sequence-flow loops without a reachable exit condition or raise the configured limit: %w",
+			instance.ProcessInstance().Key, runCount.count-1, token.ElementId, engine.maxProcessInstanceFlowNodeCount, ErrMaxProcessInstanceFlowNodeCountExceeded,
+		)
+	}
+	return nil
 }
 
 // createInstance creates a process instance for a given process definition and returns it.
@@ -416,6 +708,9 @@ func (engine *Engine) createInstance(
 	variableHolder runtime.VariableHolder,
 	instance runtime.ProcessInstance,
 ) (output runtime.ProcessInstance, outputTokens []runtime.ExecutionToken, err error) {
+	if process.ArchivedAt != nil {
+		return nil, nil, archivedProcessDefinitionError(*process)
+	}
 	instance.ProcessInstance().Definition = process
 	instance.ProcessInstance().Key = engine.generateKey()
 	instance.ProcessInstance().VariableHolder = variableHolder
@@ -423,6 +718,9 @@ func (engine *Engine) createInstance(
 	instance.ProcessInstance().State = runtime.ActivityStateReady
 	resolveHistoryTTL(ctx, instance)
 	resolveRootBusinessKey(ctx, instance)
+	if err := engine.validateProcessInstanceNestingDepth(instance); err != nil {
+		return nil, nil, err
+	}
 
 	ctx, createSpan := engine.tracer.Start(ctx, fmt.Sprintf("create-instance:%s", instance.ProcessInstance().Definition.BpmnProcessId), trace.WithAttributes(
 		attribute.Int64(otelPkg.AttributeProcessInstanceKey, instance.ProcessInstance().Key),
@@ -507,6 +805,9 @@ func (engine *Engine) createInstanceWithStartingElements(
 	instance.ProcessInstance().State = runtime.ActivityStateReady
 	resolveHistoryTTL(ctx, instance)
 	resolveRootBusinessKey(ctx, instance)
+	if err := engine.validateProcessInstanceNestingDepth(instance); err != nil {
+		return nil, nil, err
+	}
 
 	startNodeIds := make([]string, 0, len(startingFlowNodes))
 	for _, startNode := range startingFlowNodes {
@@ -553,6 +854,21 @@ func (engine *Engine) createInstanceWithStartingElements(
 
 var errRecoverableEventSubprocessSubscription = errors.New("recoverable event subprocess subscription creation failure")
 
+// recoverableEventSubprocessSubscriptionError marks its cause as
+// errRecoverableEventSubprocessSubscription without adding to its text, which
+// becomes the message of the incident.
+type recoverableEventSubprocessSubscriptionError struct {
+	cause error
+}
+
+func (e recoverableEventSubprocessSubscriptionError) Error() string { return e.cause.Error() }
+
+func (e recoverableEventSubprocessSubscriptionError) Unwrap() error { return e.cause }
+
+func (e recoverableEventSubprocessSubscriptionError) Is(target error) bool {
+	return target == errRecoverableEventSubprocessSubscription
+}
+
 // createEventSubProcessSubscriptions scans the given flow elements container for event subprocesses(ones with TriggeredByEvent=true).
 // For each event subprocess that has only 1 StartEvent it creates a subscription to start that event sub process
 func (engine *Engine) createEventSubProcessSubscriptions(
@@ -572,6 +888,7 @@ func (engine *Engine) createEventSubProcessSubscriptions(
 			eventSubProcess.TProcess,
 			*instance.ProcessInstance().Definition,
 			&instance,
+			nil,
 		)
 		if err != nil {
 			if !errors.Is(err, errRecoverableEventSubprocessSubscription) {
@@ -633,6 +950,9 @@ Creates subscriptions for:
 
   - StartEvents of event sub processes. Those subscriptions are created when a process instance is created, and
     they are responsible for starting an event sub process instance when they fire.
+
+startTimers is what the FEEL expressions of the timer start events of the main process evaluated to when its
+deployment was checked (ResolvedStartTimer); nil where nothing was handed on, and for an event sub process.
 */
 func (engine *Engine) createStartEventSubscriptions(
 	ctx context.Context,
@@ -640,12 +960,22 @@ func (engine *Engine) createStartEventSubscriptions(
 	process bpmn20.TProcess,
 	processDefinition runtime.ProcessDefinition,
 	processInstance *runtime.ProcessInstance,
+	startTimers []ResolvedStartTimer,
 ) error {
 	for _, startEvent := range process.StartEvents {
 		for _, startEventDefinition := range startEvent.EventDefinitions {
-			err := engine.createTimerStartEventTimers(ctx, batch, startEventDefinition, startEvent, processDefinition.Key, processInstance, nil)
+			err := engine.createTimerStartEventTimers(ctx, batch, startEventDefinition, startEvent, processDefinition.Key, processInstance, nil,
+				resolvedStartTimerOf(startTimers, startEvent.GetId()))
 			if err != nil {
-				return fmt.Errorf("failed to create timers for timer start event %s of definition %d: %w", startEvent.GetId(), processDefinition.Key, err)
+				err = fmt.Errorf("failed to create timers for timer start event %s of definition %d: %w", startEvent.GetId(), processDefinition.Key, err)
+				// The timer expression of an event subprocess start event which does
+				// not evaluate against the variables of the instance is an incident
+				// to resolve once the variables are corrected, as a correlation key
+				// which does not evaluate is.
+				if processInstance != nil && isTimerExpressionError(err) {
+					return recoverableEventSubprocessSubscriptionError{cause: err}
+				}
+				return err
 			}
 			err = engine.createMessageStartEventMessageSubscriptions(ctx, batch, startEventDefinition, startEvent, processDefinition, processInstance)
 			if err != nil {
@@ -664,23 +994,50 @@ func (engine *Engine) createTimerStartEventTimers(
 	processDefinitionKey int64,
 	processInstance *runtime.ProcessInstance,
 	inFlightTriggeredCycleTimerKey *int64,
+	resolved *ResolvedStartTimer,
 ) error {
 	timerStartEventDefinition, ok := startEventDefinition.(bpmn20.TTimerEventDefinition)
 	if !ok {
 		return nil
 	}
+	if resolved == nil {
+		// nothing was handed on: an expression is evaluated here
+		resolved = &ResolvedStartTimer{}
+	}
 	var processInstanceKey *int64
+	// The start event of the process itself has no instance to take variables
+	// from: its expression is evaluated against none.
+	variables := map[string]any{}
 	if processInstance != nil {
 		key := (*processInstance).ProcessInstance().Key
 		processInstanceKey = &key
+		variables = timerVariables(*processInstance)
 	}
 	var timer *runtime.Timer
 	switch {
 	case timerStartEventDefinition.TimeDate != nil:
-		startTime, err := findStartTime(timerStartEventDefinition)
-		if err != nil {
-			return fmt.Errorf("error parsing 'timeDate' value for element %s of definition %d: %w",
-				startEvent.GetId(), processDefinitionKey, err)
+		var startTime time.Time
+		if resolved.DueAt != nil && timerStartEventDefinition.TimeDate.IsExpression() {
+			// what the check of the deployment evaluated the expression to is
+			// taken as it is: evaluated again, it could come out otherwise.
+			// The node which checked held it to the years of a timer by its
+			// own time zone; this one, which keeps the timer and writes its
+			// moment, may be in another.
+			startTime = *resolved.DueAt
+			if err := checkTimerMoment(startTime); err != nil {
+				return unusableTimerResult(timerKindDate, startEvent.GetId(), timerStartEventDefinition.TimeDate,
+					startTime.Local().Format(time.RFC3339), err)
+			}
+		} else {
+			var err error
+			startTime, err = engine.timeDateOf(timerStartEventDefinition, startEvent.GetId(), variables)
+			if err != nil {
+				if isTimerExpressionError(err) {
+					return err
+				}
+				return fmt.Errorf("error parsing 'timeDate' value for element %s of definition %d: %w",
+					startEvent.GetId(), processDefinitionKey, err)
+			}
 		}
 		now := time.Now()
 		t := runtime.Timer{
@@ -703,13 +1060,21 @@ func (engine *Engine) createTimerStartEventTimers(
 		}
 		t, err := engine.createDurationTimer(*processInstance, timerStartEventDefinition, startEvent.GetId(), nil)
 		if err != nil {
+			// the error of an expression names the element itself, and the
+			// caller names the start event and the definition
+			if isTimerExpressionError(err) {
+				return err
+			}
 			return fmt.Errorf("failed to create duration timer for timer start event %s of definition %d: %w",
 				startEvent.GetId(), processDefinitionKey, err)
 		}
 		timer = t
 	case timerStartEventDefinition.TimeCycle != nil:
-		t, err := engine.createCycleStartTimer(ctx, processDefinitionKey, processInstanceKey, startEvent.GetId(), timerStartEventDefinition, inFlightTriggeredCycleTimerKey)
+		t, err := engine.createCycleStartTimer(ctx, processDefinitionKey, processInstanceKey, startEvent.GetId(), timerStartEventDefinition, inFlightTriggeredCycleTimerKey, variables, resolved.Cycle)
 		if err != nil {
+			if isTimerExpressionError(err) {
+				return err
+			}
 			return fmt.Errorf("failed to create cycle timer for timer start event %s of definition %d: %w",
 				startEvent.GetId(), processDefinitionKey, err)
 		}
@@ -728,7 +1093,12 @@ func (engine *Engine) createTimerStartEventTimers(
 	saved := *timer
 	_, viaEngineBatch := batch.(*EngineBatch)
 	batch.AddPostFlushAction(ctx, func() {
-		engine.timerManager.registerTimer(saved)
+		// Definition reconciliation during restore uses an engine that is never
+		// started. Persist the timer now; the real engine's timer manager will
+		// discover it when maintenance mode ends.
+		if timerManager := engine.currentTimerManager(); timerManager != nil {
+			timerManager.registerTimer(saved)
+		}
 		if !viaEngineBatch {
 			engine.recordTimerMetric(ctx, saved)
 		}
@@ -843,6 +1213,12 @@ func (engine *Engine) processFlowNode(
 		flowNodeSpan.End()
 	}()
 
+	// start events and the elements whose own work is one job are entered, run
+	// and left by the element lifecycle, with execution listeners or without
+	if runsThroughElementLifecycle(instance, activity.Element()) {
+		return engine.runElementLifecycle(ctx, batch, instance, activity.Element(), currentToken, activity.scope)
+	}
+
 	if !flowNodeOwnsHistory(activity.Element()) {
 		err := batch.SaveFlowElementInstance(ctx, runtime.FlowElementInstance{
 			Key:                currentToken.ElementInstanceKey,
@@ -860,23 +1236,13 @@ func (engine *Engine) processFlowNode(
 	}
 
 	switch element := activity.Element().(type) {
-	case *bpmn20.TStartEvent:
-		tokens, err := engine.handleElementTransition(ctx, batch, instance, element, currentToken)
-		if err != nil {
-			flowNodeSpan.SetStatus(codes.Error, err.Error())
-			return nil, fmt.Errorf("failed to process StartEvent flow transition %d: %w", activity.GetKey(), err)
-		}
-		if err := engine.completeStartEventFlowElementInstance(ctx, batch, instance, element, currentToken); err != nil {
-			return nil, fmt.Errorf("failed to complete StartEvent history %d: %w", activity.GetKey(), err)
-		}
-		return tokens, nil
 	case *bpmn20.TEndEvent:
 		tokens, err := engine.handleEndEvent(ctx, batch, instance, element, currentToken)
 		if err != nil {
 			return nil, fmt.Errorf("failed to process EndEvent %d: %w", activity.GetKey(), err)
 		}
 		return tokens, nil
-	case *bpmn20.TServiceTask, *bpmn20.TUserTask, *bpmn20.TCallActivity, *bpmn20.TBusinessRuleTask, *bpmn20.TSendTask, *bpmn20.TSubProcess:
+	case *bpmn20.TServiceTask, *bpmn20.TUserTask, *bpmn20.TCallActivity, *bpmn20.TBusinessRuleTask, *bpmn20.TSendTask, *bpmn20.TSubProcess, *bpmn20.TManualTask:
 		if element, ok := element.(bpmn20.Activity); ok && element.GetMultiInstance() != nil {
 			tokens, err := engine.handleMultiInstanceActivity(ctx, batch, instance, element, activity, currentToken)
 			if err != nil {
@@ -965,22 +1331,17 @@ func flowNodeOwnsHistory(element bpmn20.FlowNode) bool {
 	}
 }
 
-func (engine *Engine) completeStartEventFlowElementInstance(
+// saveFlowElementOutputs writes the outputs of the element's history row, and
+// completes the row when completedAt is not nil.
+func saveFlowElementOutputs(
 	ctx context.Context,
 	batch *EngineBatch,
 	instance runtime.ProcessInstance,
-	element *bpmn20.TStartEvent,
+	element bpmn20.FlowNode,
 	token runtime.ExecutionToken,
+	outputVariables map[string]any,
+	completedAt *time.Time,
 ) error {
-	var outputVariables map[string]any
-	// Unmapped message payload already lives on the process instance. Keep history
-	// compact by recording only an explicitly mapped start-event output.
-	if instance.Type() == runtime.ProcessTypeDefault &&
-		isMessageStartEvent(element) &&
-		len(element.GetOutputMapping()) > 0 {
-		outputVariables = maps.Clone(instance.ProcessInstance().VariableHolder.LocalVariables())
-	}
-
 	return batch.UpdateOutputFlowElementInstance(ctx, runtime.FlowElementInstance{
 		Key:                token.ElementInstanceKey,
 		ProcessInstanceKey: instance.ProcessInstance().GetInstanceKey(),
@@ -988,8 +1349,31 @@ func (engine *Engine) completeStartEventFlowElementInstance(
 		ElementType:        string(element.GetType()),
 		ExecutionTokenKey:  token.Key,
 		OutputVariables:    outputVariables,
-		CompletedAt:        new(time.Now()),
+		CompletedAt:        completedAt,
 	})
+}
+
+func (engine *Engine) applyStartEventOutputMappings(instance runtime.ProcessInstance, element *bpmn20.TStartEvent) (map[string]any, error) {
+	if instance.Type() != runtime.ProcessTypeDefault || len(element.GetOutputMapping()) == 0 {
+		return nil, nil
+	}
+
+	// Message-start output mappings are evaluated before the process instance is created,
+	// so its root variables already contain exactly the mapped payload. Do not evaluate
+	// them a second time when the new instance executes its start-event token.
+	if isMessageStartEvent(element) {
+		return maps.Clone(instance.ProcessInstance().VariableHolder.LocalVariables()), nil
+	}
+
+	// A none (or timer) start event has no trigger-local scope. Evaluate its output
+	// mappings against the variables already present on the root process instance and
+	// propagate the mapped values back into that root scope before the outgoing flow runs.
+	startEventVariables := runtime.NewVariableHolder(&instance.ProcessInstance().VariableHolder, nil)
+	return startEventVariables.PropagateMappedOutputsOrAll(
+		element.GetOutputMapping(),
+		nil,
+		engine.evaluateExpression,
+	)
 }
 
 // completeFlowElementInstance updates the history row keyed by token.ElementInstanceKey.
@@ -1012,13 +1396,27 @@ func (engine *Engine) completeFlowElementInstance(
 	})
 }
 
-func completeExistingFlowElementInstance(
+// endInterruptedElementInstance ends the element instance of a token which is
+// taken out of its element instead of leaving it by its outgoing flows: by an
+// interrupting boundary event, a BPMN error, a cancellation or a
+// modification. Its history row is completed, and the scope it kept while its
+// listeners ran, if any, is deleted: nothing goes on from it any more. The
+// instance is the one the token runs in, which tells whether its element keeps
+// a scope at all (mayKeepScope).
+func endInterruptedElementInstance(
 	ctx context.Context,
 	batch *EngineBatch,
+	instance runtime.ProcessInstance,
 	token runtime.ExecutionToken,
 ) error {
 	if err := batch.CompleteFlowElementInstance(ctx, token.ElementInstanceKey, time.Now()); err != nil {
 		return fmt.Errorf("failed to complete flow element instance %d for token %d: %w", token.ElementInstanceKey, token.Key, err)
+	}
+	if !mayKeepScope(instance, token) {
+		return nil
+	}
+	if err := batch.DeleteElementScope(ctx, token.ElementInstanceKey); err != nil {
+		return fmt.Errorf("failed to delete the scope of element instance %d for token %d: %w", token.ElementInstanceKey, token.Key, err)
 	}
 	return nil
 }
@@ -1028,13 +1426,9 @@ func (engine *Engine) handleActivity(ctx context.Context, batch *EngineBatch, in
 	var err error
 
 	variableHolder := runtime.NewVariableHolder(&instance.ProcessInstance().VariableHolder, nil)
+	// an activity whose own work is one job never comes here: the element
+	// lifecycle runs it (see runsThroughElementLifecycle)
 	switch element := activity.Element().(type) {
-	case *bpmn20.TServiceTask:
-		activityResult, err = engine.createInternalTask(ctx, batch, instance, element, currentToken, variableHolder)
-	case *bpmn20.TSendTask:
-		activityResult, err = engine.createInternalTask(ctx, batch, instance, element, currentToken, variableHolder)
-	case *bpmn20.TUserTask:
-		activityResult, err = engine.createUserTask(ctx, batch, instance, element, currentToken, variableHolder)
 	case *bpmn20.TCallActivity:
 		activityResult, err = engine.createCallActivity(ctx, batch, instance, element, currentToken, variableHolder)
 		// we created process instance and it's running in separate goroutine
@@ -1043,6 +1437,8 @@ func (engine *Engine) handleActivity(ctx context.Context, batch *EngineBatch, in
 		// we created process instance and it's running in separate goroutine
 	case *bpmn20.TBusinessRuleTask:
 		activityResult, err = engine.createBusinessRuleTask(ctx, batch, instance, element, currentToken, variableHolder)
+	case *bpmn20.TManualTask:
+		activityResult, err = engine.completeManualTask(ctx, batch, instance, element, currentToken, variableHolder)
 	default:
 		return nil, fmt.Errorf("unsupported element type '%T' with id '%s': element is not supported by the engine", activity.Element(), activity.Element().GetId())
 	}
@@ -1084,7 +1480,7 @@ func (engine *Engine) createBoundaryEventSubscriptions(ctx context.Context, batc
 			// Persist the boundary event's own id as the timer's ElementId so that cycle repetition counting (cycleTimerStats)
 			// does not aggregate independent timer boundary events that happen to be attached to the same activity.
 			boundaryEvent := be
-			_, err := engine.createTimerCatchEvent(ctx, batch, instance, be.EventDefinition.(bpmn20.TTimerEventDefinition), &boundaryEvent, currentToken)
+			_, err := engine.createTimerCatchEvent(ctx, batch, instance, be.EventDefinition.(bpmn20.TTimerEventDefinition), &boundaryEvent, currentToken, false)
 			if err != nil {
 				return err
 			}
@@ -1206,7 +1602,7 @@ func (engine *Engine) handleLocalBusinessRuleTask(
 	return runtime.ActivityStateCompleted, nil
 }
 
-// TODO: Implement Headers as worker parameters and Retries
+// TODO: Implement Headers as worker parameters
 func (engine *Engine) createExternalBusinessRuleTask(
 	ctx context.Context,
 	batch *EngineBatch,
@@ -1413,7 +1809,7 @@ func (engine *Engine) createIntermediateCatchEvent(ctx context.Context, batch *E
 		token, err := engine.createMessageCatchEvent(ctx, batch, instance, ice.EventDefinition.(bpmn20.TMessageEventDefinition), ice, currentToken)
 		return []runtime.ExecutionToken{token}, err
 	case bpmn20.TTimerEventDefinition:
-		token, err := engine.createTimerCatchEvent(ctx, batch, instance, ice.EventDefinition.(bpmn20.TTimerEventDefinition), ice, currentToken)
+		token, err := engine.createTimerCatchEvent(ctx, batch, instance, ice.EventDefinition.(bpmn20.TTimerEventDefinition), ice, currentToken, true)
 		return []runtime.ExecutionToken{token}, err
 	case bpmn20.TLinkEventDefinition:
 		variableHolder := runtime.NewVariableHolder(&instance.ProcessInstance().VariableHolder, nil)

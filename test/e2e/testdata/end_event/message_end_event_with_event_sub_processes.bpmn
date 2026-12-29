@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_message_end_event_with_event_sub_processes" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="message_end_event_with_event_sub_processes" isExecutable="true">
+    <bpmn:startEvent id="start_event">
+      <bpmn:outgoing>flow_to_end</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="flow_to_end" sourceRef="start_event" targetRef="message_end_event" />
+    <bpmn:endEvent id="message_end_event">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="end-event-e2e-esp-message-end" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_end</bpmn:incoming>
+      <bpmn:messageEventDefinition id="message_end_event_definition" />
+    </bpmn:endEvent>
+    <bpmn:subProcess id="message_event_sub_process" triggeredByEvent="true">
+      <bpmn:startEvent id="message_event_sub_process_start" isInterrupting="false">
+        <bpmn:outgoing>flow_to_message_event_sub_process_end</bpmn:outgoing>
+        <bpmn:messageEventDefinition id="message_event_sub_process_definition" messageRef="end_event_esp_message" />
+      </bpmn:startEvent>
+      <bpmn:sequenceFlow id="flow_to_message_event_sub_process_end" sourceRef="message_event_sub_process_start" targetRef="message_event_sub_process_end" />
+      <bpmn:endEvent id="message_event_sub_process_end">
+        <bpmn:incoming>flow_to_message_event_sub_process_end</bpmn:incoming>
+      </bpmn:endEvent>
+    </bpmn:subProcess>
+    <bpmn:subProcess id="timer_event_sub_process" triggeredByEvent="true">
+      <bpmn:startEvent id="timer_event_sub_process_start" isInterrupting="false">
+        <bpmn:outgoing>flow_to_timer_event_sub_process_end</bpmn:outgoing>
+        <bpmn:timerEventDefinition id="timer_event_sub_process_definition">
+          <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT1H</bpmn:timeDuration>
+        </bpmn:timerEventDefinition>
+      </bpmn:startEvent>
+      <bpmn:sequenceFlow id="flow_to_timer_event_sub_process_end" sourceRef="timer_event_sub_process_start" targetRef="timer_event_sub_process_end" />
+      <bpmn:endEvent id="timer_event_sub_process_end">
+        <bpmn:incoming>flow_to_timer_event_sub_process_end</bpmn:incoming>
+      </bpmn:endEvent>
+    </bpmn:subProcess>
+  </bpmn:process>
+  <bpmn:message id="end_event_esp_message" name="end-event-e2e-event-sub-process">
+    <bpmn:extensionElements>
+      <zenbpm:subscription correlationKey="=correlationKey" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_message_end_event_with_event_sub_processes">
+    <bpmndi:BPMNPlane id="BPMNPlane_message_end_event_with_event_sub_processes" bpmnElement="message_end_event_with_event_sub_processes">
+      <bpmndi:BPMNShape id="start_event_di" bpmnElement="start_event">
+        <dc:Bounds x="57" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="message_end_event_di" bpmnElement="message_end_event">
+        <dc:Bounds x="507" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="message_event_sub_process_di" bpmnElement="message_event_sub_process" isExpanded="true">
+        <dc:Bounds x="25" y="170" width="400" height="220" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="timer_event_sub_process_di" bpmnElement="timer_event_sub_process" isExpanded="true">
+        <dc:Bounds x="25" y="450" width="400" height="220" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flow_to_end_di" bpmnElement="flow_to_end">
+        <di:waypoint x="93" y="70" />
+        <di:waypoint x="507" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="timer_event_sub_process_start_di" bpmnElement="timer_event_sub_process_start">
+        <dc:Bounds x="132" y="542" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="timer_event_sub_process_end_di" bpmnElement="timer_event_sub_process_end">
+        <dc:Bounds x="282" y="542" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flow_to_timer_event_sub_process_end_di" bpmnElement="flow_to_timer_event_sub_process_end">
+        <di:waypoint x="168" y="560" />
+        <di:waypoint x="282" y="560" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="message_event_sub_process_start_di" bpmnElement="message_event_sub_process_start">
+        <dc:Bounds x="132" y="262" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="message_event_sub_process_end_di" bpmnElement="message_event_sub_process_end">
+        <dc:Bounds x="282" y="262" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flow_to_message_event_sub_process_end_di" bpmnElement="flow_to_message_event_sub_process_end">
+        <di:waypoint x="168" y="280" />
+        <di:waypoint x="282" y="280" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

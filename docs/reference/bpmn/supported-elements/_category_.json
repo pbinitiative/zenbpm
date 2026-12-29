@@ -2,7 +2,7 @@
   "label": "Supported elements",
   "position": 1,
   "link": {
-    "type": "generated-index",
-    "description": "Overview of BPMN elements supported by the ZenBPM engine."
+    "type": "doc",
+    "id": "reference/bpmn/supported-elements/index"
   }
 }

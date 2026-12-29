@@ -33,6 +33,7 @@ import (
 	otelPkg "github.com/pbinitiative/zenbpm/internal/otel"
 	"github.com/pbinitiative/zenbpm/internal/sql"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/model/bpmn20"
+	"github.com/pbinitiative/zenbpm/pkg/bpmn/model/extensions"
 	bpmnruntime "github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
 	metricsPkg "github.com/pbinitiative/zenbpm/pkg/otel"
 	"github.com/pbinitiative/zenbpm/pkg/storage"
@@ -46,8 +47,12 @@ import (
 )
 
 type DB struct {
-	Store                  *store.Store
-	Queries                *sql.Queries
+	Store   *store.Store
+	Queries *sql.Queries
+	// LinearizableQueries are the generated queries at LINEARIZABLE read
+	// consistency: for reads whose answer must include every write the
+	// partition acknowledged (see QueryContextLinearizable).
+	LinearizableQueries    *sql.Queries
 	logger                 hclog.Logger
 	node                   *snowflake.Node
 	Partition              uint32
@@ -65,6 +70,14 @@ type DB struct {
 	execDuration metric.Float64Histogram
 	// queryDuration measures the duration of rqlite read queries, in ms
 	queryDuration metric.Float64Histogram
+	// fenceMu guards fence, the restore token every write must carry while the
+	// partition is fenced for a cluster restore (see partition_restore.go)
+	fenceMu sync.RWMutex
+	fence   *RestoreToken
+	// deploymentMu orders the whole deployment (including subscriptions) against
+	// fence changes. Lock it before fenceMu; ordinary writes only take fenceMu.
+	deploymentMu         sync.RWMutex
+	deploymentGeneration RestoreToken
 }
 
 const (
@@ -145,8 +158,13 @@ func newDB(store *store.Store, partition uint32, logger hclog.Logger, cfg config
 		zenState:               zenState,
 		historyDeleteBatchSize: opts.historyDeleteBatchSize,
 	}
+	if zenState != nil {
+		restore := zenState().Restore
+		db.deploymentGeneration = RestoreToken{OperationID: restore.ID, Epoch: restore.Epoch}
+	}
 	queries := sql.New(db)
 	db.Queries = queries
+	db.LinearizableQueries = sql.New(linearizableDBTX{DB: db})
 
 	meter := otel.GetMeterProvider().Meter("partition-rqlite")
 	db.execDuration, err = meter.Float64Histogram("rqlite_exec_duration",
@@ -198,6 +216,12 @@ func (rq *DB) scheduleDataCleanup(ctx context.Context) {
 			t.Stop()
 		}
 
+		if _, fenced := rq.RestoreFence(); fenced {
+			// a cluster restore owns the partition: its writes would be refused
+			// anyway, so skip the cycle instead of logging fence errors
+			t.Reset(dataCleanupDefaultInterval)
+			continue
+		}
 		cleaningTriggered, err := rq.dataCleanup(ctx, time.Now())
 		if err != nil {
 			if ctx.Err() != nil {
@@ -254,6 +278,8 @@ func (rq *DB) dataCleanupWithLimit(ctx context.Context, currTime time.Time, hist
 		err = errors.Join(err, batch.queries.DeleteProcessInstancesDecisionInstances(ctx, processesNullInt64))
 		err = errors.Join(err, batch.queries.DeleteFlowElementInstance(ctx, inactiveInstancesToDelete))
 		err = errors.Join(err, batch.queries.DeleteProcessInstancesTokens(ctx, inactiveInstancesToDelete))
+		err = errors.Join(err, batch.queries.DeleteProcessInstancesElementScopes(ctx, inactiveInstancesToDelete))
+		err = errors.Join(err, batch.queries.DeleteProcessInstancesJobFailures(ctx, inactiveInstancesToDelete))
 		err = errors.Join(err, batch.queries.DeleteProcessInstancesJobs(ctx, inactiveInstancesToDelete))
 		err = errors.Join(err, batch.queries.DeleteProcessInstancesTimers(ctx, processesNullInt64))
 		err = errors.Join(err, batch.queries.DeleteProcessInstancesMessageSubscriptions(ctx, processesNullInt64))
@@ -268,7 +294,99 @@ func (rq *DB) dataCleanupWithLimit(ctx context.Context, currTime time.Time, hist
 	return false, nil
 }
 
+var _ storage.ProcessDefinitionDeleter = &DB{}
+
+func (rq *DB) DeleteProcessDefinition(ctx context.Context, processDefinitionKey int64) (bool, error) {
+	hasInstances, err := rq.Queries.HasProcessInstancesOfDefinition(ctx, processDefinitionKey)
+	if err != nil {
+		return false, fmt.Errorf("failed to find process instances of process definition %d: %w", processDefinitionKey, err)
+	}
+	if hasInstances != 0 {
+		return false, nil
+	}
+	storageBatch := rq.NewBatch()
+	batch, ok := storageBatch.(*DBBatch)
+	if !ok {
+		return false, fmt.Errorf("expected *DBBatch from NewBatch, got %T", storageBatch)
+	}
+	keys := []int64{processDefinitionKey}
+	err = errors.Join(
+		batch.queries.DeleteProcessDefinitionsTimers(ctx, keys),
+		batch.queries.DeleteProcessDefinitionsMessageSubscriptionPointers(ctx, keys),
+		batch.queries.DeleteProcessDefinitionsMessageSubscriptions(ctx, keys),
+		// the foreign keys refuse it if an instance was started meanwhile
+		batch.queries.DeleteProcessDefinition(ctx, processDefinitionKey),
+		// recorded in the transaction which deletes it: a partition which no
+		// longer holds the key knows it is deleted, so that a deployment does
+		// not store it again (bpmn.Engine.DeployProcessDefinition)
+		batch.queries.SaveProcessDefinitionDeletion(ctx, sql.SaveProcessDefinitionDeletionParams{
+			Key:       processDefinitionKey,
+			DeletedAt: time.Now().UnixMilli(),
+		}),
+	)
+	if err != nil {
+		return false, fmt.Errorf("failed to queue deletes of process definition %d: %w", processDefinitionKey, err)
+	}
+	batch.AddPreFlushAction(ctx, func() error {
+		rq.pdCache.Remove(processDefinitionKey)
+		return nil
+	})
+	batch.changedProcessDefinitions = append(batch.changedProcessDefinitions, processDefinitionKey)
+	if err := batch.Flush(ctx); err != nil {
+		if hasInstances, checkErr := rq.Queries.HasProcessInstancesOfDefinition(ctx, processDefinitionKey); checkErr == nil && hasInstances != 0 {
+			// the foreign keys refused the delete: an instance was started meanwhile
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to delete process definition %d: %w", processDefinitionKey, err)
+	}
+	return true, nil
+}
+
+// ForgetProcessDefinitionDeletion forgets that the partition deleted the
+// process definition with the key, so that a definition is stored under the
+// key again (storage.ProcessDefinitionStorageWriter).
+func (rq *DB) ForgetProcessDefinitionDeletion(ctx context.Context, processDefinitionKey int64) error {
+	return ForgetProcessDefinitionDeletionWith(ctx, rq.Queries, processDefinitionKey)
+}
+
+// ForgetProcessDefinitionDeletionWith removes the record of the deletion of
+// the process definition with the key, which refuses a definition stored under
+// the key (migration 0023).
+func ForgetProcessDefinitionDeletionWith(ctx context.Context, db *sql.Queries, processDefinitionKey int64) error {
+	if err := db.DeleteProcessDefinitionDeletion(ctx, processDefinitionKey); err != nil {
+		return fmt.Errorf("failed to forget the deletion of process definition %d: %w", processDefinitionKey, err)
+	}
+	return nil
+}
+
+func (rq *DB) IsProcessDefinitionDeleted(ctx context.Context, processDefinitionKey int64) (bool, error) {
+	deleted, err := rq.Queries.IsProcessDefinitionDeleted(ctx, processDefinitionKey)
+	if err != nil {
+		return false, fmt.Errorf("failed to find the deletion of process definition %d: %w", processDefinitionKey, err)
+	}
+	return deleted != 0, nil
+}
+
+// ForgetCachedProcessDefinitions drops the process definitions cached by the
+// DB. A definition archived or deleted while another node led the partition
+// was dropped from the cache of that node only.
+func (rq *DB) ForgetCachedProcessDefinitions() {
+	rq.pdCache.Purge()
+}
+
+// ExecuteStatements runs a write batch against the partition store. The
+// restore fence is held (read) for the complete write, so entering or leaving
+// the fence waits for writes that were already admitted.
 func (rq *DB) ExecuteStatements(ctx context.Context, statements []*proto.Statement) ([]*proto.ExecuteQueryResponse, error) {
+	rq.fenceMu.RLock()
+	defer rq.fenceMu.RUnlock()
+	if err := rq.checkWriteAllowedLocked(ctx); err != nil {
+		return nil, err
+	}
+	return rq.executeStatementsUnfenced(ctx, statements)
+}
+
+func (rq *DB) executeStatementsUnfenced(ctx context.Context, statements []*proto.Statement) ([]*proto.ExecuteQueryResponse, error) {
 	if len(statements) == 0 {
 		return []*proto.ExecuteQueryResponse{{
 			Result: &proto.ExecuteQueryResponse_E{
@@ -295,6 +413,32 @@ func (rq *DB) ExecuteStatements(ctx context.Context, statements []*proto.Stateme
 		return nil, resultsErr
 	}
 	return results, nil
+}
+
+// processDefinitionDeletedMessage is the error of a statement which stores a
+// process definition under the key of a deleted one: the trigger
+// process_definition_not_deleted (migration 0023) raises it.
+const processDefinitionDeletedMessage = "process definition is deleted"
+
+// statementError is the error of the statement at index i of a batch, which
+// failed with message. A statement which the deletion of a process definition
+// refused reports storage.ErrProcessDefinitionDeleted.
+func statementError(i int, message string) error {
+	err := fmt.Errorf("statement %d error: %s", i, message)
+	if strings.Contains(message, processDefinitionDeletedMessage) {
+		return errors.Join(err, storage.ErrProcessDefinitionDeleted)
+	}
+	return err
+}
+
+func statementErrorMessage(response *proto.ExecuteQueryResponse) string {
+	if message := response.GetError(); message != "" {
+		return message
+	}
+	if message := response.GetE().GetError(); message != "" {
+		return message
+	}
+	return response.GetQ().GetError()
 }
 
 func (rq *DB) generateStatement(sql string, parameters ...interface{}) (*proto.Statement, error) {
@@ -384,6 +528,17 @@ func (rq *DB) generateStatement(sql string, parameters ...interface{}) (*proto.S
 }
 
 func (rq *DB) queryDatabase(ctx context.Context, query string, parameters ...interface{}) ([]*proto.QueryRows, error) {
+	return rq.queryDatabaseAt(ctx, proto.ConsistencyLevel_NONE, query, parameters...)
+}
+
+// queryDatabaseAt runs the query at the given read consistency level. NONE
+// reads the local database as it is; LINEARIZABLE reads on the leader only,
+// once every entry committed before the read is applied (rqlite falls back
+// to a read through the raft log where the leader has not committed in its
+// term yet), so that the answer includes every write the partition
+// acknowledged. A store error is returned as is, wrapped, so that callers
+// can tell store.ErrNotLeader and store.ErrNotReady apart.
+func (rq *DB) queryDatabaseAt(ctx context.Context, level proto.ConsistencyLevel, query string, parameters ...interface{}) ([]*proto.QueryRows, error) {
 	stmts, err := rq.generateStatement(query, parameters...)
 	if err != nil {
 		return nil, err
@@ -395,14 +550,15 @@ func (rq *DB) queryDatabase(ctx context.Context, query string, parameters ...int
 			DbTimeout:   (10 * time.Second).Nanoseconds(),
 			Statements:  []*proto.Statement{stmts},
 		},
-		Timings: false,
-		Level:   proto.ConsistencyLevel_NONE,
+		Timings:             false,
+		Level:               level,
+		LinearizableTimeout: (10 * time.Second).Nanoseconds(),
 	}
 
 	results, _, _, resultsErr := rq.Store.Query(ctx, qr)
 	if resultsErr != nil {
 		rq.logger.Error("Error executing SQL statements", "err", resultsErr)
-		return nil, resultsErr
+		return nil, fmt.Errorf("failed to query the partition store: %w", resultsErr)
 	}
 	if len(results) == 1 && results[0].Error != "" {
 		err := fmt.Errorf("error executing SQL statement %s %+v: %s", query, parameters, results[0].Error)
@@ -413,12 +569,12 @@ func (rq *DB) queryDatabase(ctx context.Context, query string, parameters ...int
 }
 
 type rqliteResult struct {
-	lastInsertId int64
+	lastInsertID int64
 	rowsAffected int64
 }
 
 func (r rqliteResult) LastInsertId() (int64, error) {
-	return r.lastInsertId, nil
+	return r.lastInsertID, nil
 }
 
 func (r rqliteResult) RowsAffected() (int64, error) {
@@ -462,18 +618,19 @@ func (rq *DB) ExecContext(ctx context.Context, sql string, args ...interface{}) 
 		return nil, err
 	}
 
-	lastInsertId, rowsAffected := int64(-1), int64(-1)
+	lastInsertID, rowsAffected := int64(-1), int64(0)
 	for _, r := range result {
-		err := r.GetError()
-		if err != "" {
-			nErr := errors.New(err)
+		if message := statementErrorMessage(r); message != "" {
+			nErr := errors.New(message)
 			execSpan.RecordError(nErr)
 			execSpan.SetStatus(codes.Error, nErr.Error())
 			return nil, nErr
 		}
-		lastInsertId, rowsAffected = r.GetE().LastInsertId, r.GetE().RowsAffected+rowsAffected
+		if e := r.GetE(); e != nil {
+			lastInsertID, rowsAffected = e.LastInsertId, e.RowsAffected+rowsAffected
+		}
 	}
-	return rqliteResult{lastInsertId: lastInsertId, rowsAffected: rowsAffected}, nil
+	return rqliteResult{lastInsertID: lastInsertID, rowsAffected: rowsAffected}, nil
 }
 
 func (rq *DB) PrepareContext(ctx context.Context, sql string) (*ssql.Stmt, error) {
@@ -484,6 +641,16 @@ func (rq *DB) PrepareContext(ctx context.Context, sql string) (*ssql.Stmt, error
 // It records an "rqlite-query" trace span and the query duration metric
 // labeled with the partition and outcome.
 func (rq *DB) QueryContext(ctx context.Context, query string, args ...interface{}) (_ *sql.Rows, retErr error) {
+	return rq.queryContextAt(ctx, proto.ConsistencyLevel_NONE, query, args...)
+}
+
+// QueryContextLinearizable is QueryContext at LINEARIZABLE consistency (see
+// queryDatabaseAt): for reads whose answer must include every write the partition acknowledged.
+func (rq *DB) QueryContextLinearizable(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error) {
+	return rq.queryContextAt(ctx, proto.ConsistencyLevel_LINEARIZABLE, query, args...)
+}
+
+func (rq *DB) queryContextAt(ctx context.Context, level proto.ConsistencyLevel, query string, args ...interface{}) (_ *sql.Rows, retErr error) {
 	start := time.Now()
 	ctx, querySpan := rq.tracer.Start(ctx, "rqlite-query", trace.WithAttributes(
 		attribute.String(otelPkg.AttributeQuery, query),
@@ -502,7 +669,7 @@ func (rq *DB) QueryContext(ctx context.Context, query string, args ...interface{
 		}
 		querySpan.End()
 	}()
-	results, err := rq.queryDatabase(ctx, query, args...)
+	results, err := rq.queryDatabaseAt(ctx, level, query, args...)
 	if err != nil {
 		querySpan.RecordError(err)
 		querySpan.SetStatus(codes.Error, err.Error())
@@ -538,11 +705,12 @@ var _ storage.Storage = &DB{}
 
 func (rq *DB) NewBatch() storage.Batch {
 	batch := &DBBatch{
-		db:               rq,
-		stmtToRun:        make([]*proto.Statement, 0, 10),
-		postFlushActions: make([]func(), 0, 5),
-		preFlushActions:  make([]func() error, 0, 5),
-		logger:           rq.logger,
+		db:                      rq,
+		stmtToRun:               make([]*proto.Statement, 0, 10),
+		postFlushActions:        make([]func(), 0, 5),
+		preFlushActions:         make([]func() error, 0, 5),
+		logger:                  rq.logger,
+		flowNodeCountOperations: make([]flowNodeCountOperation, 0, 5),
 	}
 	queries := sql.New(batch)
 	batch.queries = queries
@@ -872,6 +1040,8 @@ func (rq *DB) FindDecisionInstanceByKey(ctx context.Context, key int64) (dmnrunt
 var _ storage.ProcessDefinitionStorageReader = &DB{}
 
 func (rq *DB) FindLatestProcessDefinitionById(ctx context.Context, processDefinitionId string) (bpmnruntime.ProcessDefinition, error) {
+	// a definition archived or deleted meanwhile is not cached as it was read
+	cacheGeneration := rq.pdCache.Generation()
 	var res bpmnruntime.ProcessDefinition
 	dbDefinition, err := rq.Queries.FindLatestProcessDefinitionById(ctx, processDefinitionId)
 	if err != nil {
@@ -893,16 +1063,101 @@ func (rq *DB) FindLatestProcessDefinitionById(ctx context.Context, processDefini
 	}
 
 	res = bpmnruntime.ProcessDefinition{
-		BpmnProcessId: dbDefinition.BpmnProcessID,
-		Version:       int32(dbDefinition.Version),
-		Key:           dbDefinition.Key,
-		Definitions:   definitions,
-		BpmnData:      dbDefinition.BpmnData,
-		BpmnChecksum:  [16]byte(dbDefinition.BpmnChecksum),
+		BpmnProcessId:   dbDefinition.BpmnProcessID,
+		Version:         int32(dbDefinition.Version), // #nosec G115 -- definition versions are bounded well below MaxInt32
+		Key:             dbDefinition.Key,
+		Definitions:     definitions,
+		BpmnData:        dbDefinition.BpmnData,
+		BpmnProcessName: dbDefinition.BpmnProcessName,
+		BpmnChecksum:    [16]byte(dbDefinition.BpmnChecksum),
+		VersionTag:      dbDefinition.VersionTag,
+		ArchivedAt:      processDefinitionArchivedAt(dbDefinition.ArchivedAt),
 	}
 
-	rq.pdCache.Add(dbDefinition.Key, res)
+	rq.pdCache.AddIfUnchanged(cacheGeneration, dbDefinition.Key, res)
 
+	return res, nil
+}
+
+func (rq *DB) FindProcessDefinitionByIDAndVersion(ctx context.Context, processDefinitionID string, version int32) (bpmnruntime.ProcessDefinition, error) {
+	// a definition archived or deleted meanwhile is not cached as it was read
+	cacheGeneration := rq.pdCache.Generation()
+	var res bpmnruntime.ProcessDefinition
+	dbDefinition, err := rq.Queries.FindProcessDefinitionByIdAndVersion(ctx, sql.FindProcessDefinitionByIdAndVersionParams{
+		BpmnProcessID: processDefinitionID,
+		Version:       int64(version),
+	})
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			err = storage.ErrNotFound
+		}
+		return res, fmt.Errorf("failed to find process definition by id %s and version %d: %w", processDefinitionID, version, err)
+	}
+
+	pd, ok := rq.pdCache.Get(dbDefinition.Key)
+	if ok {
+		return pd, nil
+	}
+
+	var definitions bpmn20.TDefinitions
+	if err := xml.Unmarshal([]byte(dbDefinition.BpmnData), &definitions); err != nil {
+		return res, fmt.Errorf("failed to unmarshal xml data: %w", err)
+	}
+
+	res = bpmnruntime.ProcessDefinition{
+		BpmnProcessId:   dbDefinition.BpmnProcessID,
+		Version:         int32(dbDefinition.Version), // #nosec G115 -- definition versions are bounded well below MaxInt32
+		Key:             dbDefinition.Key,
+		Definitions:     definitions,
+		BpmnData:        dbDefinition.BpmnData,
+		BpmnProcessName: dbDefinition.BpmnProcessName,
+		BpmnChecksum:    [16]byte(dbDefinition.BpmnChecksum),
+		VersionTag:      dbDefinition.VersionTag,
+		ArchivedAt:      processDefinitionArchivedAt(dbDefinition.ArchivedAt),
+	}
+
+	rq.pdCache.AddIfUnchanged(cacheGeneration, dbDefinition.Key, res)
+	return res, nil
+}
+
+func (rq *DB) FindLatestProcessDefinitionByIDAndVersionTag(ctx context.Context, processDefinitionID string, versionTag string) (bpmnruntime.ProcessDefinition, error) {
+	// a definition archived or deleted meanwhile is not cached as it was read
+	cacheGeneration := rq.pdCache.Generation()
+	var res bpmnruntime.ProcessDefinition
+	dbDefinition, err := rq.Queries.FindLatestProcessDefinitionByIdAndVersionTag(ctx, sql.FindLatestProcessDefinitionByIdAndVersionTagParams{
+		BpmnProcessID: processDefinitionID,
+		VersionTag:    versionTag,
+	})
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			err = storage.ErrNotFound
+		}
+		return res, fmt.Errorf("failed to find latest process definition by id %s and version tag %q: %w", processDefinitionID, versionTag, err)
+	}
+
+	pd, ok := rq.pdCache.Get(dbDefinition.Key)
+	if ok {
+		return pd, nil
+	}
+
+	var definitions bpmn20.TDefinitions
+	if err := xml.Unmarshal([]byte(dbDefinition.BpmnData), &definitions); err != nil {
+		return res, fmt.Errorf("failed to unmarshal xml data: %w", err)
+	}
+
+	res = bpmnruntime.ProcessDefinition{
+		BpmnProcessId:   dbDefinition.BpmnProcessID,
+		Version:         int32(dbDefinition.Version), // #nosec G115 -- definition versions are bounded well below MaxInt32
+		Key:             dbDefinition.Key,
+		Definitions:     definitions,
+		BpmnData:        dbDefinition.BpmnData,
+		BpmnProcessName: dbDefinition.BpmnProcessName,
+		BpmnChecksum:    [16]byte(dbDefinition.BpmnChecksum),
+		VersionTag:      dbDefinition.VersionTag,
+		ArchivedAt:      processDefinitionArchivedAt(dbDefinition.ArchivedAt),
+	}
+
+	rq.pdCache.AddIfUnchanged(cacheGeneration, dbDefinition.Key, res)
 	return res, nil
 }
 
@@ -911,6 +1166,8 @@ func (rq *DB) FindProcessDefinitionByKey(ctx context.Context, processDefinitionK
 	if ok {
 		return pd, nil
 	}
+	// a definition archived or deleted meanwhile is not cached as it was read
+	cacheGeneration := rq.pdCache.Generation()
 
 	var res bpmnruntime.ProcessDefinition
 	dbDefinition, err := rq.Queries.FindProcessDefinitionByKey(ctx, processDefinitionKey)
@@ -928,20 +1185,25 @@ func (rq *DB) FindProcessDefinitionByKey(ctx context.Context, processDefinitionK
 	}
 
 	res = bpmnruntime.ProcessDefinition{
-		BpmnProcessId: dbDefinition.BpmnProcessID,
-		Version:       int32(dbDefinition.Version),
-		Key:           dbDefinition.Key,
-		Definitions:   definitions,
-		BpmnData:      dbDefinition.BpmnData,
-		BpmnChecksum:  [16]byte(dbDefinition.BpmnChecksum),
+		BpmnProcessId:   dbDefinition.BpmnProcessID,
+		Version:         int32(dbDefinition.Version), // #nosec G115 -- definition versions are bounded well below MaxInt32
+		Key:             dbDefinition.Key,
+		Definitions:     definitions,
+		BpmnData:        dbDefinition.BpmnData,
+		BpmnProcessName: dbDefinition.BpmnProcessName,
+		BpmnChecksum:    [16]byte(dbDefinition.BpmnChecksum),
+		VersionTag:      dbDefinition.VersionTag,
+		ArchivedAt:      processDefinitionArchivedAt(dbDefinition.ArchivedAt),
 	}
 
-	rq.pdCache.Add(processDefinitionKey, res)
+	rq.pdCache.AddIfUnchanged(cacheGeneration, processDefinitionKey, res)
 
 	return res, nil
 }
 
 func (rq *DB) FindProcessDefinitionsById(ctx context.Context, processId string) ([]bpmnruntime.ProcessDefinition, error) {
+	// a definition archived or deleted meanwhile is not cached as it was read
+	cacheGeneration := rq.pdCache.Generation()
 	dbDefinitions, err := rq.Queries.FindProcessDefinitionsById(ctx, processId)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find process definitions by id %s: %w", processId, err)
@@ -962,20 +1224,25 @@ func (rq *DB) FindProcessDefinitionsById(ctx context.Context, processId string) 
 		}
 
 		res[i] = bpmnruntime.ProcessDefinition{
-			BpmnProcessId: def.BpmnProcessID,
-			Version:       int32(def.Version),
-			Key:           def.Key,
-			Definitions:   definitions,
-			BpmnData:      def.BpmnData,
-			BpmnChecksum:  [16]byte(def.BpmnChecksum),
+			BpmnProcessId:   def.BpmnProcessID,
+			Version:         int32(def.Version), // #nosec G115 -- definition versions are bounded well below MaxInt32
+			Key:             def.Key,
+			Definitions:     definitions,
+			BpmnData:        def.BpmnData,
+			BpmnProcessName: def.BpmnProcessName,
+			BpmnChecksum:    [16]byte(def.BpmnChecksum),
+			VersionTag:      def.VersionTag,
+			ArchivedAt:      processDefinitionArchivedAt(def.ArchivedAt),
 		}
 
-		rq.pdCache.Add(def.Key, res[i])
+		rq.pdCache.AddIfUnchanged(cacheGeneration, def.Key, res[i])
 	}
 	return res, nil
 }
 
 func (rq *DB) FindAllProcessDefinitions(ctx context.Context) ([]bpmnruntime.ProcessDefinition, error) {
+	// a definition archived or deleted meanwhile is not cached as it was read
+	cacheGeneration := rq.pdCache.Generation()
 	dbDefinitions, err := rq.Queries.FindAllProcessDefinitions(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find all process definitions: %w", err)
@@ -996,25 +1263,71 @@ func (rq *DB) FindAllProcessDefinitions(ctx context.Context) ([]bpmnruntime.Proc
 		}
 
 		res[i] = bpmnruntime.ProcessDefinition{
-			BpmnProcessId: def.BpmnProcessID,
-			Version:       int32(def.Version),
-			Key:           def.Key,
-			Definitions:   definitions,
-			BpmnData:      def.BpmnData,
-			BpmnChecksum:  [16]byte(def.BpmnChecksum),
+			BpmnProcessId:   def.BpmnProcessID,
+			Version:         int32(def.Version), // #nosec G115 -- definition versions are bounded well below MaxInt32
+			Key:             def.Key,
+			Definitions:     definitions,
+			BpmnData:        def.BpmnData,
+			BpmnProcessName: def.BpmnProcessName,
+			BpmnChecksum:    [16]byte(def.BpmnChecksum),
+			VersionTag:      def.VersionTag,
+			ArchivedAt:      processDefinitionArchivedAt(def.ArchivedAt),
 		}
 
-		rq.pdCache.Add(def.Key, res[i])
+		rq.pdCache.AddIfUnchanged(cacheGeneration, def.Key, res[i])
 	}
 	return res, nil
 }
 
 var _ storage.ProcessDefinitionStorageWriter = &DB{}
 
+// SaveProcessDefinition stores the definition and forgets a deletion of its
+// key in one transaction (see SaveProcessDefinitionWith).
 func (rq *DB) SaveProcessDefinition(ctx context.Context, definition bpmnruntime.ProcessDefinition) error {
-	return SaveProcessDefinitionWith(ctx, rq.Queries, definition)
+	batch := rq.NewBatch()
+	if err := batch.SaveProcessDefinition(ctx, definition); err != nil {
+		return err
+	}
+	return batch.Flush(ctx)
 }
 
+// UpdateProcessDefinitionArchivedAt marks the process definition archived, or
+// takes the mark back with nil. The cached copy of the definition carries the
+// mark, so it is dropped as well.
+func (rq *DB) UpdateProcessDefinitionArchivedAt(ctx context.Context, processDefinitionKey int64, archivedAt *time.Time) error {
+	rq.pdCache.Remove(processDefinitionKey)
+	defer rq.pdCache.Remove(processDefinitionKey)
+	return UpdateProcessDefinitionArchivedAtWith(ctx, rq.Queries, processDefinitionKey, archivedAt)
+}
+
+func UpdateProcessDefinitionArchivedAtWith(ctx context.Context, db *sql.Queries, processDefinitionKey int64, archivedAt *time.Time) error {
+	var archivedAtMillis ssql.NullInt64
+	if archivedAt != nil {
+		archivedAtMillis = ssql.NullInt64{Int64: archivedAt.UnixMilli(), Valid: true}
+	}
+	err := db.UpdateProcessDefinitionArchivedAt(ctx, sql.UpdateProcessDefinitionArchivedAtParams{
+		ArchivedAt: archivedAtMillis,
+		Key:        processDefinitionKey,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to update the archival of process definition %d: %w", processDefinitionKey, err)
+	}
+	return nil
+}
+
+// processDefinitionArchivedAt reads the archived_at column of a process
+// definition: nil while the definition is not archived.
+func processDefinitionArchivedAt(archivedAt ssql.NullInt64) *time.Time {
+	if !archivedAt.Valid {
+		return nil
+	}
+	return new(time.UnixMilli(archivedAt.Int64))
+}
+
+// SaveProcessDefinitionWith stores the definition. The key of a deleted
+// definition is refused by the insert itself (the trigger
+// process_definition_not_deleted of migration 0023), unless the deletion was
+// forgotten before (ForgetProcessDefinitionDeletionWith).
 func SaveProcessDefinitionWith(ctx context.Context, db *sql.Queries, definition bpmnruntime.ProcessDefinition) error {
 	err := db.SaveProcessDefinition(ctx, sql.SaveProcessDefinitionParams{
 		Key:             definition.Key,
@@ -1023,6 +1336,7 @@ func SaveProcessDefinitionWith(ctx context.Context, db *sql.Queries, definition 
 		BpmnData:        definition.BpmnData,
 		BpmnChecksum:    definition.BpmnChecksum[:],
 		BpmnProcessName: definition.BpmnProcessName,
+		VersionTag:      definition.VersionTag,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to save process definition: %w", err)
@@ -1031,6 +1345,11 @@ func SaveProcessDefinitionWith(ctx context.Context, db *sql.Queries, definition 
 }
 
 var _ storage.ProcessInstanceStorageReader = &DB{}
+var _ storage.CompleteProcessInstanceSnapshot = &DB{}
+
+// CompleteProcessInstanceSnapshot reports that GetProcessInstance and
+// inflateProcessInstance load the same current state as RefreshProcessInstance.
+func (*DB) CompleteProcessInstanceSnapshot() {}
 
 func (rq *DB) RefreshProcessInstance(ctx context.Context, processInstance bpmnruntime.ProcessInstance) (err error) {
 	processInstanceKey := processInstance.ProcessInstance().Key
@@ -1085,6 +1404,7 @@ func (rq *DB) RefreshProcessInstance(ctx context.Context, processInstance bpmnru
 		multiInstanceInstance.ProcessInstance().VariableHolder = bpmnruntime.NewVariableHolder(nil, variables)
 		multiInstanceInstance.ParentProcessExecutionToken = parentToken
 	}
+	processInstance.ProcessInstance().FlowNodeCount = dbInstance.FlowNodeCount
 	return nil
 }
 
@@ -1138,6 +1458,8 @@ func (rq *DB) inflateProcessInstance(ctx context.Context, db *sql.Queries, dbIns
 				State:          bpmnruntime.ActivityState(dbInstance.State),
 				StartElementId: sql.FromNullString(dbInstance.StartElementID),
 				HistoryTTLSec:  sql.FromNullInt64(dbInstance.HistoryTtlSec),
+				NestingDepth:   dbInstance.NestingDepth,
+				FlowNodeCount:  dbInstance.FlowNodeCount,
 			},
 		}, nil
 	case bpmnruntime.ProcessTypeMultiInstance:
@@ -1159,6 +1481,8 @@ func (rq *DB) inflateProcessInstance(ctx context.Context, db *sql.Queries, dbIns
 				State:          bpmnruntime.ActivityState(dbInstance.State),
 				StartElementId: sql.FromNullString(dbInstance.StartElementID),
 				HistoryTTLSec:  sql.FromNullInt64(dbInstance.HistoryTtlSec),
+				NestingDepth:   dbInstance.NestingDepth,
+				FlowNodeCount:  dbInstance.FlowNodeCount,
 			},
 		}, nil
 	case bpmnruntime.ProcessTypeSubProcess:
@@ -1180,6 +1504,8 @@ func (rq *DB) inflateProcessInstance(ctx context.Context, db *sql.Queries, dbIns
 				State:          bpmnruntime.ActivityState(dbInstance.State),
 				StartElementId: sql.FromNullString(dbInstance.StartElementID),
 				HistoryTTLSec:  sql.FromNullInt64(dbInstance.HistoryTtlSec),
+				NestingDepth:   dbInstance.NestingDepth,
+				FlowNodeCount:  dbInstance.FlowNodeCount,
 			},
 		}, nil
 	case bpmnruntime.ProcessTypeCallActivity:
@@ -1199,6 +1525,8 @@ func (rq *DB) inflateProcessInstance(ctx context.Context, db *sql.Queries, dbIns
 				State:          bpmnruntime.ActivityState(dbInstance.State),
 				StartElementId: sql.FromNullString(dbInstance.StartElementID),
 				HistoryTTLSec:  sql.FromNullInt64(dbInstance.HistoryTtlSec),
+				NestingDepth:   dbInstance.NestingDepth,
+				FlowNodeCount:  dbInstance.FlowNodeCount,
 			},
 		}, nil
 	default:
@@ -1259,6 +1587,18 @@ func (rq *DB) FindActiveProcessInstancesByDefinitionKeyAndStartElementId(ctx con
 	return res, nil
 }
 
+func (rq *DB) FindCancellableRootProcessInstanceKeys(ctx context.Context, processDefinitionKey int64, afterKey int64, limit int) ([]int64, error) {
+	keys, err := rq.Queries.FindCancellableRootProcessInstanceKeysByDefinitionKey(ctx, sql.FindCancellableRootProcessInstanceKeysByDefinitionKeyParams{
+		ProcessDefinitionKey: processDefinitionKey,
+		AfterKey:             afterKey,
+		Limit:                int64(limit),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to find cancellable root process instances of process definition %d: %w", processDefinitionKey, err)
+	}
+	return keys, nil
+}
+
 var _ storage.ProcessInstanceStorageWriter = &DB{}
 
 func (rq *DB) SaveProcessInstance(ctx context.Context, processInstance bpmnruntime.ProcessInstance) error {
@@ -1266,6 +1606,10 @@ func (rq *DB) SaveProcessInstance(ctx context.Context, processInstance bpmnrunti
 }
 
 func SaveProcessInstanceWith(ctx context.Context, db Querier, processInstance bpmnruntime.ProcessInstance) error {
+	return saveProcessInstanceWithFlowNodeIncrement(ctx, db, processInstance, 0)
+}
+
+func saveProcessInstanceWithFlowNodeIncrement(ctx context.Context, db Querier, processInstance bpmnruntime.ProcessInstance, flowNodeCountIncrement int64) error {
 	varStr, err := json.Marshal(processInstance.ProcessInstance().VariableHolder.LocalVariables())
 	if err != nil {
 		return fmt.Errorf("failed to marshal variables for instance %d: %w", processInstance.ProcessInstance().Key, err)
@@ -1344,6 +1688,8 @@ func SaveProcessInstanceWith(ctx context.Context, db Querier, processInstance bp
 		ParentProcessTargetElementInstanceKey: parentProcessTargetElementInstanceKey,
 		ProcessType:                           int64(processInstance.Type()),
 		StartElementID:                        sql.ToNullString(processInstance.ProcessInstance().StartElementId),
+		NestingDepth:                          processInstance.ProcessInstance().NestingDepth,
+		FlowNodeCountIncrement:                flowNodeCountIncrement,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to save process instance %d: %w", processInstance.ProcessInstance().Key, err)
@@ -1552,6 +1898,7 @@ func (rq *DB) inflateTimers(ctx context.Context, dbTimers []sql.Timer) ([]bpmnru
 			CreatedAt:            time.UnixMilli(timer.CreatedAt),
 			DueAt:                time.UnixMilli(timer.DueAt),
 			Token:                executionToken,
+			ResolvedCycle:        timer.ResolvedCycle.String,
 		}
 		if executionToken != nil {
 			tokensToLoad = append(tokensToLoad, executionToken.Key)
@@ -1612,6 +1959,7 @@ func SaveTimerWith(ctx context.Context, db *sql.Queries, timer bpmnruntime.Timer
 		CreatedAt:            timer.CreatedAt.UnixMilli(),
 		DueAt:                timer.DueAt.UnixMilli(),
 		ExecutionToken:       executionTokenKey,
+		ResolvedCycle:        ssql.NullString{String: timer.ResolvedCycle, Valid: timer.ResolvedCycle != ""},
 	})
 	if err != nil {
 		return fmt.Errorf("failed to save timer %d: %w", timer.GetKey(), err)
@@ -1621,6 +1969,7 @@ func SaveTimerWith(ctx context.Context, db *sql.Queries, timer bpmnruntime.Timer
 
 var _ storage.JobStorageReader = &DB{}
 
+// GetJobsInStateByTokenKey returns the jobs attached to an execution token whose state is in the supplied set.
 func (rq *DB) GetJobsInStateByTokenKey(ctx context.Context, tokenKey int64, states []bpmnruntime.ActivityState) ([]bpmnruntime.Job, error) {
 	int64States := make([]int64, len(states))
 	for _, s := range states {
@@ -1633,183 +1982,47 @@ func (rq *DB) GetJobsInStateByTokenKey(ctx context.Context, tokenKey int64, stat
 	if err != nil {
 		return nil, fmt.Errorf("failed to find pending process instance jobs for execution token key %d: %w", tokenKey, err)
 	}
-	res := make([]bpmnruntime.Job, len(dbJobs))
-	tokensToLoad := make([]int64, len(dbJobs))
-	for i, job := range dbJobs {
-		var inputVariables map[string]interface{}
-		if job.InputVariables != "" {
-			if err := json.Unmarshal([]byte(job.InputVariables), &inputVariables); err != nil {
-				return nil, fmt.Errorf("failed to unmarshal job input variables: %w", err)
-			}
-		}
-		var outputVariables map[string]interface{}
-		if job.OutputVariables.Valid && job.OutputVariables.String != "" {
-			if err := json.Unmarshal([]byte(job.OutputVariables.String), &outputVariables); err != nil {
-				return nil, fmt.Errorf("failed to unmarshal job output variables: %w", err)
-			}
-		}
-		var assignee *string
-		if job.Assignee.Valid {
-			assignee = new(job.Assignee.String)
-		}
-		res[i] = bpmnruntime.Job{
-			ElementId:          job.ElementID,
-			ElementInstanceKey: job.ElementInstanceKey,
-			ProcessInstanceKey: job.ProcessInstanceKey,
-			Key:                job.Key,
-			Type:               job.Type,
-			State:              bpmnruntime.ActivityState(job.State),
-			CreatedAt:          time.UnixMilli(job.CreatedAt),
-			Token: bpmnruntime.ExecutionToken{
-				Key: job.ExecutionToken,
-			},
-			InputVariables:  inputVariables,
-			OutputVariables: outputVariables,
-			Assignee:        assignee,
-		}
-		tokensToLoad[i] = job.ExecutionToken
-	}
-	loadedTokens, err := rq.Queries.GetTokens(ctx, tokensToLoad)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load message subscriptions tokens: %w", err)
-	}
-	for _, token := range loadedTokens {
-		// we might have the same token registered for multiple subs (event base gateway) so we have to go through whole array
-		for i := range res {
-			if res[i].Token.Key == token.Key {
-				res[i].Token = bpmnruntime.ExecutionToken{
-					Key:                token.Key,
-					ElementInstanceKey: token.ElementInstanceKey,
-					ElementId:          token.ElementID,
-					ProcessInstanceKey: token.ProcessInstanceKey,
-					State:              bpmnruntime.TokenState(token.State),
-				}
-			}
-		}
-	}
-	return res, nil
+	return rq.buildJobsWithTokens(ctx, dbJobs)
 }
 
+// FindActiveJobsByType returns the jobs in an active state whose worker-routing Type matches jobType
+// and which are not waiting out a retry backoff.
 func (rq *DB) FindActiveJobsByType(ctx context.Context, jobType string) ([]bpmnruntime.Job, error) {
-	jobs, err := rq.Queries.FindActiveJobsByType(ctx, jobType)
+	jobs, err := rq.Queries.FindActiveJobsByType(ctx, sql.FindActiveJobsByTypeParams{
+		Type: jobType,
+		Now:  time.Now().UnixMilli(),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to find active jobs for type %s: %w", jobType, err)
 	}
-	res := make([]bpmnruntime.Job, len(jobs))
-	tokensToLoad := make([]int64, len(jobs))
-	for i, job := range jobs {
-		var assignee *string
-		if job.Assignee.Valid {
-			assignee = new(job.Assignee.String)
-		}
-		var inputVariables map[string]interface{}
-		if job.InputVariables != "" {
-			if err := json.Unmarshal([]byte(job.InputVariables), &inputVariables); err != nil {
-				return nil, fmt.Errorf("failed to unmarshal job input variables: %w", err)
-			}
-		}
-		var outputVariables map[string]interface{}
-		if job.OutputVariables.Valid && job.OutputVariables.String != "" {
-			if err := json.Unmarshal([]byte(job.OutputVariables.String), &outputVariables); err != nil {
-				return nil, fmt.Errorf("failed to unmarshal job output variables: %w", err)
-			}
-		}
-		res[i] = bpmnruntime.Job{
-			ElementId:          job.ElementID,
-			ElementInstanceKey: job.ElementInstanceKey,
-			ProcessInstanceKey: job.ProcessInstanceKey,
-			Type:               job.Type,
-			Key:                job.Key,
-			State:              bpmnruntime.ActivityState(job.State),
-			CreatedAt:          time.UnixMilli(job.CreatedAt),
-			Token: bpmnruntime.ExecutionToken{
-				Key: job.ExecutionToken,
-			},
-			InputVariables:  inputVariables,
-			OutputVariables: outputVariables,
-			Assignee:        assignee,
-		}
-		tokensToLoad[i] = job.ExecutionToken
-	}
-	tokens, err := rq.Queries.GetTokens(ctx, tokensToLoad)
-	if err != nil {
-		return res, fmt.Errorf("failed to find job tokens: %w", err)
-	}
-token:
-	for _, token := range tokens {
-		for i := range res {
-			if res[i].Token.Key == token.Key {
-				res[i].Token = bpmnruntime.ExecutionToken{
-					Key:                token.Key,
-					ElementInstanceKey: token.ElementInstanceKey,
-					ElementId:          token.ElementID,
-					ProcessInstanceKey: token.ProcessInstanceKey,
-					State:              bpmnruntime.TokenState(token.State),
-				}
-				continue token
-			}
-		}
-	}
-	return res, nil
+	return rq.buildJobsWithTokens(ctx, jobs)
 }
 
+// FindJobByJobKey returns the job identified by jobKey.
 func (rq *DB) FindJobByJobKey(ctx context.Context, jobKey int64) (bpmnruntime.Job, error) {
-	var res bpmnruntime.Job
 	job, err := rq.Queries.FindJobByJobKey(ctx, jobKey)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			err = storage.ErrNotFound
 		}
-		return res, fmt.Errorf("failed to find job with key %d: %w", jobKey, err)
+		return bpmnruntime.Job{}, fmt.Errorf("failed to find job with key %d: %w", jobKey, err)
 	}
 	tokens, err := rq.Queries.GetTokens(ctx, []int64{job.ExecutionToken})
 	if err != nil {
-		return res, fmt.Errorf("failed to find job token %d: %w", job.ExecutionToken, err)
+		return bpmnruntime.Job{}, fmt.Errorf("failed to find job token %d: %w", job.ExecutionToken, err)
 	}
 	if len(tokens) != 1 {
-		return res, fmt.Errorf("failed to find job token %d in the database", job.ExecutionToken)
+		return bpmnruntime.Job{}, fmt.Errorf("failed to find job token %d in the database", job.ExecutionToken)
 	}
-	token := tokens[0]
-
-	var inputVariables map[string]interface{}
-	if job.InputVariables != "" {
-		if err := json.Unmarshal([]byte(job.InputVariables), &inputVariables); err != nil {
-			return res, fmt.Errorf("failed to unmarshal job input variables: %w", err)
-		}
+	res, err := buildJob(rq.logger, job)
+	if err != nil {
+		return bpmnruntime.Job{}, err
 	}
-	var outputVariables map[string]interface{}
-	if job.OutputVariables.Valid && job.OutputVariables.String != "" {
-		if err := json.Unmarshal([]byte(job.OutputVariables.String), &outputVariables); err != nil {
-			return res, fmt.Errorf("failed to unmarshal job output variables: %w", err)
-		}
-	}
-	var assignee *string
-	if job.Assignee.Valid {
-		s := job.Assignee.String
-		assignee = &s
-	}
-	res = bpmnruntime.Job{
-		ElementId:          job.ElementID,
-		ElementInstanceKey: job.ElementInstanceKey,
-		ProcessInstanceKey: job.ProcessInstanceKey,
-		Key:                job.Key,
-		Type:               job.Type,
-		State:              bpmnruntime.ActivityState(job.State),
-		CreatedAt:          time.UnixMilli(job.CreatedAt),
-		Token: bpmnruntime.ExecutionToken{
-			Key:                token.Key,
-			ElementInstanceKey: token.ElementInstanceKey,
-			ElementId:          token.ElementID,
-			ProcessInstanceKey: token.ProcessInstanceKey,
-			State:              bpmnruntime.TokenState(token.State),
-		},
-		InputVariables:  inputVariables,
-		OutputVariables: outputVariables,
-		Assignee:        assignee,
-	}
+	res.Token = buildToken(tokens[0])
 	return res, nil
 }
 
+// FindPendingProcessInstanceJobs returns the pending jobs owned by the given process instance.
 func (rq *DB) FindPendingProcessInstanceJobs(ctx context.Context, processInstanceKey int64) ([]bpmnruntime.Job, error) {
 	dbJobs, err := rq.Queries.FindProcessInstanceJobsInState(ctx, sql.FindProcessInstanceJobsInStateParams{
 		ProcessInstanceKey: processInstanceKey,
@@ -1818,56 +2031,149 @@ func (rq *DB) FindPendingProcessInstanceJobs(ctx context.Context, processInstanc
 	if err != nil {
 		return nil, fmt.Errorf("failed to find pending process instance jobs for process instance key %d: %w", processInstanceKey, err)
 	}
+	return rq.buildJobsWithTokens(ctx, dbJobs)
+}
+
+// FindJobFailures returns the failures without an error code reported for the job, newest first.
+func (rq *DB) FindJobFailures(ctx context.Context, jobKey int64) ([]bpmnruntime.JobFailure, error) {
+	failures, err := rq.Queries.FindJobFailuresByJobKey(ctx, jobKey)
+	if err != nil {
+		return nil, fmt.Errorf("failed to find failures of job %d: %w", jobKey, err)
+	}
+	res := make([]bpmnruntime.JobFailure, len(failures))
+	for i, failure := range failures {
+		res[i] = BuildJobFailure(failure)
+	}
+	return res, nil
+}
+
+// HasJobFailureOfDelivery reports whether the job recorded a failure naming the delivery token.
+func (rq *DB) HasJobFailureOfDelivery(ctx context.Context, jobKey int64, deliveryToken int64) (bool, error) {
+	recorded, err := rq.Queries.HasJobFailureOfDelivery(ctx, sql.HasJobFailureOfDeliveryParams{
+		JobKey:        jobKey,
+		DeliveryToken: sql.ToNullInt64(&deliveryToken),
+	})
+	if err != nil {
+		return false, fmt.Errorf("failed to find a failure of delivery %d of job %d: %w", deliveryToken, jobKey, err)
+	}
+	return recorded == 1, nil
+}
+
+// BuildJobFailure maps a persisted job failure row into its runtime representation.
+func BuildJobFailure(failure sql.JobFailure) bpmnruntime.JobFailure {
+	var incidentKey *int64
+	if failure.IncidentKey.Valid {
+		incidentKey = new(failure.IncidentKey.Int64)
+	}
+	return bpmnruntime.JobFailure{
+		Key:                failure.Key,
+		JobKey:             failure.JobKey,
+		ProcessInstanceKey: failure.ProcessInstanceKey,
+		Attempt:            int32(failure.Attempt), // #nosec G115 -- the engine writes this column from an int32 field
+		FailedAt:           time.UnixMilli(failure.FailedAt),
+		RetryAt:            nullInt64ToTimePtr(failure.RetryAt),
+		Message:            failure.Message,
+		IncidentKey:        incidentKey,
+		DeliveryToken:      sql.FromNullInt64(failure.DeliveryToken),
+	}
+}
+
+// buildJobsWithTokens maps job rows and hydrates their execution tokens with a single query. A job
+// whose token could not be loaded keeps a token carrying only its key.
+func (rq *DB) buildJobsWithTokens(ctx context.Context, dbJobs []sql.Job) ([]bpmnruntime.Job, error) {
 	res := make([]bpmnruntime.Job, len(dbJobs))
 	tokensToLoad := make([]int64, len(dbJobs))
-	for i, job := range dbJobs {
-		var inputVariables map[string]interface{}
-		if job.InputVariables != "" {
-			if err := json.Unmarshal([]byte(job.InputVariables), &inputVariables); err != nil {
-				return nil, fmt.Errorf("failed to unmarshal job input variables: %w", err)
-			}
+	for i, dbJob := range dbJobs {
+		job, err := buildJob(rq.logger, dbJob)
+		if err != nil {
+			return nil, err
 		}
-		var outputVariables map[string]interface{}
-		if job.OutputVariables.Valid && job.OutputVariables.String != "" {
-			if err := json.Unmarshal([]byte(job.OutputVariables.String), &outputVariables); err != nil {
-				return nil, fmt.Errorf("failed to unmarshal job output variables: %w", err)
-			}
-		}
-		res[i] = bpmnruntime.Job{
-			ElementId:          job.ElementID,
-			ElementInstanceKey: job.ElementInstanceKey,
-			ProcessInstanceKey: job.ProcessInstanceKey,
-			Key:                job.Key,
-			Type:               job.Type,
-			State:              bpmnruntime.ActivityState(job.State),
-			CreatedAt:          time.UnixMilli(job.CreatedAt),
-			Token: bpmnruntime.ExecutionToken{
-				Key: job.ExecutionToken,
-			},
-			InputVariables:  inputVariables,
-			OutputVariables: outputVariables,
-		}
-		tokensToLoad[i] = job.ExecutionToken
+		res[i] = job
+		tokensToLoad[i] = dbJob.ExecutionToken
 	}
-	loadedTokens, err := rq.Queries.GetTokens(ctx, tokensToLoad)
+	tokens, err := rq.Queries.GetTokens(ctx, tokensToLoad)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load message subscriptions tokens: %w", err)
+		return nil, fmt.Errorf("failed to find job tokens: %w", err)
 	}
-	for _, token := range loadedTokens {
-		// we might have the same token registered for multiple subs (event base gateway) so we have to go through whole array
+	for _, token := range tokens {
+		// several jobs may share a token (event based gateway), so every job is looked at
 		for i := range res {
 			if res[i].Token.Key == token.Key {
-				res[i].Token = bpmnruntime.ExecutionToken{
-					Key:                token.Key,
-					ElementInstanceKey: token.ElementInstanceKey,
-					ElementId:          token.ElementID,
-					ProcessInstanceKey: token.ProcessInstanceKey,
-					State:              bpmnruntime.TokenState(token.State),
-				}
+				res[i].Token = buildToken(token)
 			}
 		}
 	}
 	return res, nil
+}
+
+// buildJob maps a persisted job row into its runtime representation; the token
+// carries only its key. A stored backoff policy which no longer parses, as
+// after a change of its format, is logged and read as none, so that the
+// engine's default applies: the reads which terminate or cancel an instance
+// go through here too, and one unreadable row must not keep them from every
+// job of the instance.
+func buildJob(logger hclog.Logger, job sql.Job) (bpmnruntime.Job, error) {
+	var inputVariables map[string]interface{}
+	if job.InputVariables != "" {
+		if err := json.Unmarshal([]byte(job.InputVariables), &inputVariables); err != nil {
+			return bpmnruntime.Job{}, fmt.Errorf("failed to unmarshal input variables of job %d: %w", job.Key, err)
+		}
+	}
+	var outputVariables map[string]interface{}
+	if job.OutputVariables.Valid && job.OutputVariables.String != "" {
+		if err := json.Unmarshal([]byte(job.OutputVariables.String), &outputVariables); err != nil {
+			return bpmnruntime.Job{}, fmt.Errorf("failed to unmarshal output variables of job %d: %w", job.Key, err)
+		}
+	}
+	headers, err := sql.JobHeadersFromJSON(job.Headers)
+	if err != nil {
+		return bpmnruntime.Job{}, fmt.Errorf("failed to unmarshal headers of job %d: %w", job.Key, err)
+	}
+	var retryBackoff []time.Duration
+	if job.RetryBackoff.Valid && job.RetryBackoff.String != "" {
+		policy, err := extensions.ParseRetryBackoff(job.RetryBackoff.String)
+		if err != nil {
+			logger.Warn("stored retry backoff of job cannot be read, the engine default applies", "jobKey", job.Key, "retryBackoff", job.RetryBackoff.String, "err", err)
+		}
+		retryBackoff = policy
+	}
+	return bpmnruntime.Job{
+		ElementId:          job.ElementID,
+		ElementType:        job.ElementType,
+		Kind:               bpmnruntime.JobKind(job.Kind),
+		ListenerEventType:  job.ListenerEventType.String,
+		ElementInstanceKey: job.ElementInstanceKey,
+		ProcessInstanceKey: job.ProcessInstanceKey,
+		Key:                job.Key,
+		Type:               job.Type,
+		State:              bpmnruntime.ActivityState(job.State),
+		CreatedAt:          time.UnixMilli(job.CreatedAt),
+		Token: bpmnruntime.ExecutionToken{
+			Key: job.ExecutionToken,
+		},
+		InputVariables:       inputVariables,
+		OutputVariables:      outputVariables,
+		Assignee:             sql.FromNullString(job.Assignee),
+		Headers:              headers,
+		Retries:              int32(job.Retries),  // #nosec G115 -- the engine writes this column from an int32 field
+		Attempts:             int32(job.Attempts), // #nosec G115 -- the engine writes this column from an int32 field
+		RetryAt:              nullInt64ToTimePtr(job.RetryAt),
+		LastFailureMessage:   sql.FromNullString(job.LastFailureMessage),
+		RetryBackoff:         retryBackoff,
+		RetriesSetByOperator: job.RetriesSetByOperator != 0,
+		DeliveryToken:        job.DeliveryToken,
+		FailedDeliveryToken:  job.FailedDeliveryToken,
+	}, nil
+}
+
+func buildToken(token sql.ExecutionToken) bpmnruntime.ExecutionToken {
+	return bpmnruntime.ExecutionToken{
+		Key:                token.Key,
+		ElementInstanceKey: token.ElementInstanceKey,
+		ElementId:          token.ElementID,
+		ProcessInstanceKey: token.ProcessInstanceKey,
+		State:              bpmnruntime.TokenState(token.State),
+	}
 }
 
 var _ storage.JobStorageWriter = &DB{}
@@ -1876,10 +2182,27 @@ func (rq *DB) SaveJob(ctx context.Context, job bpmnruntime.Job) error {
 	return SaveJobWith(ctx, rq.Queries, job)
 }
 
+// jobHeadersToJSON marshals job headers for storage. Empty headers are stored as '{}'.
+func jobHeadersToJSON(headers map[string]string) (string, error) {
+	if len(headers) == 0 {
+		return "{}", nil
+	}
+	raw, err := json.Marshal(headers)
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal job headers: %w", err)
+	}
+	return string(raw), nil
+}
+
+// SaveJobWith persists job using the supplied sql.Queries handle.
 func SaveJobWith(ctx context.Context, db *sql.Queries, job bpmnruntime.Job) error {
 	inputVariableBytes, err := json.Marshal(job.InputVariables)
 	if err != nil {
 		return fmt.Errorf("failed to marshal input variables for job %d: %w", job.GetKey(), err)
+	}
+	headersJSON, err := jobHeadersToJSON(job.Headers)
+	if err != nil {
+		return fmt.Errorf("failed to marshal headers for job %d: %w", job.GetKey(), err)
 	}
 	var outputVariableBytes []byte
 	if job.OutputVariables != nil {
@@ -1893,17 +2216,29 @@ func SaveJobWith(ctx context.Context, db *sql.Queries, job bpmnruntime.Job) erro
 		outputVariables = ssql.NullString{String: string(outputVariableBytes), Valid: true}
 	}
 	err = db.SaveJob(ctx, sql.SaveJobParams{
-		Key:                job.GetKey(),
-		ElementID:          job.ElementId,
-		ElementInstanceKey: job.ElementInstanceKey,
-		ProcessInstanceKey: job.ProcessInstanceKey,
-		Type:               job.Type,
-		State:              int64(job.GetState()),
-		CreatedAt:          job.CreatedAt.UnixMilli(),
-		InputVariables:     string(inputVariableBytes),
-		OutputVariables:    outputVariables,
-		ExecutionToken:     job.Token.Key,
-		Assignee:           sql.ToNullString(job.Assignee),
+		Key:                  job.GetKey(),
+		ElementID:            job.ElementId,
+		ElementType:          job.ElementType,
+		ElementInstanceKey:   job.ElementInstanceKey,
+		ProcessInstanceKey:   job.ProcessInstanceKey,
+		Type:                 job.Type,
+		State:                int64(job.GetState()),
+		CreatedAt:            job.CreatedAt.UnixMilli(),
+		InputVariables:       string(inputVariableBytes),
+		OutputVariables:      outputVariables,
+		ExecutionToken:       job.Token.Key,
+		Assignee:             sql.ToNullString(job.Assignee),
+		Retries:              int64(job.Retries),
+		Attempts:             int64(job.Attempts),
+		RetryAt:              timePtrToNullInt64(job.RetryAt),
+		LastFailureMessage:   sql.ToNullString(job.LastFailureMessage),
+		RetryBackoff:         ssql.NullString{String: extensions.FormatRetryBackoff(job.RetryBackoff), Valid: len(job.RetryBackoff) > 0},
+		RetriesSetByOperator: sqlFlag(job.RetriesSetByOperator),
+		DeliveryToken:        job.DeliveryToken,
+		FailedDeliveryToken:  job.FailedDeliveryToken,
+		Headers:              headersJSON,
+		Kind:                 int64(job.Kind),
+		ListenerEventType:    ssql.NullString{String: job.ListenerEventType, Valid: job.ListenerEventType != ""},
 	})
 	if err != nil {
 		return fmt.Errorf("failed to save job %d: %w", job.GetKey(), err)
@@ -1911,7 +2246,118 @@ func SaveJobWith(ctx context.Context, db *sql.Queries, job bpmnruntime.Job) erro
 	return nil
 }
 
+// RecordJobDeliveries raises the delivery token of every job the job manager
+// is about to hand out, in one write, and returns the jobs it recorded a
+// delivery for, each carrying the token of its delivery. A job which no longer
+// waits for a worker, waits out a backoff set since it was loaded, or for which
+// another delivery was recorded since, is left out and must not be handed out.
+func (rq *DB) RecordJobDeliveries(ctx context.Context, jobs []sql.Job) ([]sql.Job, error) {
+	if len(jobs) == 0 {
+		return nil, nil
+	}
+	batch := &DBBatch{db: rq}
+	queries := sql.New(batch)
+	now := time.Now().UnixMilli()
+	for _, job := range jobs {
+		if _, err := queries.RecordJobDelivery(ctx, sql.RecordJobDeliveryParams{
+			Key:                 job.Key,
+			DeliveryToken:       job.DeliveryToken + 1,
+			LoadedDeliveryToken: job.DeliveryToken,
+			Now:                 now,
+		}); err != nil {
+			return nil, fmt.Errorf("failed to prepare the delivery of job %d: %w", job.Key, err)
+		}
+	}
+	results, err := rq.ExecuteStatements(ctx, batch.stmtToRun)
+	if err != nil {
+		return nil, fmt.Errorf("failed to record the delivery of %d jobs on partition %d: %w", len(jobs), rq.Partition, err)
+	}
+	recorded := make([]sql.Job, 0, len(jobs))
+	for i, result := range results {
+		if message := statementErrorMessage(result); message != "" {
+			// the statements run in one transaction, so none of them was applied
+			return nil, fmt.Errorf("failed to record the delivery of job %d on partition %d: %s", jobs[i].Key, rq.Partition, message)
+		}
+		if result.GetE().GetRowsAffected() == 1 {
+			delivered := jobs[i]
+			delivered.DeliveryToken++
+			recorded = append(recorded, delivered)
+		}
+	}
+	return recorded, nil
+}
+
+// WithdrawJobDeliveries takes back the tokens of deliveries which were
+// recorded but never sent, each job carrying the token of its delivery, in one
+// write, so that the delivery before each counts again, and returns the jobs
+// whose token went back, each carrying the token it has now. A delivery
+// recorded since is left alone.
+func (rq *DB) WithdrawJobDeliveries(ctx context.Context, jobs []sql.Job) ([]sql.Job, error) {
+	if len(jobs) == 0 {
+		return nil, nil
+	}
+	batch := &DBBatch{db: rq}
+	queries := sql.New(batch)
+	for _, job := range jobs {
+		if _, err := queries.WithdrawJobDelivery(ctx, sql.WithdrawJobDeliveryParams{
+			Key:                   job.Key,
+			DeliveryToken:         job.DeliveryToken,
+			PreviousDeliveryToken: job.DeliveryToken - 1,
+		}); err != nil {
+			return nil, fmt.Errorf("failed to prepare the withdrawal of delivery %d of job %d: %w", job.DeliveryToken, job.Key, err)
+		}
+	}
+	results, err := rq.ExecuteStatements(ctx, batch.stmtToRun)
+	if err != nil {
+		return nil, fmt.Errorf("failed to withdraw the delivery of %d jobs on partition %d: %w", len(jobs), rq.Partition, err)
+	}
+	withdrawn := make([]sql.Job, 0, len(jobs))
+	for i, result := range results {
+		if message := statementErrorMessage(result); message != "" {
+			// the statements run in one transaction, so none of them was applied
+			return nil, fmt.Errorf("failed to withdraw delivery %d of job %d on partition %d: %s", jobs[i].DeliveryToken, jobs[i].Key, rq.Partition, message)
+		}
+		if result.GetE().GetRowsAffected() == 1 {
+			previous := jobs[i]
+			previous.DeliveryToken--
+			withdrawn = append(withdrawn, previous)
+		}
+	}
+	return withdrawn, nil
+}
+
+func (rq *DB) SaveJobFailure(ctx context.Context, failure bpmnruntime.JobFailure) error {
+	return SaveJobFailureWith(ctx, rq.Queries, failure)
+}
+
+// SaveJobFailureWith persists a job failure using the supplied sql.Queries handle.
+func SaveJobFailureWith(ctx context.Context, db *sql.Queries, failure bpmnruntime.JobFailure) error {
+	err := db.SaveJobFailure(ctx, sql.SaveJobFailureParams{
+		Key:                failure.Key,
+		JobKey:             failure.JobKey,
+		ProcessInstanceKey: failure.ProcessInstanceKey,
+		Attempt:            int64(failure.Attempt),
+		FailedAt:           failure.FailedAt.UnixMilli(),
+		RetryAt:            timePtrToNullInt64(failure.RetryAt),
+		Message:            failure.Message,
+		IncidentKey:        sql.ToNullInt64(failure.IncidentKey),
+		DeliveryToken:      sql.ToNullInt64(failure.DeliveryToken),
+	})
+	if err != nil {
+		return fmt.Errorf("failed to save failure %d of job %d: %w", failure.Attempt, failure.JobKey, err)
+	}
+	return nil
+}
+
 func (rq *DB) SaveMessageSubscriptionPointer(ctx context.Context, pointer sql.MessageSubscriptionPointer) error {
+	if _, restoring := RestoreTokenFromContext(ctx); restoring {
+		// Restore reconciliation writes subscriptions into a fenced partition;
+		// the routing pointer would go through the ordinary (unfenced)
+		// cross-partition RPC and be refused. The coordinator wipes and rebuilds
+		// every pointer table from the authoritative subscription rows after
+		// definition sync, so no pointer is written here.
+		return nil
+	}
 	zenState := rq.zenState()
 	ptrPartitionId := zenState.GetPartitionIdForMessageSubscriptionPointer(pointer.Name, pointer.CorrelationKey)
 	upsertPointer := func() error {
@@ -2179,8 +2625,54 @@ func (rq *DB) FindTokenMessageSubscriptions(ctx context.Context, tokenKey int64,
 }
 
 func (rq *DB) FindMessageSubscriptionByKey(ctx context.Context, messageSubscriptionKey int64, state bpmnruntime.ActivityState) (bpmnruntime.MessageSubscription, error) {
+	return rq.findMessageSubscriptionByKey(ctx, rq.Queries, messageSubscriptionKey, state)
+}
+
+var _ storage.CommittedMessageSubscriptionReader = &DB{}
+
+// FindCommittedMessageSubscriptionByKey is FindMessageSubscriptionByKey at
+// STRONG consistency: the read is an entry of the raft log of its own. It is
+// for the caller which has to know what became of a write that reported an
+// error. Such a write may be in the log, not committed yet, when the node lost
+// its leadership with it on its way. On a node which does not lead the read
+// fails. On one which leads, again or still, its entry comes after every entry
+// the log holds, so it is answered once those are applied, the write among
+// them if it is committed, and a write the log does not hold is lost.
+//
+// A LINEARIZABLE read would do as long as a write which reported an error is
+// never left on its way on a node which still leads in the same term, as
+// rqlite and raft have it today: it waits for what is committed, not for what
+// is appended. The read through the log does not rest on that.
+func (rq *DB) FindCommittedMessageSubscriptionByKey(ctx context.Context, messageSubscriptionKey int64, state bpmnruntime.ActivityState) (bpmnruntime.MessageSubscription, error) {
+	return rq.findMessageSubscriptionByKey(ctx, sql.New(strongDBTX{DB: rq}), messageSubscriptionKey, state)
+}
+
+// strongDBTX runs the generated queries at STRONG read consistency, through
+// the raft log (see FindCommittedMessageSubscriptionByKey); writes and
+// prepared statements are the partition's own.
+type strongDBTX struct {
+	*DB
+}
+
+func (s strongDBTX) QueryContext(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error) {
+	return s.DB.queryContextAt(ctx, proto.ConsistencyLevel_STRONG, query, args...)
+}
+
+func (s strongDBTX) QueryRowContext(ctx context.Context, query string, args ...interface{}) *sql.Row {
+	rows, err := s.QueryContext(ctx, query, args...)
+	if err != nil {
+		return sql.ConstructRow(ctx, []string{}, []string{}, nil, err)
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		return sql.ConstructRow(ctx, []string{}, []string{}, nil, sql.ErrNoRows)
+	}
+	return sql.ConstructRowFromRows(ctx, rows, nil)
+}
+
+func (rq *DB) findMessageSubscriptionByKey(ctx context.Context, queries *sql.Queries, messageSubscriptionKey int64, state bpmnruntime.ActivityState) (bpmnruntime.MessageSubscription, error) {
 	var res bpmnruntime.MessageSubscription
-	dbMessageSub, err := rq.Queries.GetMessageSubscriptionByKey(ctx, sql.GetMessageSubscriptionByKeyParams{
+	dbMessageSub, err := queries.GetMessageSubscriptionByKey(ctx, sql.GetMessageSubscriptionByKeyParams{
 		Key:   messageSubscriptionKey,
 		State: int64(state),
 	})
@@ -2367,8 +2859,42 @@ func (rq *DB) GetRunningTokens(ctx context.Context) ([]bpmnruntime.ExecutionToke
 	return GetActiveTokens(ctx, rq.Queries, rq.Partition)
 }
 
+func (rq *DB) FindRunningTokensAfter(ctx context.Context, afterTokenKey int64, limit int64) ([]bpmnruntime.ExecutionToken, error) {
+	tokens, err := rq.Queries.GetRunningTokensAfter(ctx, sql.GetRunningTokensAfterParams{
+		State:         int64(bpmnruntime.TokenStateRunning),
+		AfterTokenKey: afterTokenKey,
+		RowLimit:      limit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to find running tokens after key %d: %w", afterTokenKey, err)
+	}
+	return mapExecutionTokens(tokens), nil
+}
+
+func (rq *DB) FindRecoverableRunningTokens(
+	ctx context.Context,
+	afterTokenKey int64,
+	runningBefore time.Time,
+	limit int64,
+) ([]bpmnruntime.ExecutionToken, error) {
+	tokens, err := rq.Queries.GetRecoverableRunningTokens(ctx, sql.GetRecoverableRunningTokensParams{
+		State:         int64(bpmnruntime.TokenStateRunning),
+		AfterTokenKey: afterTokenKey,
+		RunningBefore: runningBefore.UnixMilli(),
+		RowLimit:      limit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to find recoverable running tokens after key %d: %w", afterTokenKey, err)
+	}
+	return mapExecutionTokens(tokens), nil
+}
+
 func GetActiveTokens(ctx context.Context, db *sql.Queries, partitionId uint32) ([]bpmnruntime.ExecutionToken, error) {
 	tokens, err := db.GetTokensInState(ctx, int64(bpmnruntime.TokenStateRunning))
+	return mapExecutionTokens(tokens), err
+}
+
+func mapExecutionTokens(tokens []sql.ExecutionToken) []bpmnruntime.ExecutionToken {
 	res := make([]bpmnruntime.ExecutionToken, len(tokens))
 	for i, tok := range tokens {
 		res[i] = bpmnruntime.ExecutionToken{
@@ -2380,7 +2906,7 @@ func GetActiveTokens(ctx context.Context, db *sql.Queries, partitionId uint32) (
 			CreatedAt:          time.UnixMilli(tok.CreatedAt),
 		}
 	}
-	return res, err
+	return res
 }
 
 func (rq *DB) GetAllTokensForProcessInstance(ctx context.Context, processInstanceKey int64) ([]bpmnruntime.ExecutionToken, error) {
@@ -2553,6 +3079,37 @@ func CompleteFlowElementInstanceWith(ctx context.Context, db *sql.Queries, key i
 	})
 }
 
+var _ storage.FlowNodeCounterReader = &DB{}
+
+func (rq *DB) GetFlowNodeCount(ctx context.Context, processInstanceKey int64) (int64, error) {
+	count, err := rq.Queries.GetFlowNodeCount(ctx, processInstanceKey)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("failed to get flow node count of process instance %d: %w", processInstanceKey, err)
+	}
+	return count, nil
+}
+
+var _ storage.FlowNodeCounterWriter = &DB{}
+
+func (rq *DB) IncrementFlowNodeCount(ctx context.Context, processInstanceKey int64) error {
+	return IncrementFlowNodeCountWith(ctx, rq.Queries, processInstanceKey)
+}
+
+func (rq *DB) ResetProcessInstanceFlowNodeCount(ctx context.Context, processInstanceKey int64) error {
+	return ResetProcessInstanceFlowNodeCountWith(ctx, rq.Queries, processInstanceKey)
+}
+
+func IncrementFlowNodeCountWith(ctx context.Context, db *sql.Queries, processInstanceKey int64) error {
+	return db.IncrementFlowNodeCount(ctx, processInstanceKey)
+}
+
+func ResetProcessInstanceFlowNodeCountWith(ctx context.Context, db *sql.Queries, processInstanceKey int64) error {
+	return db.ResetProcessInstanceFlowNodeCount(ctx, processInstanceKey)
+}
+
 func UpdateOutputFlowElementInstanceWith(ctx context.Context, db *sql.Queries, flowElementInstance bpmnruntime.FlowElementInstance) error {
 	inputVariablesString, err := json.Marshal(flowElementInstance.InputVariables)
 	if err != nil {
@@ -2644,9 +3201,11 @@ func buildIncident(incident sql.Incident, token sql.ExecutionToken) bpmnruntime.
 		ElementInstanceKey: incident.ElementInstanceKey,
 		ElementId:          incident.ElementID,
 		ProcessInstanceKey: incident.ProcessInstanceKey,
+		Type:               bpmnruntime.IncidentType(incident.IncidentType),
 		Message:            incident.Message,
 		CreatedAt:          time.UnixMilli(incident.CreatedAt),
 		ResolvedAt:         nullInt64ToTimePtr(incident.ResolvedAt),
+		JobKey:             sql.FromNullInt64(incident.JobKey),
 		Token: bpmnruntime.ExecutionToken{
 			Key:                tokenKey,
 			ElementInstanceKey: tokenElementInstanceKey,
@@ -2745,6 +3304,82 @@ func FindIncidentsByProcessInstanceKey(ctx context.Context, db *sql.Queries, pro
 	return inflateIncidents(ctx, db, incidents)
 }
 
+var _ storage.ElementScopeStorageReader = &DB{}
+
+func (rq *DB) FindElementScope(ctx context.Context, elementInstanceKey int64) (bpmnruntime.ElementScope, error) {
+	row, err := rq.Queries.FindElementScope(ctx, elementInstanceKey)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return bpmnruntime.ElementScope{}, storage.ErrNotFound
+		}
+		return bpmnruntime.ElementScope{}, fmt.Errorf("failed to find the scope of element instance %d: %w", elementInstanceKey, err)
+	}
+	scope := bpmnruntime.ElementScope{
+		ElementInstanceKey: row.Key,
+		ProcessInstanceKey: row.ProcessInstanceKey,
+		Phase:              bpmnruntime.ElementPhase(row.Phase),
+		ListenerIndex:      int(row.ListenerIndex),
+	}
+	if err := json.Unmarshal([]byte(row.InputVariables), &scope.InputVariables); err != nil {
+		return bpmnruntime.ElementScope{}, fmt.Errorf("failed to unmarshal the input variables of the scope of element instance %d: %w", elementInstanceKey, err)
+	}
+	if err := json.Unmarshal([]byte(row.LocalVariables), &scope.LocalVariables); err != nil {
+		return bpmnruntime.ElementScope{}, fmt.Errorf("failed to unmarshal the local variables of the scope of element instance %d: %w", elementInstanceKey, err)
+	}
+	return scope, nil
+}
+
+var _ storage.ElementScopeStorageWriter = &DB{}
+
+func (rq *DB) SaveElementScope(ctx context.Context, scope bpmnruntime.ElementScope) error {
+	return SaveElementScopeWith(ctx, rq.Queries, scope)
+}
+
+// SaveElementScopeWith persists the scope of an element instance using the supplied sql.Queries handle.
+func SaveElementScopeWith(ctx context.Context, db *sql.Queries, scope bpmnruntime.ElementScope) error {
+	inputVariables, err := json.Marshal(variablesOrNone(scope.InputVariables))
+	if err != nil {
+		return fmt.Errorf("failed to marshal the input variables of the scope of element instance %d: %w", scope.ElementInstanceKey, err)
+	}
+	localVariables, err := json.Marshal(variablesOrNone(scope.LocalVariables))
+	if err != nil {
+		return fmt.Errorf("failed to marshal the local variables of the scope of element instance %d: %w", scope.ElementInstanceKey, err)
+	}
+	err = db.SaveElementScope(ctx, sql.SaveElementScopeParams{
+		Key:                scope.ElementInstanceKey,
+		ProcessInstanceKey: scope.ProcessInstanceKey,
+		Phase:              int64(scope.Phase),
+		ListenerIndex:      int64(scope.ListenerIndex),
+		InputVariables:     string(inputVariables),
+		LocalVariables:     string(localVariables),
+	})
+	if err != nil {
+		return fmt.Errorf("failed to save the scope of element instance %d: %w", scope.ElementInstanceKey, err)
+	}
+	return nil
+}
+
+// variablesOrNone answers the variables, and an empty map for none, so that
+// a scope always reads back with maps which can be written to.
+func variablesOrNone(variables map[string]any) map[string]any {
+	if variables == nil {
+		return map[string]any{}
+	}
+	return variables
+}
+
+func (rq *DB) DeleteElementScope(ctx context.Context, elementInstanceKey int64) error {
+	return DeleteElementScopeWith(ctx, rq.Queries, elementInstanceKey)
+}
+
+// DeleteElementScopeWith removes the scope of an element instance using the supplied sql.Queries handle.
+func DeleteElementScopeWith(ctx context.Context, db *sql.Queries, elementInstanceKey int64) error {
+	if err := db.DeleteElementScope(ctx, elementInstanceKey); err != nil {
+		return fmt.Errorf("failed to delete the scope of element instance %d: %w", elementInstanceKey, err)
+	}
+	return nil
+}
+
 var _ storage.IncidentStorageWriter = &DB{}
 
 func (rq *DB) SaveIncident(ctx context.Context, incident bpmnruntime.Incident) error {
@@ -2757,10 +3392,12 @@ func SaveIncidentWith(ctx context.Context, db *sql.Queries, incident bpmnruntime
 		ElementInstanceKey: incident.ElementInstanceKey,
 		ElementID:          incident.ElementId,
 		ProcessInstanceKey: incident.ProcessInstanceKey,
+		IncidentType:       string(incident.Type),
 		Message:            incident.Message,
 		CreatedAt:          incident.CreatedAt.UnixMilli(),
 		ResolvedAt:         timePtrToNullInt64(incident.ResolvedAt),
 		ExecutionToken:     incident.Token.Key,
+		JobKey:             sql.ToNullInt64(incident.JobKey),
 	})
 }
 
@@ -2865,13 +3502,24 @@ func SaveErrorSubscriptionWith(ctx context.Context, db *sql.Queries, errorSubscr
 	return nil
 }
 
+type flowNodeCountOperation struct {
+	processInstanceKey int64
+	reset              bool
+}
+
 type DBBatch struct {
-	db               *DB
-	stmtToRun        []*proto.Statement
-	queries          *sql.Queries
-	postFlushActions []func()
-	preFlushActions  []func() error
-	logger           hclog.Logger
+	db                      *DB
+	stmtToRun               []*proto.Statement
+	queries                 *sql.Queries
+	postFlushActions        []func()
+	preFlushActions         []func() error
+	logger                  hclog.Logger
+	flowNodeCountOperations []flowNodeCountOperation
+	// changedProcessDefinitions are the keys of the process definitions the
+	// batch changes. Their cached copies are dropped once the batch was sent,
+	// also where the storage reports an error: the write may be made all the
+	// same, after a read which cached the copy it changes.
+	changedProcessDefinitions []int64
 }
 
 func (b *DBBatch) getQueries() *sql.Queries {
@@ -2918,6 +3566,18 @@ func (b *DBBatch) AddPreFlushAction(_ context.Context, f func() error) {
 }
 
 func (b *DBBatch) Flush(ctx context.Context) error {
+	for _, operation := range b.flowNodeCountOperations {
+		if operation.reset {
+			if err := ResetProcessInstanceFlowNodeCountWith(ctx, b.queries, operation.processInstanceKey); err != nil {
+				return fmt.Errorf("failed to queue flow node count reset for process instance %d: %w", operation.processInstanceKey, err)
+			}
+			continue
+		}
+		if err := IncrementFlowNodeCountWith(ctx, b.queries, operation.processInstanceKey); err != nil {
+			return fmt.Errorf("failed to queue flow node count increment for process instance %d: %w", operation.processInstanceKey, err)
+		}
+	}
+	b.flowNodeCountOperations = b.flowNodeCountOperations[:0]
 	for _, action := range b.preFlushActions {
 		err := action()
 		if err != nil {
@@ -2932,15 +3592,17 @@ func (b *DBBatch) Flush(ctx context.Context) error {
 		execSpan.End()
 	}()
 	resp, err := b.db.ExecuteStatements(ctx, b.stmtToRun)
-	_ = resp
+	for _, key := range b.changedProcessDefinitions {
+		b.db.pdCache.Remove(key)
+	}
 	if err != nil {
 		b.logger.Error(fmt.Sprintf("failed to flush statements: %s", err))
 		return err
 	}
 	var stmtErr error
 	for i, res := range resp {
-		if res.GetError() != "" {
-			stmtErr = errors.Join(fmt.Errorf("statement %d error: %s", i, res.GetError()))
+		if message := statementErrorMessage(res); message != "" {
+			stmtErr = errors.Join(stmtErr, statementError(i, message))
 		}
 	}
 	if stmtErr != nil {
@@ -2959,10 +3621,77 @@ func (b *DBBatch) SaveProcessDefinition(ctx context.Context, definition bpmnrunt
 	return SaveProcessDefinitionWith(ctx, b.queries, definition)
 }
 
+// ForgetProcessDefinitionDeletion queues the removal of the record of the
+// deletion of the process definition with the key: a definition the batch
+// stores under the key after it is not refused.
+func (b *DBBatch) ForgetProcessDefinitionDeletion(ctx context.Context, processDefinitionKey int64) error {
+	return ForgetProcessDefinitionDeletionWith(ctx, b.queries, processDefinitionKey)
+}
+
+// UpdateProcessDefinitionArchivedAt queues the update of the archival mark of
+// the process definition. The cached copy of the definition is dropped before
+// the batch is written and again once it is, so that a read in between does not
+// keep the copy from before.
+func (b *DBBatch) UpdateProcessDefinitionArchivedAt(ctx context.Context, processDefinitionKey int64, archivedAt *time.Time) error {
+	b.preFlushActions = append(b.preFlushActions, func() error {
+		b.db.pdCache.Remove(processDefinitionKey)
+		return nil
+	})
+	b.changedProcessDefinitions = append(b.changedProcessDefinitions, processDefinitionKey)
+	return UpdateProcessDefinitionArchivedAtWith(ctx, b.queries, processDefinitionKey, archivedAt)
+}
+
+var _ storage.DmnResourceDefinitionStorageWriter = &DBBatch{}
+
+func (b *DBBatch) SaveDmnResourceDefinition(ctx context.Context, definition dmnruntime.DmnResourceDefinition) error {
+	return SaveDmnResourceDefinitionWith(ctx, b.queries, definition)
+}
+
+var _ storage.DecisionDefinitionStorageWriter = &DBBatch{}
+
+func (b *DBBatch) SaveDecisionDefinition(ctx context.Context, decision dmnruntime.DecisionDefinition) error {
+	return SaveDecisionDefinitionWith(ctx, b.queries, decision)
+}
+
 var _ storage.ProcessInstanceStorageWriter = &DBBatch{}
 
 func (b *DBBatch) SaveProcessInstance(ctx context.Context, processInstance bpmnruntime.ProcessInstance) error {
-	return SaveProcessInstanceWith(ctx, b, processInstance)
+	flowNodeCountIncrement, remaining := b.peekFlowNodeCountIncrement(processInstance.ProcessInstance().Key)
+	if err := saveProcessInstanceWithFlowNodeIncrement(ctx, b, processInstance, flowNodeCountIncrement); err != nil {
+		// Leave the operation queue untouched so the folded increments are not lost:
+		// Flush will still materialize them as standalone counter statements.
+		return err
+	}
+	b.flowNodeCountOperations = remaining
+	return nil
+}
+
+// peekFlowNodeCountIncrement folds increments queued before the first reset for this instance
+// into an increment for its upsert and returns the operations that must remain queued. A reset
+// and every operation after it remain queued so reset/increment order is preserved when Flush
+// materializes the remaining counter statements. Increments queued after the upsert is folded
+// are deliberately left for Flush: counter statements only touch the counter column, so their
+// position relative to the upsert statement is irrelevant. The queue itself is not mutated;
+// callers commit the returned remaining slice only after the upsert has been queued successfully.
+func (b *DBBatch) peekFlowNodeCountIncrement(processInstanceKey int64) (int64, []flowNodeCountOperation) {
+	var increment int64
+	seenReset := false
+	remaining := make([]flowNodeCountOperation, 0, len(b.flowNodeCountOperations))
+	for _, operation := range b.flowNodeCountOperations {
+		if operation.processInstanceKey != processInstanceKey {
+			remaining = append(remaining, operation)
+			continue
+		}
+		if operation.reset {
+			seenReset = true
+		}
+		if seenReset {
+			remaining = append(remaining, operation)
+			continue
+		}
+		increment++
+	}
+	return increment, remaining
 }
 
 var _ storage.TimerStorageWriter = &DBBatch{}
@@ -2979,6 +3708,10 @@ var _ storage.JobStorageWriter = &DBBatch{}
 
 func (b *DBBatch) SaveJob(ctx context.Context, job bpmnruntime.Job) error {
 	return SaveJobWith(ctx, b.queries, job)
+}
+
+func (b *DBBatch) SaveJobFailure(ctx context.Context, failure bpmnruntime.JobFailure) error {
+	return SaveJobFailureWith(ctx, b.queries, failure)
 }
 
 var _ storage.MessageStorageWriter = &DBBatch{}
@@ -3037,6 +3770,31 @@ func (b *DBBatch) UpdateOutputFlowElementInstance(ctx context.Context, historyIt
 
 func (b *DBBatch) CompleteFlowElementInstance(ctx context.Context, key int64, completedAt time.Time) error {
 	return CompleteFlowElementInstanceWith(ctx, b.queries, key, completedAt)
+}
+
+var _ storage.FlowNodeCounterWriter = &DBBatch{}
+
+func (b *DBBatch) IncrementFlowNodeCount(_ context.Context, processInstanceKey int64) error {
+	b.flowNodeCountOperations = append(b.flowNodeCountOperations, flowNodeCountOperation{processInstanceKey: processInstanceKey})
+	return nil
+}
+
+func (b *DBBatch) ResetProcessInstanceFlowNodeCount(_ context.Context, processInstanceKey int64) error {
+	b.flowNodeCountOperations = append(b.flowNodeCountOperations, flowNodeCountOperation{
+		processInstanceKey: processInstanceKey,
+		reset:              true,
+	})
+	return nil
+}
+
+var _ storage.ElementScopeStorageWriter = &DBBatch{}
+
+func (b *DBBatch) SaveElementScope(ctx context.Context, scope bpmnruntime.ElementScope) error {
+	return SaveElementScopeWith(ctx, b.queries, scope)
+}
+
+func (b *DBBatch) DeleteElementScope(ctx context.Context, elementInstanceKey int64) error {
+	return DeleteElementScopeWith(ctx, b.queries, elementInstanceKey)
 }
 
 var _ storage.IncidentStorageWriter = &DBBatch{}

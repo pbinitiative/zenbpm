@@ -24,7 +24,7 @@ You'll run a minimal process (`first-bpmn-process.bpmn`): a single service task,
 
 {/* Rendered from getting-started/02-first-bpmn-process/first-bpmn-process.bpmn via bpmn-to-image.
     Keep the .bpmn source next to the SVG so the figure always matches the real process. */}
-![The first BPMN process: Start → Log Greeting (service task) → Done](../assets/images/first-bpmn-process.png)
+![The first BPMN process: Greeting requested → Log Greeting (service task) → Greeting logged](../assets/images/first-bpmn-process.png)
 
 That "the engine creates a job and waits for your worker" mechanic is the heart of ZenBPM — this tutorial exists mainly to make it concrete.
 
@@ -42,11 +42,12 @@ A **process definition** is a `.bpmn` file. This chapter's process is (`first-bp
 cd 02-first-bpmn-process
 ```
 
-Deploy it with a multipart upload:
+Deploy it by sending the file as the request body:
 
 ```bash
 curl -X POST http://localhost:8080/v1/process-definitions \
-  -F "resource=@first-bpmn-process.bpmn"
+  -H "Content-Type: application/octet-stream" \
+  --data-binary @first-bpmn-process.bpmn
 ```
 
 The response contains a `processDefinitionKey` — a generated number that uniquely identifies this deployed definition. Note it; you'll start an instance from it next.
@@ -96,7 +97,7 @@ ZenBPM ships officially supported clients for Java and Go, and this chapter incl
 
 The Java client is a Spring Boot starter: you declare a worker as a bean method annotated with `@JobWorker`, and the starter connects to the engine on startup.
 
-The client is on **Maven Central** under `org.pbinitiative.zenbpm`, versioned in step with the engine (`1.4.0`). Here is a complete, copy-pasteable `pom.xml`:
+The client is on **Maven Central** under `org.pbinitiative.zenbpm`, versioned in step with the engine (`1.11.0`). Here is the chapter's complete, copy-pasteable `pom.xml`:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -105,6 +106,7 @@ The client is on **Maven Central** under `org.pbinitiative.zenbpm`, versioned in
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
 
+  <!-- Spring Boot parent gives us dependency management and the spring-boot:run goal. -->
   <parent>
     <groupId>org.springframework.boot</groupId>
     <artifactId>spring-boot-starter-parent</artifactId>
@@ -118,7 +120,8 @@ The client is on **Maven Central** under `org.pbinitiative.zenbpm`, versioned in
 
   <properties>
     <java.version>17</java.version>
-    <zenbpm.version>1.4.0</zenbpm.version>
+    <!-- ZenBPM Java client (on Maven Central); version tracks the engine version. -->
+    <zenbpm.version>1.11.0</zenbpm.version>
     <opentelemetry.version>1.58.0</opentelemetry.version>
   </properties>
 
@@ -136,18 +139,20 @@ The client is on **Maven Central** under `org.pbinitiative.zenbpm`, versioned in
   </dependencyManagement>
 
   <dependencies>
-    <!-- Spring Boot core. The ZenBPM starter declares spring-boot-autoconfigure as optional (not transitive), so the application must provide Spring Boot itself. -->
+    <!-- Spring Boot core. The ZenBPM starter declares spring-boot-autoconfigure as
+         optional (not transitive), so the application must provide Spring Boot itself. -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter</artifactId>
     </dependency>
-    <!-- ZenBPM Spring Boot starter: provides @JobWorker and auto-connects on startup. -->
+    <!-- ZenBPM Spring Boot starter: provides @JobWorker and auto-connects on startup.
+         Pulls in zenbpm-client-core transitively. On Maven Central — no extra repo needed. -->
     <dependency>
       <groupId>org.pbinitiative.zenbpm</groupId>
       <artifactId>zenbpm-spring-boot-starter</artifactId>
       <version>${zenbpm.version}</version>
     </dependency>
-    <!-- Required for gRPC job workers. -->
+    <!-- Required for gRPC job workers (the @JobWorker transport). -->
     <dependency>
       <groupId>io.grpc</groupId>
       <artifactId>grpc-netty-shaded</artifactId>
@@ -287,7 +292,8 @@ Change the greeting and redeploy to see versioning in action. In `first-bpmn-pro
 
 ```bash
 curl -X POST http://localhost:8080/v1/process-definitions \
-  -F "resource=@first-bpmn-process.bpmn"
+  -H "Content-Type: application/octet-stream" \
+  --data-binary @first-bpmn-process.bpmn
 ```
 
 Because the process id is unchanged, the engine stores this as a **new version** and returns a new `processDefinitionKey`. Start an instance against the new key (Step 2) with your worker still running — your new greeting prints. Older instances keep running on the version they started with.
@@ -306,5 +312,5 @@ docker compose down
 - **Understand the model.** [BPM Concepts](../../explanation/bpm-concepts) — definitions, instances, tokens, and the job/worker mechanic in one short read.
 - **Service tasks.** Look at the detailed [Service Task](../../reference/bpmn/supported-elements/activities/tasks/service-task) reference overview.
 - **More workers.** [`examples/workers/`](https://github.com/pbinitiative/zenbpm-examples/tree/main/examples/workers) shows several workers in one Go project.
-- **The APIs in full.** [REST (OpenAPI)](../../static/openapi) and the [gRPC proto](/zenbpm.proto).
-- **Engine internals.** [Architecture](/category/architecture).
+- **The APIs in full.** [REST (OpenAPI)](../static/openapi.mdx) and the [gRPC proto](pathname:///zenbpm.proto).
+- **Engine internals.** [Architecture](../explanation/architecture/architecture-overview.md).

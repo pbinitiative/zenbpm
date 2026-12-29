@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"github.com/pbinitiative/zenbpm/internal/buildinfo"
 	"github.com/pbinitiative/zenbpm/internal/cluster"
 	"github.com/pbinitiative/zenbpm/internal/cluster/proto"
+	"github.com/pbinitiative/zenbpm/internal/cluster/server"
 	"github.com/pbinitiative/zenbpm/internal/cluster/types"
 	"github.com/pbinitiative/zenbpm/internal/cluster/zenerr"
 	"github.com/pbinitiative/zenbpm/internal/config"
@@ -30,16 +32,27 @@ import (
 	"github.com/pbinitiative/zenbpm/internal/rest/public"
 	"github.com/pbinitiative/zenbpm/internal/safego"
 	"github.com/pbinitiative/zenbpm/internal/sql"
+	"github.com/pbinitiative/zenbpm/pkg/bpmn"
+	"github.com/pbinitiative/zenbpm/pkg/bpmn/model/extensions"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
 	"github.com/pbinitiative/zenbpm/pkg/dmn"
 	"github.com/pbinitiative/zenbpm/pkg/ptr"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/senseyeio/duration"
 )
 
 const (
 	PaginationDefaultPage int32 = 1
 	PaginationDefaultSize int32 = 10
 )
+
+// optionalString returns nil for an empty optional string, so it is omitted from JSON responses.
+func optionalString(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
+}
 
 type Server struct {
 	sync.RWMutex
@@ -75,14 +88,16 @@ func NewServer(node *cluster.ZenNode, conf config.Config, buildInfo buildinfo.In
 	// logger tees every request body into memory, so the cap must already be
 	// in place by the time it wraps r.Body. Oversized requests are rejected
 	// downstream (OpenAPIValidator) so the 413 still gets logged.
-	r.Use(middleware.RequestBodyLimit(conf.HttpServer.MaxRequestBodyBytes))
+	// Only cluster restore is exempt from the normal request cap. It handles the
+	// uploaded tar as a stream and validates its archive metadata and checksums.
+	r.Use(middleware.RequestBodyLimitExcept(conf.HttpServer.MaxRequestBodyBytes, "/system/v1/cluster/restore"))
 	r.Use(middleware.Logger(restLogger, &middleware.LoggingOpts{
 		Mode:            middleware.LogMode(conf.HttpServer.LogMode),
 		WithReferer:     true,
 		WithUserAgent:   true,
 		LogRequestBody:  conf.HttpServer.LogBody,
 		LogResponseBody: conf.HttpServer.LogBody,
-		IgnorePaths:     []string{"/system/metrics"},
+		IgnorePaths:     []string{"/system/metrics", "/system/v1/cluster/backup", "/system/v1/cluster/restore"},
 	}))
 	r.Use(errortracking.HTTPContext)
 	r.Use(middleware.Recovery())
@@ -119,13 +134,23 @@ func NewServer(node *cluster.ZenNode, conf config.Config, buildInfo buildinfo.In
 		r.Mount("/", h)
 	})
 	// register system endpoints
+	// Convention: /v1/** is the business API documented in openapi/api.yaml;
+	// /system is the operational plane — unversioned probes directly under
+	// /system (stable for k8s probes and Prometheus), versioned operational
+	// APIs with payload contracts under /system/v1/....
 	r.Route("/system", func(r chi.Router) {
+		r.Get("/v1/cluster/backup", s.handleClusterBackup)
+		r.Post("/v1/cluster/restore", s.handleClusterRestore)
+		r.Get("/v1/cluster/restore/operations", s.handleRestoreOperations)
+		r.Get("/v1/cluster/restore/operations/{operationId}", s.handleRestoreOperation)
+		r.Post("/v1/cluster/restore/operations/{operationId}/abort", s.handleAbortRestoreOperation)
 		r.Get("/metrics", promhttp.Handler().ServeHTTP)
 		// verbose diagnostic endpoint. Deliberately keeps the legacy contract
 		// (raw cluster state, always 200) for existing consumers; readiness
 		// semantics live exclusively on /system/health/ready below.
 		r.Get("/status", func(w http.ResponseWriter, _ *http.Request) {
-			body, err := json.MarshalIndent(newSystemStatusResponse(s.buildInfo, node.GetStatus()), "", " ")
+			healthy, reasons := node.Health()
+			body, err := json.MarshalIndent(newSystemStatusResponse(s.buildInfo, node.GetStatus(), healthy, reasons), "", " ")
 			if err != nil {
 				restLogger.Error("failed to marshal status", "error", err)
 				w.WriteHeader(http.StatusInternalServerError)
@@ -262,6 +287,8 @@ func (s *Server) GetDmnResourceDefinitions(ctx context.Context, request public.G
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.GetDmnResourceDefinitions502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetDmnResourceDefinitions503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetDmnResourceDefinitions500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -300,6 +327,8 @@ func (s *Server) GetDmnResourceDefinition(ctx context.Context, request public.Ge
 			switch zerr.Code {
 			case zenerr.NotFoundCode:
 				return public.GetDmnResourceDefinition404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetDmnResourceDefinition503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetDmnResourceDefinition500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -333,6 +362,8 @@ func (s *Server) CreateDmnResourceDefinition(ctx context.Context, request public
 				return public.CreateDmnResourceDefinition400JSONResponse(zerr.ToApiError()), nil
 			case zenerr.ClusterErrorCode:
 				return public.CreateDmnResourceDefinition502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.CreateDmnResourceDefinition503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.CreateDmnResourceDefinition500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -378,6 +409,8 @@ func (s *Server) EvaluateDecision(ctx context.Context, request public.EvaluateDe
 				return public.EvaluateDecision404JSONResponse(zerr.ToApiError()), nil
 			case zenerr.BadRequestCode:
 				return public.EvaluateDecision400JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.EvaluateDecision503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.EvaluateDecision500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -498,6 +531,8 @@ func (s *Server) GetDecisionInstances(ctx context.Context, request public.GetDec
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.GetDecisionInstances502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetDecisionInstances503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetDecisionInstances500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -548,6 +583,8 @@ func (s *Server) GetDecisionInstance(ctx context.Context, request public.GetDeci
 				return public.GetDecisionInstance502JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.GetDecisionInstance404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetDecisionInstance503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetDecisionInstance500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -580,54 +617,19 @@ func (s *Server) GetDecisionInstance(ctx context.Context, request public.GetDeci
 }
 
 func (s *Server) CreateProcessDefinition(ctx context.Context, request public.CreateProcessDefinitionRequestObject) (public.CreateProcessDefinitionResponseObject, error) {
-	var data []byte
-	var filename string
-	var found bool
-
-	// Iterate through multipart parts to find the "resource" field
-	for {
-		part, err := request.Body.NextPart()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return public.CreateProcessDefinition400JSONResponse(zenerr.BadRequest(fmt.Errorf("failed to read multipart form: %w", err)).ToApiError()), nil
-		}
-
-		if part.FormName() == "resource" {
-			found = true
-			filename = part.FileName()
-
-			// Read file data
-			data, err = io.ReadAll(part)
-			if err != nil {
-				return public.CreateProcessDefinition400JSONResponse(zenerr.BadRequest(err).ToApiError()), nil
-			}
-			break
-		}
-		if _, err := io.Copy(io.Discard, part); err != nil {
-			return public.CreateProcessDefinition400JSONResponse(zenerr.BadRequest(fmt.Errorf("failed to read multipart part %q: %w", part.FormName(), err)).ToApiError()), nil
-		}
-	}
-
-	if !found {
-		return public.CreateProcessDefinition400JSONResponse(zenerr.BadRequest(fmt.Errorf("resource file is required")).ToApiError()), nil
-	}
-
-	processDefinitionKey, alreadyExisted, err := s.node.DeployProcessDefinitionToAllPartitions(ctx, data, filename)
+	data, err := io.ReadAll(request.Body)
 	if err != nil {
-		var zerr *zenerr.ZenError
-		if errors.As(err, &zerr) {
-			switch zerr.Code {
-			case zenerr.ClusterErrorCode:
-				return public.CreateProcessDefinition500JSONResponse(trackInternalServerError(ctx, zerr)), nil
-			case zenerr.BadRequestCode:
-				return public.CreateProcessDefinition400JSONResponse(zerr.ToApiError()), nil
-			default:
-				return public.CreateProcessDefinition500JSONResponse(trackInternalServerError(ctx, zerr)), nil
-			}
-		}
-		return public.CreateProcessDefinition500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
+		return public.CreateProcessDefinition400JSONResponse(
+			zenerr.BadRequest(fmt.Errorf("failed to read the request body: %w", err)).ToApiError(),
+		), nil
+	}
+
+	// A raw binary request has no multipart filename; retain a stable resource name.
+	const resourceName = "process.bpmn"
+
+	processDefinitionKey, alreadyExisted, err := s.node.DeployProcessDefinitionToAllPartitions(ctx, data, resourceName)
+	if err != nil {
+		return createProcessDefinitionErrorResponse(ctx, err), nil
 	}
 	if alreadyExisted {
 		return public.CreateProcessDefinition200JSONResponse{
@@ -637,6 +639,40 @@ func (s *Server) CreateProcessDefinition(ctx context.Context, request public.Cre
 	return public.CreateProcessDefinition201JSONResponse{
 		ProcessDefinitionKey: processDefinitionKey,
 	}, nil
+}
+
+// createProcessDefinitionErrorResponse answers a deployment which failed. A
+// resource the node refuses is a bad request, and one which would be an
+// archived definition again a conflict. A deployment which cannot be
+// taken at the moment (zenerr.UnavailableCode) answers 503: the same request
+// is accepted later. A partition which cannot serve it, as one which had no
+// leader for as long as the deployment is retried, is an expected condition
+// and not tracked. A node which could not check the timer expressions
+// (bpmn.ErrTimerExpressionsNotChecked) is reported like an internal error all
+// the same, as it may take a restart of the node to end. A deployment the
+// cluster could not route (zenerr.ClusterErrorCode) answers 502 like every
+// other request which could not be routed: a status to retry as well.
+func createProcessDefinitionErrorResponse(ctx context.Context, err error) public.CreateProcessDefinitionResponseObject {
+	var zerr *zenerr.ZenError
+	if !errors.As(err, &zerr) {
+		return public.CreateProcessDefinition500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err)))
+	}
+	switch zerr.Code {
+	case zenerr.BadRequestCode:
+		return public.CreateProcessDefinition400JSONResponse(zerr.ToApiError())
+	case zenerr.ConflictCode:
+		return public.CreateProcessDefinition409JSONResponse(zerr.ToApiError())
+	case zenerr.ClusterErrorCode:
+		return public.CreateProcessDefinition502JSONResponse(zerr.ToApiError())
+	case zenerr.UnavailableCode:
+		unavailable := serviceUnavailable(zerr)
+		if errors.Is(zerr, bpmn.ErrTimerExpressionsNotChecked) {
+			unavailable = public.ServiceUnavailableJSONResponse(trackInternalServerError(ctx, zerr))
+		}
+		return public.CreateProcessDefinition503JSONResponse{ServiceUnavailableJSONResponse: unavailable}
+	default:
+		return public.CreateProcessDefinition500JSONResponse(trackInternalServerError(ctx, zerr))
+	}
 }
 
 func (s *Server) CompleteJob(ctx context.Context, request public.CompleteJobRequestObject) (public.CompleteJobResponseObject, error) {
@@ -651,6 +687,10 @@ func (s *Server) CompleteJob(ctx context.Context, request public.CompleteJobRequ
 				return public.CompleteJob400JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.CompleteJob404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.ConflictCode:
+				return public.CompleteJob409JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.CompleteJob503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.CompleteJob500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -672,6 +712,8 @@ func (s *Server) AssignJob(ctx context.Context, request public.AssignJobRequestO
 				return public.AssignJob404JSONResponse(zerr.ToApiError()), nil
 			case zenerr.BadRequestCode:
 				return public.AssignJob400JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.AssignJob503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.AssignJob500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
 			}
@@ -695,6 +737,8 @@ func (s *Server) PublishMessage(ctx context.Context, request public.PublishMessa
 				return public.PublishMessage404JSONResponse(zerr.ToApiError()), nil
 			case zenerr.ClusterErrorCode:
 				return public.PublishMessage502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.PublishMessage503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.PublishMessage500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -722,6 +766,8 @@ func (s *Server) GetProcessDefinitions(ctx context.Context, request public.GetPr
 			switch zerr.Code {
 			case zenerr.BadRequestCode:
 				return public.GetProcessDefinitions400JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessDefinitions503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessDefinitions500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -734,11 +780,17 @@ func (s *Server) GetProcessDefinitions(ctx context.Context, request public.GetPr
 	}
 	for i, p := range definitionsPage.Items {
 		processDefinitionSimple := public.ProcessDefinitionSimple{
-			Key:             p.GetKey(),
-			Version:         int(p.GetVersion()),
-			BpmnProcessId:   p.GetProcessId(),
-			BpmnProcessName: new(p.GetProcessName()),
+			Key:           p.GetKey(),
+			Version:       int(p.GetVersion()),
+			BpmnProcessId: p.GetProcessId(),
 		}
+		if processName := p.GetProcessName(); processName != "" {
+			processDefinitionSimple.BpmnProcessName = &processName
+		}
+		if versionTag := p.GetVersionTag(); versionTag != "" {
+			processDefinitionSimple.VersionTag = &versionTag
+		}
+		processDefinitionSimple.ArchivedAt = archivedAt(p)
 		items[i] = processDefinitionSimple
 	}
 	result.Items = items
@@ -764,6 +816,8 @@ func (s *Server) GetProcessDefinition(ctx context.Context, request public.GetPro
 				return public.GetProcessDefinition404JSONResponse(zerr.ToApiError()), nil
 			case zenerr.BadRequestCode:
 				return public.GetProcessDefinition400JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessDefinition503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessDefinition500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -771,14 +825,94 @@ func (s *Server) GetProcessDefinition(ctx context.Context, request public.GetPro
 		return public.GetProcessDefinition500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
 	}
 
-	return public.GetProcessDefinition200JSONResponse{
+	response := public.GetProcessDefinition200JSONResponse{
 		ProcessDefinitionSimple: public.ProcessDefinitionSimple{
 			BpmnProcessId: definition.GetProcessId(),
 			Key:           definition.GetKey(),
 			Version:       int(definition.GetVersion()),
 		},
 		BpmnData: new(string(definition.GetDefinition())),
-	}, nil
+	}
+	if processName := definition.GetProcessName(); processName != "" {
+		response.ProcessDefinitionSimple.BpmnProcessName = &processName
+	}
+	if versionTag := definition.GetVersionTag(); versionTag != "" {
+		response.ProcessDefinitionSimple.VersionTag = &versionTag
+	}
+	response.ProcessDefinitionSimple.ArchivedAt = archivedAt(&definition)
+	return response, nil
+}
+
+// archivedAt is when the process definition was archived, nil while it is not.
+func archivedAt(definition *proto.ProcessDefinition) *time.Time {
+	if definition.ArchivedAt == nil {
+		return nil
+	}
+	return new(time.UnixMilli(definition.GetArchivedAt()).UTC())
+}
+
+func (s *Server) DeleteProcessDefinition(ctx context.Context, request public.DeleteProcessDefinitionRequestObject) (public.DeleteProcessDefinitionResponseObject, error) {
+	if request.ProcessDefinitionKey <= 0 {
+		return public.DeleteProcessDefinition400JSONResponse(zenerr.BadRequest(fmt.Errorf("processDefinitionKey must be > 0, got %d", request.ProcessDefinitionKey)).ToApiError()), nil
+	}
+	err := s.node.DeleteProcessDefinition(ctx, request.ProcessDefinitionKey)
+	if err != nil {
+		var zerr *zenerr.ZenError
+		if errors.As(err, &zerr) {
+			switch zerr.Code {
+			case zenerr.NotFoundCode:
+				return public.DeleteProcessDefinition404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.ConflictCode:
+				return public.DeleteProcessDefinition409JSONResponse(zerr.ToApiError()), nil
+			case zenerr.BadRequestCode:
+				return public.DeleteProcessDefinition400JSONResponse(zerr.ToApiError()), nil
+			case zenerr.ClusterErrorCode:
+				return public.DeleteProcessDefinition502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.DeleteProcessDefinition503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
+			default:
+				return public.DeleteProcessDefinition500JSONResponse(trackInternalServerError(ctx, zerr)), nil
+			}
+		}
+		return public.DeleteProcessDefinition500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
+	}
+	return public.DeleteProcessDefinition204Response{}, nil
+}
+
+func (s *Server) ArchiveProcessDefinition(ctx context.Context, request public.ArchiveProcessDefinitionRequestObject) (public.ArchiveProcessDefinitionResponseObject, error) {
+	if request.ProcessDefinitionKey <= 0 {
+		return public.ArchiveProcessDefinition400JSONResponse(zenerr.BadRequest(fmt.Errorf("processDefinitionKey must be > 0, got %d", request.ProcessDefinitionKey)).ToApiError()), nil
+	}
+	err := s.node.ArchiveProcessDefinition(ctx, request.ProcessDefinitionKey)
+	if err != nil {
+		return archiveProcessDefinitionFailure(ctx, err), nil
+	}
+	return public.ArchiveProcessDefinition204Response{}, nil
+}
+
+// archiveProcessDefinitionFailure is the response to an archival which failed
+// with err. The archival of a process archives each of its versions, and
+// several of them may fail (cluster.ZenNode.ArchiveProcessDefinition): the response
+// has the status of the first failure, and the message of all of them.
+func archiveProcessDefinitionFailure(ctx context.Context, err error) public.ArchiveProcessDefinitionResponseObject {
+	var zerr *zenerr.ZenError
+	if !errors.As(err, &zerr) {
+		return public.ArchiveProcessDefinition500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err)))
+	}
+	apiError := zerr.ToApiError()
+	apiError.Message = err.Error()
+	switch zerr.Code {
+	case zenerr.NotFoundCode:
+		return public.ArchiveProcessDefinition404JSONResponse(apiError)
+	case zenerr.BadRequestCode:
+		return public.ArchiveProcessDefinition400JSONResponse(apiError)
+	case zenerr.ClusterErrorCode:
+		return public.ArchiveProcessDefinition502JSONResponse(apiError)
+	case zenerr.UnavailableCode:
+		return public.ArchiveProcessDefinition503JSONResponse{ServiceUnavailableJSONResponse: public.ServiceUnavailableJSONResponse(apiError)}
+	default:
+		return public.ArchiveProcessDefinition500JSONResponse(trackInternalServerErrorResponse(ctx, err, apiError))
+	}
 }
 
 func (s *Server) GetProcessDefinitionElementStatistics(ctx context.Context, request public.GetProcessDefinitionElementStatisticsRequestObject) (public.GetProcessDefinitionElementStatisticsResponseObject, error) {
@@ -792,6 +926,8 @@ func (s *Server) GetProcessDefinitionElementStatistics(ctx context.Context, requ
 			switch zerr.Code {
 			case zenerr.NotFoundCode:
 				return public.GetProcessDefinitionElementStatistics404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessDefinitionElementStatistics503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessDefinitionElementStatistics500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -808,6 +944,8 @@ func (s *Server) GetProcessDefinitionElementStatistics(ctx context.Context, requ
 				return public.GetProcessDefinitionElementStatistics502JSONResponse(zerr.ToApiError()), nil
 			case zenerr.BadRequestCode:
 				return public.GetProcessDefinitionElementStatistics400JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessDefinitionElementStatistics503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessDefinitionElementStatistics500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -849,6 +987,8 @@ func (s *Server) GetProcessInstanceElementStatistics(ctx context.Context, reques
 				return public.GetProcessInstanceElementStatistics404JSONResponse(zerr.ToApiError()), nil
 			case zenerr.ClusterErrorCode:
 				return public.GetProcessInstanceElementStatistics502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessInstanceElementStatistics503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessInstanceElementStatistics500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -865,6 +1005,8 @@ func (s *Server) GetProcessInstanceElementStatistics(ctx context.Context, reques
 				return public.GetProcessInstanceElementStatistics502JSONResponse(zerr.ToApiError()), nil
 			case zenerr.BadRequestCode:
 				return public.GetProcessInstanceElementStatistics400JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessInstanceElementStatistics503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessInstanceElementStatistics500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -936,6 +1078,8 @@ func (s *Server) GetProcessDefinitionStatistics(ctx context.Context, request pub
 				return public.GetProcessDefinitionStatistics502JSONResponse(zerr.ToApiError()), nil
 			case zenerr.BadRequestCode:
 				return public.GetProcessDefinitionStatistics400JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessDefinitionStatistics503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessDefinitionStatistics500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1013,6 +1157,10 @@ func (s *Server) CreateProcessInstance(ctx context.Context, request public.Creat
 				return public.CreateProcessInstance502JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.CreateProcessInstance404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.ConflictCode:
+				return public.CreateProcessInstance409JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.CreateProcessInstance503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.CreateProcessInstance500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1053,6 +1201,8 @@ func (s *Server) CreateProcessInstance(ctx context.Context, request public.Creat
 			BpmnProcessId:        &bpmnProcessID,
 			BusinessKey:          request.Body.BusinessKey,
 			CreatedAt:            time.UnixMilli(process.GetCreatedAt()),
+			Version:              int(process.GetVersion()),
+			VersionTag:           optionalString(process.GetVersionTag()),
 			Key:                  process.GetKey(),
 			ProcessDefinitionKey: process.GetDefinitionKey(),
 			State:                processInstanceState,
@@ -1078,6 +1228,10 @@ func (s *Server) StartProcessInstanceOnElements(ctx context.Context, request pub
 				return public.StartProcessInstanceOnElements400JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.StartProcessInstanceOnElements404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.ConflictCode:
+				return public.StartProcessInstanceOnElements409JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.StartProcessInstanceOnElements503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.StartProcessInstanceOnElements500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1103,6 +1257,8 @@ func (s *Server) StartProcessInstanceOnElements(ctx context.Context, request pub
 	return public.StartProcessInstanceOnElements201JSONResponse{
 		ProcessInstancesSimple: public.ProcessInstancesSimple{
 			CreatedAt:            time.UnixMilli(process.GetCreatedAt()),
+			Version:              int(process.GetVersion()),
+			VersionTag:           optionalString(process.GetVersionTag()),
 			Key:                  process.GetKey(),
 			ProcessDefinitionKey: process.GetDefinitionKey(),
 			State:                processInstanceState,
@@ -1177,6 +1333,8 @@ func (s *Server) GetProcessInstances(ctx context.Context, request public.GetProc
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.GetProcessInstances502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessInstances503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessInstances500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1219,8 +1377,12 @@ func (s *Server) GetProcessInstances(ctx context.Context, request public.GetProc
 				return public.GetProcessInstances500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(errInstanceType))), nil
 			}
 
+			version := instance.GetVersion()
+			versionTag := instance.GetVersionTag()
 			processInstancesPage.Partitions[i].Items[k] = public.ProcessInstancesSimple{
 				BpmnProcessId:        instance.ProcessId,
+				Version:              int(version),
+				VersionTag:           optionalString(versionTag),
 				BusinessKey:          instance.BusinessKey,
 				CreatedAt:            time.UnixMilli(instance.GetCreatedAt()),
 				Key:                  instance.GetKey(),
@@ -1250,6 +1412,8 @@ func (s *Server) GetProcessInstance(ctx context.Context, request public.GetProce
 				return public.GetProcessInstance502JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.GetProcessInstance404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessInstance503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessInstance500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1291,6 +1455,8 @@ func (s *Server) GetProcessInstance(ctx context.Context, request public.GetProce
 		ActiveElementInstances: respActiveElementInstances,
 		ProcessInstancesSimple: public.ProcessInstancesSimple{
 			CreatedAt:                time.UnixMilli(instance.GetCreatedAt()),
+			Version:                  int(instance.GetVersion()),
+			VersionTag:               optionalString(instance.GetVersionTag()),
 			Key:                      instance.GetKey(),
 			BusinessKey:              instance.BusinessKey,
 			ProcessDefinitionKey:     instance.GetDefinitionKey(),
@@ -1350,10 +1516,18 @@ func (s *Server) GetChildProcessInstances(ctx context.Context, request public.Ge
 		},
 	)
 	if err != nil {
-		return public.GetChildProcessInstances502JSONResponse{
-			Code:    "TODO",
-			Message: err.Error(),
-		}, nil
+		var zerr *zenerr.ZenError
+		if errors.As(err, &zerr) {
+			switch zerr.Code {
+			case zenerr.ClusterErrorCode:
+				return public.GetChildProcessInstances502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetChildProcessInstances503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
+			default:
+				return public.GetChildProcessInstances500JSONResponse(trackInternalServerError(ctx, zerr)), nil
+			}
+		}
+		return public.GetChildProcessInstances500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
 	}
 
 	processInstancesPage := public.GetChildProcessInstances200JSONResponse{
@@ -1398,6 +1572,8 @@ func (s *Server) GetChildProcessInstances(ctx context.Context, request public.Ge
 
 			processInstancesPage.Partitions[i].Items[k] = public.ProcessInstancesSimple{
 				BpmnProcessId:        instance.ProcessId,
+				Version:              int(instance.GetVersion()),
+				VersionTag:           optionalString(instance.GetVersionTag()),
 				BusinessKey:          instance.BusinessKey,
 				CreatedAt:            time.UnixMilli(instance.GetCreatedAt()),
 				Key:                  instance.GetKey(),
@@ -1427,6 +1603,8 @@ func (s *Server) UpdateProcessInstanceVariables(ctx context.Context, request pub
 				return public.UpdateProcessInstanceVariables502JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.UpdateProcessInstanceVariables404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.UpdateProcessInstanceVariables503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.UpdateProcessInstanceVariables500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1449,6 +1627,8 @@ func (s *Server) UpdateProcessInstanceVariables(ctx context.Context, request pub
 				return public.UpdateProcessInstanceVariables400JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.UpdateProcessInstanceVariables404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.UpdateProcessInstanceVariables503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.UpdateProcessInstanceVariables500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1462,18 +1642,7 @@ func (s *Server) UpdateProcessInstanceVariables(ctx context.Context, request pub
 func (s *Server) DeleteProcessInstanceVariable(ctx context.Context, request public.DeleteProcessInstanceVariableRequestObject) (public.DeleteProcessInstanceVariableResponseObject, error) {
 	process, _, err := s.node.GetProcessInstance(ctx, request.ProcessInstanceKey)
 	if err != nil {
-		var zerr *zenerr.ZenError
-		if errors.As(err, &zerr) {
-			switch zerr.Code {
-			case zenerr.ClusterErrorCode:
-				return public.DeleteProcessInstanceVariable502JSONResponse(zerr.ToApiError()), nil
-			case zenerr.NotFoundCode:
-				return public.DeleteProcessInstanceVariable404JSONResponse(zerr.ToApiError()), nil
-			default:
-				return public.DeleteProcessInstanceVariable500JSONResponse(trackInternalServerError(ctx, zerr)), nil
-			}
-		}
-		return public.DeleteProcessInstanceVariable500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
+		return deleteProcessInstanceVariableError(ctx, err), nil
 	}
 	existingVars := make(map[string]any)
 	err = json.Unmarshal(process.GetVariables(), &existingVars)
@@ -1493,19 +1662,30 @@ func (s *Server) DeleteProcessInstanceVariable(ctx context.Context, request publ
 	}
 	err = s.node.DeleteProcessInstanceVariable(ctx, request.ProcessInstanceKey, request.VariableName)
 	if err != nil {
-		var zerr *zenerr.ZenError
-		if errors.As(err, &zerr) {
-			switch zerr.Code {
-			case zenerr.ClusterErrorCode:
-				return public.DeleteProcessInstanceVariable502JSONResponse(zerr.ToApiError()), nil
-			default:
-				return public.DeleteProcessInstanceVariable500JSONResponse(trackInternalServerError(ctx, zerr)), nil
-			}
-		}
-		return public.DeleteProcessInstanceVariable500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
+		return deleteProcessInstanceVariableError(ctx, err), nil
 	}
 
 	return public.DeleteProcessInstanceVariable204Response{}, nil
+}
+
+// deleteProcessInstanceVariableError answers a failure to look up the process
+// instance or to delete its variable by the error's code. The deletion can
+// meet an instance deleted since the lookup, which is not found as well.
+func deleteProcessInstanceVariableError(ctx context.Context, err error) public.DeleteProcessInstanceVariableResponseObject {
+	var zerr *zenerr.ZenError
+	if !errors.As(err, &zerr) {
+		return public.DeleteProcessInstanceVariable500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err)))
+	}
+	switch zerr.Code {
+	case zenerr.ClusterErrorCode:
+		return public.DeleteProcessInstanceVariable502JSONResponse(zerr.ToApiError())
+	case zenerr.NotFoundCode:
+		return public.DeleteProcessInstanceVariable404JSONResponse(zerr.ToApiError())
+	case zenerr.UnavailableCode:
+		return public.DeleteProcessInstanceVariable503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}
+	default:
+		return public.DeleteProcessInstanceVariable500JSONResponse(trackInternalServerError(ctx, zerr))
+	}
 }
 
 func (s *Server) CancelProcessInstance(ctx context.Context, request public.CancelProcessInstanceRequestObject) (public.CancelProcessInstanceResponseObject, error) {
@@ -1520,6 +1700,8 @@ func (s *Server) CancelProcessInstance(ctx context.Context, request public.Cance
 				return public.CancelProcessInstance404JSONResponse(zerr.ToApiError()), nil
 			case zenerr.ConflictCode:
 				return public.CancelProcessInstance409JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.CancelProcessInstance503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.CancelProcessInstance500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1540,6 +1722,8 @@ func (s *Server) GetHistory(ctx context.Context, request public.GetHistoryReques
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.GetHistory502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetHistory503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetHistory500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1611,6 +1795,8 @@ func (s *Server) GetProcessInstanceJobs(ctx context.Context, request public.GetP
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.GetProcessInstanceJobs502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessInstanceJobs503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessInstanceJobs500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1666,6 +1852,8 @@ func (s *Server) GetProcessInstanceMessageSubscriptions(ctx context.Context, req
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.GetProcessInstanceMessageSubscriptions502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessInstanceMessageSubscriptions503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessInstanceMessageSubscriptions500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1728,6 +1916,8 @@ func (s *Server) GetProcessInstanceTimerSubscriptions(ctx context.Context, reque
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.GetProcessInstanceTimerSubscriptions502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessInstanceTimerSubscriptions503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessInstanceTimerSubscriptions500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1782,6 +1972,8 @@ func (s *Server) GetProcessInstanceErrorSubscriptions(ctx context.Context, reque
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.GetProcessInstanceErrorSubscriptions502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetProcessInstanceErrorSubscriptions503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetProcessInstanceErrorSubscriptions500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1824,19 +2016,14 @@ func (s *Server) GetJobs(ctx context.Context, request public.GetJobsRequestObjec
 	defaultPagination(&request.Params.Page, &request.Params.Size)
 	var reqState *runtime.ActivityState
 	if request.Params.State != nil {
-		switch *request.Params.State {
-		case public.JobStateActive:
-			reqState = new(runtime.ActivityStateActive)
-		case public.JobStateCompleted:
-			reqState = new(runtime.ActivityStateCompleted)
-		case public.JobStateTerminated:
-			reqState = new(runtime.ActivityStateActive)
-		default:
-			supportedStates := [...]public.JobState{public.JobStateActive, public.JobStateCompleted, public.JobStateTerminated}
+		state, ok := jobStateToActivityState(*request.Params.State)
+		if !ok {
+			supportedStates := [...]public.JobState{public.JobStateActive, public.JobStateCompleted, public.JobStateFailed, public.JobStateTerminated}
 			return public.GetJobs400JSONResponse(
 				zenerr.BadRequest(fmt.Errorf("unexpected GetJobsRequest state: %v, supported: %v", *request.Params.State, supportedStates)).ToApiError(),
 			), nil
 		}
+		reqState = &state
 	}
 
 	sort := sql.SortString(request.Params.SortOrder, request.Params.SortBy)
@@ -1847,6 +2034,8 @@ func (s *Server) GetJobs(ctx context.Context, request public.GetJobsRequestObjec
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.GetJobs502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetJobs503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetJobs500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1895,6 +2084,8 @@ func (s *Server) GetJob(ctx context.Context, request public.GetJobRequestObject)
 				return public.GetJob502JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.GetJob404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetJob503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetJob500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1909,8 +2100,109 @@ func (s *Server) GetJob(ctx context.Context, request public.GetJobRequestObject)
 	return public.GetJob200JSONResponse(mappedJob), nil
 }
 
+// ExtendJobLock moves the lock deadline of a stream-delivered job. The
+// partition leader answers from memory while the lock is held, and only on a
+// refusal looks the job up in its own database to tell an unknown key (404)
+// apart from a lock which merely lapsed (409).
+func (s *Server) ExtendJobLock(ctx context.Context, request public.ExtendJobLockRequestObject) (public.ExtendJobLockResponseObject, error) {
+	if request.Body == nil || strings.TrimSpace(request.Body.ClientId) == "" {
+		return public.ExtendJobLock400JSONResponse(zenerr.BadRequest(fmt.Errorf("clientId is required: the client id of the job stream the job was delivered to")).ToApiError()), nil
+	}
+	lockDuration, err := parseLockDuration(request.Body.LockDuration)
+	if err != nil {
+		return public.ExtendJobLock400JSONResponse(zenerr.BadRequest(err).ToApiError()), nil
+	}
+	lockUntil, err := s.node.ExtendJobLock(ctx, request.JobKey, request.Body.ClientId, lockDuration, request.Body.DeliveryToken)
+	if err == nil {
+		return public.ExtendJobLock200JSONResponse{LockUntil: lockUntil}, nil
+	}
+	var zerr *zenerr.ZenError
+	if !errors.As(err, &zerr) {
+		return public.ExtendJobLock500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
+	}
+	switch zerr.Code {
+	case zenerr.ClusterErrorCode:
+		return public.ExtendJobLock502JSONResponse(zerr.ToApiError()), nil
+	case zenerr.ConflictCode:
+		return public.ExtendJobLock409JSONResponse(zerr.ToApiError()), nil
+	case zenerr.NotFoundCode:
+		return public.ExtendJobLock404JSONResponse(zerr.ToApiError()), nil
+	case zenerr.BadRequestCode:
+		return public.ExtendJobLock400JSONResponse(zerr.ToApiError()), nil
+	case zenerr.UnavailableCode:
+		return public.ExtendJobLock503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
+	default:
+		return public.ExtendJobLock500JSONResponse(trackInternalServerError(ctx, zerr)), nil
+	}
+}
+
+// parseLockDuration turns the optional ISO-8601 duration of an extend-lock
+// request into a time.Duration; absent means zero, i.e. the subscription's
+// value. Calendar units are resolved against now. A duration longer than a
+// time.Duration can hold saturates at the maximum, which the engine cap then
+// lowers, like an oversized millisecond count on the job stream does; left
+// to plain arithmetic it would wrap, and PT5124096H would come out as some
+// twenty-five minutes, a lock far shorter than the caller asked for.
+func parseLockDuration(raw *string) (time.Duration, error) {
+	if raw == nil || strings.TrimSpace(*raw) == "" {
+		return 0, nil
+	}
+	parsed, err := duration.ParseISO8601(strings.TrimSpace(*raw))
+	if err != nil {
+		return 0, fmt.Errorf("lockDuration %q is not an ISO-8601 duration such as PT5M: %w", *raw, err)
+	}
+	lockDuration := saturatingSum(calendarPartOf(parsed, time.Now()), timePartOf(parsed))
+	if lockDuration <= 0 {
+		return 0, fmt.Errorf("lockDuration %q must be positive", *raw)
+	}
+	return lockDuration, nil
+}
+
+// calendarPartOf resolves the years, months, weeks and days of an ISO-8601
+// duration against now. A time.Duration holds under 293 years, so a calendar
+// part with more of any unit saturates before it reaches the date arithmetic,
+// which would wrap on such counts.
+func calendarPartOf(parsed duration.Duration, now time.Time) time.Duration {
+	const maxYears = 293
+	if parsed.Y > maxYears || parsed.M > maxYears*12 || parsed.W > maxYears*53 || parsed.D > maxYears*366 {
+		return time.Duration(math.MaxInt64)
+	}
+	// Sub saturates, so a sum of the bounded units beyond the maximum is safe
+	return now.AddDate(parsed.Y, parsed.M, parsed.W*7+parsed.D).Sub(now)
+}
+
+// timePartOf converts the hours, minutes and seconds of an ISO-8601 duration
+// into a time.Duration, saturating at the maximum instead of wrapping.
+func timePartOf(parsed duration.Duration) time.Duration {
+	return extensions.FixedLengthOf(duration.Duration{TH: parsed.TH, TM: parsed.TM, TS: parsed.TS})
+}
+
+// saturatingSum adds two non-negative durations, saturating at the maximum.
+func saturatingSum(a, b time.Duration) time.Duration {
+	if a > time.Duration(math.MaxInt64)-b {
+		return time.Duration(math.MaxInt64)
+	}
+	return a + b
+}
+
 func (s *Server) FailJob(ctx context.Context, request public.FailJobRequestObject) (public.FailJobResponseObject, error) {
-	err := s.node.FailJob(ctx, request.JobKey, ptr.Deref(request.Body.ErrorCode, ""), ptr.Deref(request.Body.Variables, map[string]any{}))
+	if request.Body.Retries != nil && *request.Body.Retries < 0 {
+		return public.FailJob400JSONResponse(zenerr.BadRequest(fmt.Errorf("retries must not be negative, got %d", *request.Body.Retries)).ToApiError()), nil
+	}
+	var retryBackoff *time.Duration
+	if request.Body.RetryBackoff != nil {
+		backoff, err := extensions.ParseBackoffDuration(*request.Body.RetryBackoff)
+		if err != nil {
+			return public.FailJob400JSONResponse(zenerr.BadRequest(fmt.Errorf("retryBackoff: %w", err)).ToApiError()), nil
+		}
+		retryBackoff = &backoff
+	}
+	var errorCode *string
+	if code := ptr.Deref(request.Body.ErrorCode, ""); code != "" {
+		errorCode = &code
+	}
+	err := s.node.FailJob(ctx, request.JobKey, ptr.Deref(request.Body.ClientId, ""), ptr.Deref(request.Body.Message, ""), errorCode,
+		ptr.Deref(request.Body.Variables, map[string]any{}), request.Body.Retries, retryBackoff, request.Body.DeliveryToken)
 
 	if err != nil {
 		var zerr *zenerr.ZenError
@@ -1922,6 +2214,10 @@ func (s *Server) FailJob(ctx context.Context, request public.FailJobRequestObjec
 				return public.FailJob400JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.FailJob404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.ConflictCode:
+				return public.FailJob409JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.FailJob503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.FailJob500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -1929,6 +2225,93 @@ func (s *Server) FailJob(ctx context.Context, request public.FailJobRequestObjec
 		return public.FailJob500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
 	}
 	return public.FailJob204Response{}, nil
+}
+
+// UpdateJobRetries sets the remaining retries of an active or failed job.
+func (s *Server) UpdateJobRetries(ctx context.Context, request public.UpdateJobRetriesRequestObject) (public.UpdateJobRetriesResponseObject, error) {
+	if request.Body.Retries < 1 {
+		return public.UpdateJobRetries400JSONResponse(zenerr.BadRequest(fmt.Errorf("retries must be at least 1, got %d", request.Body.Retries)).ToApiError()), nil
+	}
+	err := s.node.UpdateJobRetries(ctx, request.JobKey, request.Body.Retries, request.Body.RetryAt)
+	if err == nil {
+		return public.UpdateJobRetries204Response{}, nil
+	}
+	var zerr *zenerr.ZenError
+	if !errors.As(err, &zerr) {
+		return public.UpdateJobRetries500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
+	}
+	switch zerr.Code {
+	case zenerr.ClusterErrorCode:
+		return public.UpdateJobRetries502JSONResponse(zerr.ToApiError()), nil
+	case zenerr.BadRequestCode:
+		return public.UpdateJobRetries400JSONResponse(zerr.ToApiError()), nil
+	case zenerr.NotFoundCode:
+		return public.UpdateJobRetries404JSONResponse(zerr.ToApiError()), nil
+	case zenerr.ConflictCode:
+		return public.UpdateJobRetries409JSONResponse(zerr.ToApiError()), nil
+	case zenerr.UnavailableCode:
+		return public.UpdateJobRetries503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
+	default:
+		return public.UpdateJobRetries500JSONResponse(trackInternalServerError(ctx, zerr)), nil
+	}
+}
+
+// maxJobFailuresPageSize is the largest page of job failures one request
+// reads; the partition answering the page enforces the same bound.
+const maxJobFailuresPageSize = server.MaxJobFailuresPageSize
+
+// GetJobFailures lists the failures without an error code of a job, newest first.
+func (s *Server) GetJobFailures(ctx context.Context, request public.GetJobFailuresRequestObject) (public.GetJobFailuresResponseObject, error) {
+	defaultPagination(&request.Params.Page, &request.Params.Size)
+	page, size := *request.Params.Page, *request.Params.Size
+	if page < 1 || size < 1 || size > maxJobFailuresPageSize {
+		return public.GetJobFailures400JSONResponse(zenerr.BadRequest(fmt.Errorf("page must be at least 1 and size between 1 and %d, got page %d and size %d", maxJobFailuresPageSize, page, size)).ToApiError()), nil
+	}
+	resp, err := s.node.GetJobFailures(ctx, request.JobKey, page, size)
+	if err != nil {
+		var zerr *zenerr.ZenError
+		if errors.As(err, &zerr) {
+			switch zerr.Code {
+			case zenerr.NotFoundCode:
+				return public.GetJobFailures404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.ClusterErrorCode:
+				return public.GetJobFailures502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetJobFailures503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
+			}
+		}
+		return public.GetJobFailures500JSONResponse(trackInternalServerError(ctx, zenerr.TechnicalError(err))), nil
+	}
+	items := make([]public.JobFailure, len(resp.GetFailures()))
+	for i, failure := range resp.GetFailures() {
+		items[i] = public.JobFailure{
+			Key:                failure.GetKey(),
+			JobKey:             failure.GetJobKey(),
+			ProcessInstanceKey: failure.GetProcessInstanceKey(),
+			Attempt:            failure.GetAttempt(),
+			FailedAt:           time.UnixMilli(failure.GetFailedAt()),
+			RetryAt:            unixMilliPtrToTime(failure.RetryAt),
+			Message:            failure.GetMessage(),
+			IncidentKey:        failure.IncidentKey,
+		}
+	}
+	return public.GetJobFailures200JSONResponse{
+		Items: items,
+		PageMetadata: public.PageMetadata{
+			Count:      len(items),
+			Page:       int(page),
+			Size:       int(size),
+			TotalCount: int(resp.GetTotalCount()),
+		},
+	}, nil
+}
+
+// unixMilliPtrToTime turns an optional unix millisecond timestamp of the wire into a time.
+func unixMilliPtrToTime(unixMilli *int64) *time.Time {
+	if unixMilli == nil {
+		return nil
+	}
+	return new(time.UnixMilli(*unixMilli))
 }
 
 func (s *Server) mapProtoJob(job *proto.Job) (public.Job, error) {
@@ -1957,18 +2340,60 @@ func (s *Server) mapProtoJob(job *proto.Job) (public.Job, error) {
 		return public.Job{}, stateErr
 	}
 
+	assignee := job.Assignee
+	if assignee != nil && *assignee == "<nil>" {
+		assignee = nil
+	}
+
+	var taskHeaders *map[string]string
+	if len(job.GetHeaders()) > 0 {
+		headers := job.GetHeaders()
+		taskHeaders = &headers
+	}
+
+	var listenerEventType *public.JobListenerEventType
+	if eventType := job.GetListenerEventType(); eventType != "" {
+		listenerEventType = new(public.JobListenerEventType(eventType))
+	}
+
 	return public.Job{
 		CreatedAt:          time.UnixMilli(job.GetCreatedAt()),
 		ElementId:          job.GetElementId(),
+		ElementType:        job.GetElementType(),
+		ListenerEventType:  listenerEventType,
 		Key:                job.GetKey(),
 		ProcessInstanceKey: job.GetProcessInstanceKey(),
 		ElementInstanceKey: job.GetElementInstanceKey(),
 		State:              jobState,
 		Type:               job.GetType(),
 		InputVariables:     inputVars,
+		TaskHeaders:        taskHeaders,
 		OutputVariables:    outputVars,
-		Assignee:           job.Assignee,
+		Assignee:           assignee,
+		Retries:            job.Retries,
+		Attempts:           job.Attempts,
+		RetryAt:            unixMilliPtrToTime(job.RetryAt),
+		LastFailureMessage: job.LastFailureMessage,
+		RetryBackoff:       job.RetryBackoff,
+		DeliveryToken:      job.DeliveryToken,
 	}, nil
+}
+
+// jobStateToActivityState maps a REST job state filter to the activity state
+// stored on a job. It returns false when the state is not supported.
+func jobStateToActivityState(state public.JobState) (runtime.ActivityState, bool) {
+	switch state {
+	case public.JobStateActive:
+		return runtime.ActivityStateActive, true
+	case public.JobStateCompleted:
+		return runtime.ActivityStateCompleted, true
+	case public.JobStateFailed:
+		return runtime.ActivityStateFailed, true
+	case public.JobStateTerminated:
+		return runtime.ActivityStateTerminated, true
+	default:
+		return 0, false
+	}
 }
 
 func getRestJobState(state runtime.ActivityState) (public.JobState, error) {
@@ -2128,6 +2553,8 @@ func (s *Server) GetIncidents(ctx context.Context, request public.GetIncidentsRe
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.GetIncidents502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.GetIncidents503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.GetIncidents500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -2151,6 +2578,7 @@ func (s *Server) GetIncidents(ctx context.Context, request public.GetIncidentsRe
 			ProcessInstanceKey: incident.GetProcessInstanceKey(),
 			Message:            incident.GetMessage(),
 			ExecutionToken:     incident.GetExecutionToken(),
+			JobKey:             incident.JobKey,
 		}
 	}
 	return public.GetIncidents200JSONResponse{
@@ -2164,8 +2592,18 @@ func (s *Server) GetIncidents(ctx context.Context, request public.GetIncidentsRe
 	}, nil
 }
 
+// ResolveIncident resolves an incident, giving the job it leaves waiting the
+// retries of the optional body in the same transaction.
 func (s *Server) ResolveIncident(ctx context.Context, request public.ResolveIncidentRequestObject) (public.ResolveIncidentResponseObject, error) {
-	err := s.node.ResolveIncident(ctx, request.IncidentKey)
+	var retries *int32
+	var retryAt *time.Time
+	if request.Body != nil {
+		retries, retryAt = request.Body.Retries, request.Body.RetryAt
+	}
+	if retryAt != nil && retries == nil {
+		return public.ResolveIncident400JSONResponse(zenerr.BadRequest(errors.New("retryAt can only be given together with retries")).ToApiError()), nil
+	}
+	err := s.node.ResolveIncident(ctx, request.IncidentKey, retries, retryAt)
 
 	if err != nil {
 		var zerr *zenerr.ZenError
@@ -2173,8 +2611,14 @@ func (s *Server) ResolveIncident(ctx context.Context, request public.ResolveInci
 			switch zerr.Code {
 			case zenerr.ClusterErrorCode:
 				return public.ResolveIncident502JSONResponse(zerr.ToApiError()), nil
+			case zenerr.BadRequestCode:
+				return public.ResolveIncident400JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.ResolveIncident404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.ConflictCode:
+				return public.ResolveIncident409JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.ResolveIncident503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.ResolveIncident500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -2218,6 +2662,8 @@ func (s *Server) ModifyProcessInstance(ctx context.Context, request public.Modif
 				return public.ModifyProcessInstance400JSONResponse(zerr.ToApiError()), nil
 			case zenerr.NotFoundCode:
 				return public.ModifyProcessInstance404JSONResponse(zerr.ToApiError()), nil
+			case zenerr.UnavailableCode:
+				return public.ModifyProcessInstance503JSONResponse{ServiceUnavailableJSONResponse: serviceUnavailable(zerr)}, nil
 			default:
 				return public.ModifyProcessInstance500JSONResponse(trackInternalServerError(ctx, zerr)), nil
 			}
@@ -2255,6 +2701,8 @@ func (s *Server) ModifyProcessInstance(ctx context.Context, request public.Modif
 		ProcessInstance: &public.ProcessInstance{
 			ProcessInstancesSimple: public.ProcessInstancesSimple{
 				CreatedAt:            time.UnixMilli(process.GetCreatedAt()),
+				Version:              int(process.GetVersion()),
+				VersionTag:           optionalString(process.GetVersionTag()),
 				Key:                  process.GetKey(),
 				ProcessDefinitionKey: process.GetDefinitionKey(),
 				ProcessType:          processInstanceType,
@@ -2274,6 +2722,12 @@ func writeError(w http.ResponseWriter, _ *http.Request, status int, resp interfa
 	} else if _, err := w.Write(body); err != nil {
 		log.Error("Failed to write error response body: %s", err)
 	}
+}
+
+// serviceUnavailable answers a partition which cannot serve at the moment. It
+// is an expected condition, so it is not tracked like an internal error.
+func serviceUnavailable(err *zenerr.ZenError) public.ServiceUnavailableJSONResponse {
+	return public.ServiceUnavailableJSONResponse(err.ToApiError())
 }
 
 func trackInternalServerError(ctx context.Context, err *zenerr.ZenError) public.Error {

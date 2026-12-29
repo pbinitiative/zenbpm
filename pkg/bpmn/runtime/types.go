@@ -15,6 +15,8 @@ type ProcessDefinition struct {
 	BpmnData        string              // the raw source data, compressed and encoded via ascii85
 	BpmnProcessName string              // the name of the process
 	BpmnChecksum    [16]byte            // internal checksum to identify different versions
+	VersionTag      string              // optional version tag supplied at deployment time; empty means no tag
+	ArchivedAt      *time.Time          // when the definition was archived; nil while it is not. No new instance starts from an archived definition
 }
 
 type CatchEvent struct {
@@ -129,6 +131,15 @@ type ProcessInstanceData struct {
 	// the parent runtime object; for instances loaded from the DB it is read back
 	// from the persisted value.
 	HistoryTTLSec *int64
+	// NestingDepth is how deep this process instance sits in the parent-child
+	// chain (call activities, sub processes, multi-instance bodies). The upmost
+	// parent process instance has depth 0 and each child instance has its
+	// parent's depth incremented by one. It is used to detect potential infinite
+	// loops of process instances recursively spawning child instances.
+	NestingDepth int64
+	// FlowNodeCount is the persisted number of successfully executed flow nodes.
+	// It is an internal execution-control state used to enforce the per-instance limit.
+	FlowNodeCount int64
 }
 
 func (pi *ProcessInstanceData) GetProcessInfo() *ProcessDefinition {
@@ -394,6 +405,11 @@ type Timer struct {
 	DueAt                time.Time
 	Duration             time.Duration
 	Token                *ExecutionToken
+	// ResolvedCycle is the cycle a timeCycle FEEL expression evaluated to when
+	// the first timer of the cycle was created. Every following timer of the
+	// cycle carries it over, so the expression is evaluated once. Empty for a
+	// timer whose definition is a literal or not a cycle.
+	ResolvedCycle string
 }
 
 func (t Timer) GetId() string {
@@ -437,6 +453,7 @@ func (t Timer) EqualTo(t2 Timer) bool {
 		t.CreatedAt.Truncate(time.Millisecond).Equal(t2.CreatedAt.Truncate(time.Millisecond)) &&
 		t.DueAt.Truncate(time.Millisecond).Equal(t2.DueAt.Truncate(time.Millisecond)) &&
 		t.Duration == t2.Duration &&
+		t.ResolvedCycle == t2.ResolvedCycle &&
 		elementInstanceKeyMatch &&
 		processInstanceKeyMatch &&
 		tokenMatch {
@@ -463,8 +480,27 @@ type Activity interface {
 	Element() bpmn20.FlowNode
 }
 
+// JobKind tells what a job belongs to. The storage keeps the number, so a
+// kind never changes its own.
+type JobKind int
+
+const (
+	// JobKindElement is the job of its element's own work: of a task, or of
+	// an event which sends a message.
+	JobKindElement JobKind = 0
+	// JobKindExecutionListener is the job of an execution listener of its element.
+	JobKindExecutionListener JobKind = 1
+)
+
 type Job struct {
-	ElementId          string
+	ElementId   string
+	ElementType string
+	// Kind tells the job of an execution listener from the job of its
+	// element. Both carry the id and the type of the element.
+	Kind JobKind
+	// ListenerEventType is the event type of the execution listener whose job
+	// this is ("start", "end"), and "" for the job of an element.
+	ListenerEventType  string
 	ElementInstanceKey int64
 	ProcessInstanceKey int64
 	Key                int64
@@ -472,9 +508,69 @@ type Job struct {
 	Type               string
 	InputVariables     map[string]any
 	OutputVariables    map[string]any
-	CreatedAt          time.Time
-	Token              ExecutionToken
-	Assignee           *string
+	// Headers are static key/value pairs defined on the BPMN element
+	// (taskHeaders extension) and passed through to the job worker.
+	Headers   map[string]string
+	CreatedAt time.Time
+	Token     ExecutionToken
+	Assignee  *string
+	// Retries is how many failures without an error code the job may still
+	// report before one of them becomes an incident.
+	Retries int32
+	// Attempts counts the failures without an error code since the job was
+	// created or its last incident was resolved.
+	Attempts int32
+	// RetryAt is the moment before which a job waiting out a backoff is not
+	// handed out again; nil means at once.
+	RetryAt *time.Time
+	// LastFailureMessage is the message of the latest failure without an error code.
+	LastFailureMessage *string
+	// RetryBackoff is the backoff policy of the task definition, fixed when the
+	// job was created: the n-th failure waits the n-th entry, the last entry
+	// repeats. Empty means the engine's default policy applies.
+	RetryBackoff []time.Duration
+	// RetriesSetByOperator marks Retries and RetryAt as set by an operator:
+	// resolving the job's incident keeps them instead of restoring the
+	// definition's retries. It is cleared once a resolution kept them or an
+	// incident ended the series they belonged to.
+	RetriesSetByOperator bool
+	// DeliveryToken identifies the latest delivery of the job to a worker. The
+	// job manager raises it before it sends a delivery and lowers it only to
+	// take back a delivery it never sent, so a failure naming an earlier token
+	// belongs to a delivery another one superseded. 0 means the job was never
+	// handed out. The engine never changes it, and an update of a stored job
+	// leaves the token alone: a job read before a delivery was recorded must
+	// not take the token back. Inserting a new job writes it, 0 for every job
+	// the engine creates.
+	DeliveryToken int64
+	// FailedDeliveryToken is the token of the delivery whose failure the job
+	// recorded last, so that a repeat of that failure changes nothing. 0 means
+	// no failure naming its delivery was recorded.
+	FailedDeliveryToken int64
+}
+
+// IsWaitingOutBackoff reports whether the job must not be handed out before RetryAt.
+func (j Job) IsWaitingOutBackoff(now time.Time) bool {
+	return j.RetryAt != nil && j.RetryAt.After(now)
+}
+
+// JobFailure is one failure without an error code a worker reported for a job.
+type JobFailure struct {
+	Key                int64
+	JobKey             int64
+	ProcessInstanceKey int64
+	// Attempt is the 1-based number of the failure within the job's series.
+	Attempt  int32
+	FailedAt time.Time
+	// RetryAt is when the job became deliverable again; nil when it was at once
+	// or when this failure exhausted the retries.
+	RetryAt *time.Time
+	Message string
+	// IncidentKey is set on the failure which exhausted the retries.
+	IncidentKey *int64
+	// DeliveryToken is the delivery the failure was reported for; nil when the
+	// request named none.
+	DeliveryToken *int64
 }
 
 func (j Job) GetKey() int64 {
@@ -524,13 +620,27 @@ type FlowElementInstance struct {
 }
 
 // Incident represent an incident that happened in process execution
+type IncidentType string
+
+// Incident types persisted for machine-readable incident-specific recovery behavior.
+const (
+	IncidentTypeUnspecified                             IncidentType = ""
+	IncidentTypeMaxProcessInstanceFlowNodeCountExceeded IncidentType = "MAX_PROCESS_INSTANCE_FLOW_NODE_COUNT_EXCEEDED"
+)
+
 type Incident struct {
 	Key                int64
 	ElementInstanceKey int64
 	ElementId          string
 	ProcessInstanceKey int64
-	Message            string
-	CreatedAt          time.Time
-	ResolvedAt         *time.Time
-	Token              ExecutionToken
+	// Type drives incident-specific recovery behavior inside the engine (see ResolveIncident).
+	// It is intentionally NOT exposed through the public gRPC/REST/OpenAPI contracts: external
+	// consumers resolve incidents by key and must not depend on engine-internal recovery semantics.
+	Type       IncidentType
+	Message    string
+	CreatedAt  time.Time
+	ResolvedAt *time.Time
+	Token      ExecutionToken
+	// JobKey is the job the incident was created for; nil for incidents without a job.
+	JobKey *int64
 }

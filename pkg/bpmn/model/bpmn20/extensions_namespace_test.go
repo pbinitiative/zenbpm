@@ -4,7 +4,9 @@ import (
 	"encoding/xml"
 	"testing"
 
+	"github.com/pbinitiative/zenbpm/pkg/bpmn/model/extensions"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -36,6 +38,67 @@ func TestUnmarshalZenbpmExtensions_CanonicalNamespace(t *testing.T) {
 	assert.Equal(t, "3", task.TaskDefinition.Retries)
 	assert.Equal(t, "in", task.GetInputMapping()[0].Target)
 	assert.Equal(t, "outVar", task.GetOutputMapping()[0].Target)
+}
+
+func TestUnmarshalZenbpmCalledElementVersion(t *testing.T) {
+	processXML := `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="` + zenbpmNS + `">
+  <bpmn:process id="call-activity-version" isExecutable="true">
+    <bpmn:callActivity id="versioned-call">
+      <bpmn:extensionElements>
+        <zenbpm:calledElement processId="called-process" version="2" />
+      </bpmn:extensionElements>
+    </bpmn:callActivity>
+    <bpmn:callActivity id="version-tag-call">
+      <bpmn:extensionElements>
+        <zenbpm:calledElement processId="called-process" bindingType="versionTag" versionTag="v3" />
+      </bpmn:extensionElements>
+    </bpmn:callActivity>
+    <bpmn:callActivity id="latest-call">
+      <bpmn:extensionElements>
+        <zenbpm:calledElement processId="called-process" />
+      </bpmn:extensionElements>
+    </bpmn:callActivity>
+  </bpmn:process>
+</bpmn:definitions>`
+
+	var def TDefinitions
+	require.NoError(t, xml.Unmarshal([]byte(processXML), &def))
+	require.Len(t, def.Process.CallActivity, 3)
+	require.NotNil(t, def.Process.CallActivity[0].CalledElement.Version)
+	assert.Equal(t, int32(2), *def.Process.CallActivity[0].CalledElement.Version)
+
+	selection, err := def.Process.CallActivity[1].CalledElement.ResolveVersion()
+	require.NoError(t, err)
+	assert.Equal(t, "v3", selection.VersionTag)
+	assert.Nil(t, selection.Version)
+
+	selection, err = def.Process.CallActivity[2].CalledElement.ResolveVersion()
+	require.NoError(t, err)
+	assert.False(t, selection.HasSelection())
+}
+
+func TestUnmarshalRejectsNonPositiveCalledElementVersion(t *testing.T) {
+	for _, version := range []string{"0", "-3"} {
+		t.Run(version, func(t *testing.T) {
+			processXML := `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="` + zenbpmNS + `">
+  <bpmn:process id="invalid-call-activity-version" isExecutable="true">
+    <bpmn:callActivity id="invalid-version-call">
+      <bpmn:extensionElements>
+        <zenbpm:calledElement processId="called-process" version="` + version + `" />
+      </bpmn:extensionElements>
+    </bpmn:callActivity>
+  </bpmn:process>
+</bpmn:definitions>`
+
+			var def TDefinitions
+			err := xml.Unmarshal([]byte(processXML), &def)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), `invalid process version `+version)
+			assert.Contains(t, err.Error(), "version must be greater than zero")
+		})
+	}
 }
 
 func TestUnmarshalZenbpmExtensions_ArbitraryPrefix(t *testing.T) {
@@ -79,6 +142,11 @@ func TestUnmarshalZenbpmExtensions_ZeebeBackwardsCompat(t *testing.T) {
         </zeebe:ioMapping>
       </bpmn:extensionElements>
     </bpmn:serviceTask>
+    <bpmn:callActivity id="legacy-call">
+      <bpmn:extensionElements>
+        <zeebe:calledElement processId="legacy-child" bindingType="versionTag" versionTag="v2" />
+      </bpmn:extensionElements>
+    </bpmn:callActivity>
   </bpmn:process>
 </bpmn:definitions>`
 
@@ -90,6 +158,17 @@ func TestUnmarshalZenbpmExtensions_ZeebeBackwardsCompat(t *testing.T) {
 	assert.Equal(t, "legacyType", task.TaskDefinition.TypeName)
 	assert.Equal(t, "oldIn", task.GetInputMapping()[0].Target)
 	assert.Equal(t, "oldOutVar", task.GetOutputMapping()[0].Target)
+	require.Len(t, def.Process.CallActivity, 1)
+	assert.Equal(t, "legacy-child", def.Process.CallActivity[0].CalledElement.ProcessId)
+	calledElement := def.Process.CallActivity[0].CalledElement
+	require.NotNil(t, calledElement.BindingType)
+	assert.Equal(t, "versionTag", *calledElement.BindingType)
+	require.NotNil(t, calledElement.VersionTag)
+	assert.Equal(t, "v2", *calledElement.VersionTag)
+	selection, err := calledElement.ResolveVersion()
+	require.NoError(t, err)
+	assert.Equal(t, "v2", selection.VersionTag)
+	assert.Nil(t, selection.Version)
 }
 
 func TestUnmarshalZenbpmExtensions_BusinessKeyInput(t *testing.T) {
@@ -215,4 +294,98 @@ func TestUnmarshalZenbpmExtensions_MultiInstanceLoopCharacteristics(t *testing.T
 	assert.Equal(t, "approver", mi.LoopCharacteristics.InputElementName)
 	assert.Equal(t, "results", mi.LoopCharacteristics.OutputCollectionName)
 	assert.Equal(t, "=approver", mi.LoopCharacteristics.OutputElementExpression)
+}
+
+func TestUnmarshalZenbpmExtensions_TaskHeaders(t *testing.T) {
+	// taskHeaders must parse from the canonical zenbpm namespace as well as the
+	// Camunda Modeler / Zeebe namespace (zeebe:taskHeaders), because files
+	// authored in Camunda Modeler are deployed to the engine as-is.
+	tests := []struct {
+		name   string
+		nsAttr string
+		prefix string
+	}{
+		{name: "zenbpm namespace", nsAttr: zenbpmNS, prefix: "zenbpm"},
+		{name: "zeebe namespace", nsAttr: "http://camunda.org/schema/zeebe/1.0", prefix: "zeebe"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := tt.prefix
+			source := `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:` + p + `="` + tt.nsAttr + `">
+  <bpmn:process id="headers" isExecutable="true">
+    <bpmn:serviceTask id="task1" name="t1">
+      <bpmn:extensionElements>
+        <` + p + `:taskDefinition type="http-connector" />
+        <` + p + `:taskHeaders>
+          <` + p + `:header id="h1" key="url" value="https://example.com" />
+          <` + p + `:header id="h2" key="method" value="POST" />
+        </` + p + `:taskHeaders>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:userTask id="userTask1">
+      <bpmn:extensionElements>
+        <` + p + `:taskHeaders>
+          <` + p + `:header key="priority" value="high" />
+        </` + p + `:taskHeaders>
+      </bpmn:extensionElements>
+    </bpmn:userTask>
+  </bpmn:process>
+</bpmn:definitions>`
+
+			var def TDefinitions
+			require.NoError(t, xml.Unmarshal([]byte(source), &def))
+
+			require.Len(t, def.Process.ServiceTasks, 1)
+			serviceHeaders := def.Process.ServiceTasks[0].GetTaskHeaders()
+			require.Len(t, serviceHeaders, 2)
+			assert.Equal(t, "h1", serviceHeaders[0].Id)
+			assert.Equal(t, extensions.THeader{Id: "h1", Key: "url", Value: "https://example.com"}, serviceHeaders[0])
+			assert.Equal(t, map[string]string{"url": "https://example.com", "method": "POST"}, extensions.HeadersToMap(serviceHeaders))
+
+			require.Len(t, def.Process.UserTasks, 1)
+			assert.Equal(t, map[string]string{"priority": "high"}, extensions.HeadersToMap(def.Process.UserTasks[0].GetTaskHeaders()))
+		})
+	}
+}
+
+func TestHeadersToMap_Empty(t *testing.T) {
+	assert.Nil(t, extensions.HeadersToMap(nil))
+	assert.Nil(t, extensions.HeadersToMap([]extensions.THeader{}))
+}
+
+// TestUnmarshalZenbpmExtensions_UserTaskTaskDefinition verifies that a User
+// Task exposes its configured job type through GetTaskType, falling back to
+// the default "user-task-type" when zenbpm:taskDefinition is missing or has
+// an empty type attribute. Whitespace-only types are preserved as configured.
+func TestUnmarshalZenbpmExtensions_UserTaskTaskDefinition(t *testing.T) {
+	tests := []struct {
+		name      string
+		extension string
+		wantType  string
+	}{
+		{name: "configured", extension: `<zenbpm:taskDefinition type="approval" />`, wantType: "approval"},
+		{name: "missing", extension: ``, wantType: "user-task-type"},
+		{name: "empty", extension: `<zenbpm:taskDefinition type="" />`, wantType: "user-task-type"},
+		{name: "whitespace is configured", extension: `<zenbpm:taskDefinition type=" " />`, wantType: " "},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			source := `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="` + zenbpmNS + `">
+  <bpmn:process id="process" isExecutable="true">
+    <bpmn:userTask id="approve">
+      <bpmn:extensionElements>` + tt.extension + `</bpmn:extensionElements>
+    </bpmn:userTask>
+  </bpmn:process>
+</bpmn:definitions>`
+
+			var definitions TDefinitions
+			require.NoError(t, xml.Unmarshal([]byte(source), &definitions))
+			require.Len(t, definitions.Process.UserTasks, 1)
+			assert.Equal(t, tt.wantType, definitions.Process.UserTasks[0].GetTaskType())
+		})
+	}
 }

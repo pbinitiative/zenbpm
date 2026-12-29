@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
 	"github.com/pbinitiative/zenbpm/pkg/zenclient"
 	"github.com/stretchr/testify/require"
 )
@@ -103,5 +104,75 @@ func TestMessageEndEventVariables(t *testing.T) {
 		require.NoError(t, completeJob(t, firstJob.Key, nil))
 		require.NoError(t, completeJob(t, secondJob.Key, nil))
 		waitForTwoProcessInstanceStates(t, first.Key, zenclient.ProcessInstanceStateCompleted, second.Key, zenclient.ProcessInstanceStateCompleted)
+	})
+
+	t.Run("Output mappings propagate the mapped worker result and nothing else", func(t *testing.T) {
+		definitionKey := deployTestDataProcessDefinitionKey(t, messageEndEventOutputPath)
+		variables := map[string]any{
+			"orderId":  "order-output-1",
+			"customer": "Žluťoučký kůň",
+		}
+		instance := createProcessInstanceWithVariables(t, definitionKey, variables)
+		t.Cleanup(func() {
+			cleanupOwnedProcessInstance(t, instance.Key)
+		})
+
+		publicationJob := waitForProcessInstanceActiveJobByElementId(t, instance.Key, messageEndEventElementID)
+		// The worker sees the process variables together with the input-mapped local variables.
+		require.Equal(t, mergeMaps(variables, map[string]any{
+			"publishedOrderId": "order-output-1",
+			"localOnly":        "local-only",
+		}), publicationJob.InputVariables)
+
+		require.NoError(t, completeJob(t, publicationJob.Key, map[string]any{
+			"receipt":  map[string]any{"id": "receipt-1"},
+			"unmapped": "dropped",
+		}))
+
+		waitForProcessInstanceState(t, instance.Key, zenclient.ProcessInstanceStateCompleted)
+		assertProcessInstanceTokenState(t, instance.Key, messageEndEventElementID, runtime.TokenStateCompleted)
+		// confirmedOrderId is read from publishedOrderId, a variable local to the job's input mapping.
+		assertProcessInstanceVariables(t, instance.Key, map[string]any{
+			"orderId":          "order-output-1",
+			"customer":         "Žluťoučký kůň",
+			"receiptId":        "receipt-1",
+			"confirmedOrderId": "order-output-1",
+		})
+		assertFlowElementOutputVariables(t, instance.Key, messageEndEventElementID, map[string]any{
+			"receiptId":        "receipt-1",
+			"confirmedOrderId": "order-output-1",
+		})
+	})
+
+	t.Run("Without output mappings the worker result is not propagated", func(t *testing.T) {
+		// A job type of its own, so that no gRPC worker of another test can complete the job first.
+		businessKey := uniqueMessageEndEventBusinessKey("no-output")
+		definition, err := deployTestDataDefinitionWithJobType(t, messageEndEventPayloadPath, businessKey, map[string]string{
+			messageEndEventPublicationJob: businessKey,
+		})
+		require.NoError(t, err)
+		definitionKey := definition.ProcessDefinitionKey
+		variables := messageEndEventPayloadVariables(
+			businessKey,
+			"0e6b0e5f-62c1-4c3a-9a0a-8b8f3c0d9a11",
+			"order-no-output",
+			"No Output Customer",
+			"2026-07-16T10:00:00Z",
+		)
+		instance := createMessageEndEventProcessInstance(t, definitionKey, businessKey, variables)
+		t.Cleanup(func() {
+			cleanupOwnedProcessInstance(t, instance.Key)
+		})
+
+		completeJobForElementId(t, instance.Key, "prepare_publication", nil)
+		publicationJob := waitForProcessInstanceActiveJobByElementId(t, instance.Key, messageEndEventElementID)
+		require.NoError(t, completeJob(t, publicationJob.Key, map[string]any{
+			"workerResult": "dropped",
+			"orderId":      "overwritten-by-worker",
+		}))
+
+		waitForProcessInstanceState(t, instance.Key, zenclient.ProcessInstanceStateCompleted)
+		assertProcessInstanceVariables(t, instance.Key, variables)
+		require.Empty(t, getFlowElementByElementId(t, instance.Key, messageEndEventElementID).OutputVariables)
 	})
 }

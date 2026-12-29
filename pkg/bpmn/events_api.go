@@ -142,6 +142,9 @@ func (engine *Engine) PublishMessageOnToken(ctx context.Context, message *runtim
 			batch.Clear(ctx)
 		}
 	}()
+	if err := validateExternalTriggerInstanceState(instance, fmt.Sprintf("publish message %d", message.Key)); err != nil {
+		return err
+	}
 
 	//refresh the subscription state inside the critical section
 	messageSub, err := engine.persistence.FindMessageSubscriptionByKey(ctx, message.Key, runtime.ActivityStateActive)
@@ -161,7 +164,7 @@ func (engine *Engine) PublishMessageOnToken(ctx context.Context, message *runtim
 		if err != nil {
 			return fmt.Errorf("failed to publishEventOnEventGateway %+v: %w", message, err)
 		}
-		err = batch.Flush(ctx)
+		err = batch.saveTokensAndFlush(ctx, tokens)
 		if err != nil {
 			return fmt.Errorf("failed to flush publish message b %+v: %w", message, err)
 		}
@@ -172,7 +175,7 @@ func (engine *Engine) PublishMessageOnToken(ctx context.Context, message *runtim
 			return handleMessagePublicationError(ctx, &batch, message, instance, err,
 				"failed to publish message %s to listener in instance %d. ", message.Name, message.ProcessInstanceKey)
 		}
-		err = batch.Flush(ctx)
+		err = batch.saveTokensAndFlush(ctx, tokens)
 		if err != nil {
 			return fmt.Errorf("failed to flush publish message batch %+v: %w", message, err)
 		}
@@ -193,26 +196,18 @@ func (engine *Engine) PublishMessageOnToken(ctx context.Context, message *runtim
 			return handleMessagePublicationError(ctx, &batch, message, instance, err,
 				"failed to publish message %s to receive task in instance %d. ", message.Name, message.ProcessInstanceKey)
 		}
-		// Persist returned tokens explicitly: multi-instance receive-task transitions can yield tokens in a
-		// non-Running state (e.g. Completed/Waiting), which RunProcessInstance's main loop skips and never saves.
-		for _, tok := range tokens {
-			err = batch.SaveToken(ctx, tok)
-			if err != nil {
-				return fmt.Errorf("failed to save token %d for publish message %+v: %w", tok.Key, message, err)
-			}
-		}
-		err = batch.Flush(ctx)
+		err = batch.saveTokensAndFlush(ctx, tokens)
 		if err != nil {
 			return fmt.Errorf("failed to flush publish message batch %+v: %w", message, err)
 		}
 		return engine.RunProcessInstance(ctx, instance, tokens)
-	case *bpmn20.TServiceTask, *bpmn20.TSendTask, *bpmn20.TUserTask, *bpmn20.TBusinessRuleTask, *bpmn20.TCallActivity, *bpmn20.TSubProcess:
+	case *bpmn20.TServiceTask, *bpmn20.TSendTask, *bpmn20.TUserTask, *bpmn20.TBusinessRuleTask, *bpmn20.TCallActivity, *bpmn20.TSubProcess, *bpmn20.TManualTask:
 		tokens, err := engine.handleBoundaryMessage(ctx, &batch, message, instance, variables)
 		if err != nil {
 			return handleMessagePublicationError(ctx, &batch, message, instance, err,
 				"failed to publish message %s to task %d. ", message.Name, message.ProcessInstanceKey)
 		}
-		err = batch.Flush(ctx)
+		err = batch.saveTokensAndFlush(ctx, tokens)
 		if err != nil {
 			return fmt.Errorf("failed to flush publish message batch %+v: %w", message, err)
 		}

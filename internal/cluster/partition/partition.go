@@ -8,7 +8,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -97,7 +96,7 @@ type ZenPartitionNode struct {
 
 func (zpn *ZenPartitionNode) createMetrics() {
 	var err error
-	zpn.metrics.jobsWaiting, err = otel.Meter(partitionMeter).Int64Gauge("jobs_waiting", metric.WithDescription("Number of jobs waiting to be completed"))
+	zpn.metrics.jobsWaiting, err = otel.Meter(partitionMeter).Int64Gauge("jobs_waiting", metric.WithDescription("Number of active jobs waiting to be completed, those waiting out a retry backoff included"))
 	if err != nil {
 		zpn.logger.Error("Failed to register meter for jobsWaiting", "err", err)
 	}
@@ -117,7 +116,7 @@ func (zpn *ZenPartitionNode) createMetrics() {
 	if err != nil {
 		zpn.logger.Error("Failed to register meter for dbSize", "err", err)
 	}
-	zpn.metrics.leaderChanges, err = otel.Meter(partitionMeter).Int64Counter("partition_leader_changes", metric.WithDescription("Number of partition raft leader changes observed by this node"))
+	zpn.metrics.leaderChanges, err = otel.Meter(partitionMeter).Int64Counter("partition_leader_changes", metric.WithDescription("Number of partition raft leader changes observed by the node named by the node_id label"))
 	if err != nil {
 		zpn.logger.Error("Failed to register meter for leaderChanges", "err", err)
 	}
@@ -217,7 +216,13 @@ func startZenPartitionNodeWithCDCConfig(ctx context.Context, mux *tcp.Mux, persi
 	}()
 	zpn.logger.Info(fmt.Sprintf("Starting partition %d node", partition))
 
+	cdcOutput, err := loadPartitionCDCConfig(cdcConfig, partition)
+	if err != nil {
+		return nil, fmt.Errorf("failed to configure CDC: %w", err)
+	}
+
 	zpn.createMetrics()
+	zpn.startLeaderChangeCount(ctx)
 
 	raftLn := network.NewRqLiteRaftListener(partition, mux)
 	raftDialer, err := network.NewRqLiteRaftDialer(partition, cfg.NodeX509Cert, cfg.NodeX509Key, cfg.NodeX509CACert,
@@ -227,7 +232,7 @@ func startZenPartitionNodeWithCDCConfig(ctx context.Context, mux *tcp.Mux, persi
 	}
 	raftTn := tcp.NewLayer(raftLn, raftDialer)
 
-	str, err := zpn.createStore(cfg, raftTn, partition)
+	str, err := zpn.createStore(cfg, raftTn, partition, cdcOutput)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create store: %w", err)
 	}
@@ -258,15 +263,10 @@ func startZenPartitionNodeWithCDCConfig(ctx context.Context, mux *tcp.Mux, persi
 			start := time.Now()
 			path, errOK, err := restore.DownloadFile(ctx, cfg.AutoRestoreFile)
 			if err != nil {
-				var b strings.Builder
-				b.WriteString(fmt.Sprintf("failed to download auto-restore file: %s", err.Error()))
-				if errOK {
-					b.WriteString(", continuing with node startup anyway")
-					zpn.logger.Info(b.String())
-				} else {
-					s := b.String()
-					return nil, fmt.Errorf(s, nil)
+				if !errOK {
+					return nil, fmt.Errorf("failed to download auto-restore file: %w", err)
 				}
+				zpn.logger.Info(fmt.Sprintf("failed to download auto-restore file: %s, continuing with node startup anyway", err.Error()))
 			} else {
 				zpn.logger.Info(fmt.Sprintf("auto-restore file downloaded in %s", time.Since(start)))
 				if err := str.SetRestorePath(path); err != nil {
@@ -299,8 +299,8 @@ func startZenPartitionNodeWithCDCConfig(ctx context.Context, mux *tcp.Mux, persi
 	}
 	zpn.clusterClient = clstrClient
 
-	if cdcConfig.Output != "" {
-		cdcService, err := zpn.createCDCService(cfg, cdcConfig, str, clstrServ, clstrClient, partition)
+	if cdcOutput != nil {
+		cdcService, err := zpn.createCDCService(cfg, cdcOutput, str, clstrServ, clstrClient)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create CDC service: %w", err)
 		}
@@ -358,6 +358,20 @@ func startZenPartitionNodeWithCDCConfig(ctx context.Context, mux *tcp.Mux, persi
 
 func (zpn *ZenPartitionNode) IsLeader(ctx context.Context) bool {
 	return zpn.store.IsLeader()
+}
+
+// Health reports whether this node currently sees a working partition Raft
+// from its own perspective: either it is the Leader, or there is a known
+// leader (heartbeats arriving). Anything else means no quorum from this
+// node's POV.
+func (zpn *ZenPartitionNode) Health() (ok bool, reason string) {
+	if zpn.store.IsLeader() {
+		return true, ""
+	}
+	if zpn.store.HasLeader() {
+		return true, ""
+	}
+	return false, fmt.Sprintf("partition raft state %v, no leader known", zpn.store.State())
 }
 
 func (zpn *ZenPartitionNode) Role() zproto.Role {
@@ -446,7 +460,10 @@ func (zpn *ZenPartitionNode) stop() error {
 		if zpn.config.RaftStepdownOnShutdown && !standalone && zpn.store.IsLeader() {
 			zpn.logger.Info("stepping down as Leader before shutdown")
 			if err := zpn.store.Stepdown(true, ""); err != nil {
-				stopErr = errors.Join(stopErr, fmt.Errorf("failed to step down partition leader: %w", err))
+				// Best-effort: with RaftClusterRemoveOnShutdown=false stopped
+				// peers stay in the voter set, so the transfer can fail when no
+				// live peer remains. Shutdown must proceed anyway.
+				zpn.logger.Warn("failed to step down partition leader before shutdown", "err", err)
 			}
 		}
 	}
@@ -478,31 +495,38 @@ func (zpn *ZenPartitionNode) stop() error {
 		zpn.cdcService.Stop()
 		zpn.cdcService = nil
 	}
+
 	zpn.logger.Info("rqlite server stopped")
 	return stopErr
 }
 
-func (zpn *ZenPartitionNode) createCDCService(
-	cfg *config.RqLite,
-	cdcSettings config.CDC,
-	str *store.Store,
-	clstrServ *cluster.Service,
-	clstrClient *cluster.Client,
-	partition uint32,
-) (*cdc.Service, error) {
-	cdcConfig, err := cdc.NewConfig(cdcSettings.Output)
+func loadPartitionCDCConfig(settings config.CDC, partition uint32) (*cdc.Config, error) {
+	if settings.Output == "" {
+		return nil, nil
+	}
+
+	output, err := cdc.NewConfig(settings.Output)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load CDC output: %w", err)
 	}
 
-	baseServiceID, err := cdcSettings.ResolveServiceID(cdcConfig.ServiceID)
+	baseServiceID, err := settings.ResolveServiceID(output.ServiceID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve CDC service ID: %w", err)
 	}
-	cdcConfig.ServiceID = partitionCDCServiceID(baseServiceID, partition)
+	output.ServiceID = partitionCDCServiceID(baseServiceID, partition)
+	return output, nil
+}
 
+func (zpn *ZenPartitionNode) createCDCService(
+	cfg *config.RqLite,
+	output *cdc.Config,
+	str *store.Store,
+	clstrServ *cluster.Service,
+	clstrClient *cluster.Client,
+) (*cdc.Service, error) {
 	cdcCluster := cdc.NewCDCCluster(str, clstrServ, clstrClient)
-	cdcService, err := cdc.NewService(cfg.NodeID, cfg.DataPath, cdcCluster, cdcConfig)
+	cdcService, err := cdc.NewService(cfg.NodeID, cfg.DataPath, cdcCluster, str.CDCEventsC(), output)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize CDC service: %w", err)
 	}
@@ -510,14 +534,6 @@ func (zpn *ZenPartitionNode) createCDCService(
 		return nil, fmt.Errorf("failed to start CDC service: %w", err)
 	}
 
-	var tableFilter *regexp.Regexp
-	if cdcConfig.TableFilter != nil {
-		tableFilter = cdcConfig.TableFilter.Regexp
-	}
-	if err := str.EnableCDC(cdcService.C(), tableFilter, cdcConfig.RowIDsOnly); err != nil {
-		cdcService.Stop()
-		return nil, fmt.Errorf("failed to enable CDC on store: %w", err)
-	}
 	return cdcService, nil
 }
 
@@ -557,14 +573,23 @@ func (zpn *ZenPartitionNode) startAutoBackups(ctx context.Context, cfg *config.R
 	return u, nil
 }
 
-func (zpn *ZenPartitionNode) createStore(cfg *config.RqLite, ln *tcp.Layer, partition uint32) (*store.Store, error) {
+func (zpn *ZenPartitionNode) createStore(cfg *config.RqLite, ln *tcp.Layer, partition uint32, cdcOutput *cdc.Config) (*store.Store, error) {
 	dbConf := store.NewDBConfig()
 	dbConf.FKConstraints = cfg.FKConstraints
+
+	var changes *store.CDCConfig
+	if cdcOutput != nil {
+		changes = &store.CDCConfig{RowIDsOnly: cdcOutput.RowIDsOnly}
+		if cdcOutput.TableFilter != nil {
+			changes.TableRe = cdcOutput.TableFilter.Regexp
+		}
+	}
 
 	str := store.New(&store.Config{
 		DBConf: dbConf,
 		Dir:    cfg.DataPath,
 		ID:     cfg.NodeID,
+		CDC:    changes,
 		Logger: hclog.Default().
 			Named(fmt.Sprintf("rqlite-partition-store-%d", partition)).
 			StandardLogger(&hclog.StandardLoggerOptions{
@@ -626,7 +651,7 @@ func (zpn *ZenPartitionNode) observe() (closeCh, doneCh chan struct{}) {
 					id := string(signal.PeerID)
 					dur := time.Since(signal.LastContact)
 
-					isReadOnly, found := servers.IsReadOnly(id)
+					isReadOnly, found := servers.IsReadReplica(id)
 					if !found {
 						zpn.logger.Error(fmt.Sprintf("partition node %s (failing heartbeat) is not present in configuration", id))
 						break
@@ -651,21 +676,7 @@ func (zpn *ZenPartitionNode) observe() (closeCh, doneCh chan struct{}) {
 						}
 					}
 				case raft.LeaderObservation:
-					newLeaderID := string(signal.LeaderID)
-					if zpn.metrics.leaderChanges != nil && shouldRecordLeaderChange(lastObservedLeaderID, newLeaderID) {
-						zpn.metrics.leaderChanges.Add(context.Background(), 1, metric.WithAttributes(
-							attribute.Int64("partition", int64(zpn.PartitionId)),
-						))
-					}
-					if newLeaderID != "" {
-						lastObservedLeaderID = newLeaderID
-					}
-					if zpn.stateChangeCallbacks.LeaderChange == nil {
-						break
-					}
-					if err := zpn.stateChangeCallbacks.LeaderChange(signal.LeaderID); err != nil {
-						zpn.logger.Error("failed to publish partition leader change", "partition", zpn.PartitionId, "leaderId", signal.LeaderID, "err", err)
-					}
+					lastObservedLeaderID = zpn.handleLeaderObservation(signal, lastObservedLeaderID)
 				case raft.PeerObservation:
 					var err error
 					if signal.Removed && zpn.stateChangeCallbacks.ShutdownNode != nil {
@@ -689,8 +700,61 @@ func (zpn *ZenPartitionNode) observe() (closeCh, doneCh chan struct{}) {
 	return closeCh, doneCh
 }
 
+// handleLeaderObservation counts a leader change and publishes the observed
+// leader. It returns the leader the next observation is compared with.
+func (zpn *ZenPartitionNode) handleLeaderObservation(signal raft.LeaderObservation, lastObservedLeaderID string) string {
+	newLeaderID := string(signal.LeaderID)
+	if shouldRecordLeaderChange(lastObservedLeaderID, newLeaderID) {
+		zpn.recordLeaderChange(context.Background())
+	}
+	if newLeaderID != "" {
+		lastObservedLeaderID = newLeaderID
+	}
+	if zpn.stateChangeCallbacks.LeaderChange == nil {
+		return lastObservedLeaderID
+	}
+	if err := zpn.stateChangeCallbacks.LeaderChange(signal.LeaderID); err != nil {
+		zpn.logger.Error("failed to publish partition leader change", "partition", zpn.PartitionId, "leaderId", signal.LeaderID, "err", err)
+	}
+	return lastObservedLeaderID
+}
+
 func shouldRecordLeaderChange(previousLeaderID, newLeaderID string) bool {
 	return previousLeaderID != "" && newLeaderID != "" && previousLeaderID != newLeaderID
+}
+
+// startLeaderChangeCount exposes this node's leader change counter at 0 before
+// the first counted change. Without it the series would appear only with that
+// change, and increase() would miss it.
+func (zpn *ZenPartitionNode) startLeaderChangeCount(ctx context.Context) {
+	zpn.addLeaderChanges(ctx, 0)
+}
+
+// recordLeaderChange counts a partition leader change observed by this node.
+func (zpn *ZenPartitionNode) recordLeaderChange(ctx context.Context) {
+	zpn.addLeaderChanges(ctx, 1)
+}
+
+// addLeaderChanges labels the count with the partition and with node_id, the
+// partition raft server ID of this node (zen-<node ID>-partition-<partition>).
+// Every replica observes the same change, and node_id keeps each replica's
+// counter a series of its own even when the nodes are scraped through a
+// shared endpoint (a load balancer, an Ingress).
+func (zpn *ZenPartitionNode) addLeaderChanges(ctx context.Context, changes int64) {
+	if zpn.metrics.leaderChanges == nil {
+		return
+	}
+	zpn.metrics.leaderChanges.Add(ctx, changes, metric.WithAttributes(
+		attribute.Int64("partition", int64(zpn.PartitionId)),
+		attribute.String("node_id", zpn.nodeID()),
+	))
+}
+
+func (zpn *ZenPartitionNode) nodeID() string {
+	if zpn.config == nil {
+		return ""
+	}
+	return zpn.config.NodeID
 }
 
 func (zpn *ZenPartitionNode) updatePartitionMetrics() {
@@ -766,10 +830,7 @@ func (zpn *ZenPartitionNode) recordCDCMetrics(ctx context.Context, source cdcMet
 		return
 	}
 
-	nodeID := ""
-	if zpn.config != nil {
-		nodeID = zpn.config.NodeID
-	}
+	nodeID := zpn.nodeID()
 	attrs := metric.WithAttributes(
 		attribute.Int64("partition", int64(zpn.PartitionId)),
 		attribute.String("node_id", nodeID),

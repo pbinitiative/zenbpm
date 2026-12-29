@@ -1,5 +1,6 @@
 ---
 sidebar_position: 120
+description: "Every ZenBPM configuration option, set in a YAML or JSON file or through environment variables, for the REST and gRPC servers, the cluster, jobs and tracing."
 ---
 
 
@@ -20,6 +21,8 @@ Top-level configuration object.
 | `grpcServer`  | `GrpcServer` | Configuration of the public GRPC server     |
 | `tracing`     | `Tracing`    | Tracing and observability configuration     |
 | `cluster`     | `Cluster`    | Cluster and Raft consensus configuration    |
+| `jobManager`  | `JobManager` | Defaults and caps for job stream locks      |
+| `jobs`        | `Jobs`       | Defaults and caps for job retries           |
 
 ---
 
@@ -31,7 +34,7 @@ Defines settings for the public **REST API server**.
 |-----------------------|--------|-------------------------------------|------------|----------------------------------------------------------------------------|
 | `context`             | string | `REST_API_CONTEXT`                  | `/`        | Base context path for the API                                              |
 | `addr`                | string | `REST_API_ADDR`                     | `:8080`    | Address the server binds to                                                |
-| `maxRequestBodyBytes` | int64  | `REST_API_MAX_REQUEST_BODY_BYTES`   | `10485760` | Maximum request body size for `/v1` endpoints (10 MiB); larger bodies receive HTTP 413 |
+| `maxRequestBodyBytes` | int64  | `REST_API_MAX_REQUEST_BODY_BYTES`   | `10485760` | Maximum request body size for all HTTP endpoints except `/system/v1/cluster/restore` (10 MiB); larger bodies receive HTTP 413 |
 | `logMode`             | string | `REST_API_LOG_MODE`                 | `errors`   | Which requests are logged: `errors` (status >= 400 only), `all`, or `off`  |
 | `logBody`             | bool   | `REST_API_LOG_BODY`                 | `false`    | Include request/response bodies in logged requests. Buffers every body in memory, so keep off on busy servers |
 
@@ -59,6 +62,55 @@ Settings related to **clustering**, **internal communication**, and **Raft** con
 | `raft`       | `ClusterRaft` | —                         | —          | Raft-specific cluster settings                          |
 | `cdc`        | `CDC`         | —                         | —          | Change Data Capture output settings                     |
 | `persistence`| `Persistence` | —                         | —          | Persistence and caching configuration                   |
+| `engine`     | `Engine`      | —                         | —          | BPMN engine behaviour settings                          |
+
+---
+
+### Engine Configuration: `Engine`
+
+Behaviour settings for the BPMN engines running on the node partitions.
+
+| Field               | Type  | Env Variable                        | Default | Description                                                                                                                                                                                            |
+|---------------------|-------|-------------------------------------|---------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `maxProcessInstanceNestingDepth` | int64 | `CLUSTER_ENGINE_MAX_PROCESS_INSTANCE_NESTING_DEPTH`| `100`   | Maximum allowed nesting depth of a process instance in the parent-child chain (call activities, sub processes, multi-instance bodies). Creating a child instance deeper than the limit stops execution and raises an incident describing a potential infinite loop. Values `<= 0` disable the check. |
+| `maxProcessInstanceFlowNodeCount` | int64 | `CLUSTER_ENGINE_MAX_PROCESS_INSTANCE_FLOW_NODE_COUNT`| `10000`   | Maximum total number of flow node executions allowed within one process instance. Guards against infinite sequence-flow loops (e.g. an exclusive gateway looping back without a reachable exit condition). Exceeding the limit fails the token and raises an incident. Values `<= 0` disable the check. |
+| `reconciliationScanDisabled` | bool | `CLUSTER_ENGINE_RECONCILIATION_SCAN_DISABLED` | `false` | Disable periodic scans for durable Running tokens. Startup recovery and targeted retry wakeups remain active when true. |
+| `reconciliationIntervalSeconds` | int64 | `CLUSTER_ENGINE_RECONCILIATION_INTERVAL_SECONDS` | `60` | Seconds between periodic recovery scans; must be positive. |
+| `reconciliationGracePeriodSeconds` | int64 | `CLUSTER_ENGINE_RECONCILIATION_GRACE_PERIOD_SECONDS` | `60` | Minimum token age before a periodic scan considers it for recovery; must be positive. |
+| `reconciliationBatchSize` | int64 | `CLUSTER_ENGINE_RECONCILIATION_BATCH_SIZE` | `256` | Maximum Running tokens read per recovery scan and startup recovery page; must be positive. |
+
+Resolving a nesting-depth incident retries the blocked execution instead of bypassing the configured limit. For an
+event-subprocess trigger, resolution recreates the consumed message subscription or timer; if the limit is unchanged,
+the next matching message or timer firing raises another incident. Raise or disable the limit only after confirming that
+the process model cannot create an unbounded instance chain.
+
+The two limits serve different constraints and are intentionally independent: `maxProcessInstanceNestingDepth` bounds
+the depth of parent→child instance chains (rarely legitimate above double digits), while `maxProcessInstanceFlowNodeCount`
+bounds the total number of flow node executions within a single instance (legitimate loops may run thousands of
+iterations), hence its much larger default. The flow node counter is kept in the `flow_node_count` column of the
+`process_instance` table (like `nesting_depth`) and is removed together with the rest of the instance data during
+history cleanup. Resolving a flow-node-count incident resets the instance's counter to zero, granting a fresh execution
+budget. Resolve it only after fixing the loop's exit condition (for example, by correcting process variables); otherwise
+the guard trips again once the fresh budget is consumed. Resolving other incident types does not alter the flow node
+counter.
+
+When upgrading a cluster that already has active process instances, counting starts at zero for those instances when
+the migration is applied. Existing audit history is intentionally not used to reconstruct runtime counters because
+audit rows may already have been removed by history cleanup.
+
+The engine exposes `reconciliation_recoveries`, `reconciliation_failures` (with an `operation` attribute),
+`reconciliation_scan_duration` in milliseconds, `reconciliation_wake_queue_depth`, and
+`reconciliation_retry_queue_depth`. The two queue metrics report distinct process instances waiting for an explicit
+wakeup or a technical retry; a growing depth indicates that recovery is falling behind. A recovery is counted after
+the engine successfully resumes an instance with durable Running tokens. Scan or resume errors are counted as failures;
+cancellation during shutdown is excluded. Recovery failures are logged; later scans or wakeups can retry them. They do
+not automatically raise process incidents.
+
+Repeated technical recovery failures use exponential backoff per process instance. The first delay is the larger of
+five seconds and the configured scan interval; later delays double up to the larger of five minutes and that initial
+delay. The manager schedules these retries even when periodic scanning is disabled. Scan-query errors use the same
+backoff on subsequent scan ticks. Additional wakeups during the cooldown do not bypass it. A successful recovery or
+an instance with no Running tokens resets its failure count.
 
 ---
 
@@ -227,6 +279,59 @@ Configuration for caching and storage.
 
 ---
 
+## Job Manager Configuration: `JobManager`
+
+Defaults and caps for what a gRPC job stream client may ask for per job type subscription: how long a
+delivered job stays locked for it (`lock_duration_ms`) and how many jobs of the type it may hold at
+once (`max_active_jobs`). A subscription which sends `0` gets the default; one which asks for more
+than the cap gets the cap. See [Jobs](jobs.md#job-locks).
+
+| Field                   | Type  | Env Variable                           | Default    | Description                                                               |
+|-------------------------|-------|----------------------------------------|------------|---------------------------------------------------------------------------|
+| `defaultLockDurationMs` | int64 | `JOB_MANAGER_DEFAULT_LOCK_DURATION_MS` | `30000`    | Lock duration applied to a subscription which does not name one (30 s)    |
+| `maxLockDurationMs`     | int64 | `JOB_MANAGER_MAX_LOCK_DURATION_MS`     | `86400000` | Longest lock a subscription or a lock extension may ask for (24 h)        |
+| `defaultMaxActiveJobs`  | int   | `JOB_MANAGER_DEFAULT_MAX_ACTIVE_JOBS`  | `10`       | Active jobs per client and job type for a subscription which names no cap |
+| `maxActiveJobsCap`      | int   | `JOB_MANAGER_MAX_ACTIVE_JOBS_CAP`      | `1000`     | Largest active-job cap a subscription may ask for                         |
+
+All four values must be positive, each default must not exceed its cap, and `maxActiveJobsCap` must not
+exceed `2147483647`, the largest count a subscription can ask for; a violation ends the start with a
+message naming the field and its environment variable. A value left out takes the default; a `0`
+written in the YAML file or in the environment variable is a violation, not a request for the default.
+
+---
+
+## Jobs Configuration: `Jobs`
+
+What happens to a job a worker fails without an error code: how many attempts it gets when its
+`zenbpm:taskDefinition` names no `retries`, and how long it waits between them when neither the
+failure nor the task definition names a backoff. See [Jobs](jobs.md#failures-and-retries).
+
+| Field                 | Type   | Env Variable                 | Default | Description                                                                                          |
+|-----------------------|--------|------------------------------|---------|------------------------------------------------------------------------------------------------------|
+| `defaultRetries`      | int32  | `JOBS_DEFAULT_RETRIES`       | `1`     | Attempts of a job whose task definition names no `retries`; `1` means the first failure is an incident |
+| `maxRetries`          | int32  | `JOBS_MAX_RETRIES`           | `100`   | Most retries a job may have, whether the definition, a worker or an operator sets them                |
+| `defaultRetryBackoff` | string | `JOBS_DEFAULT_RETRY_BACKOFF` | `PT0S`  | Backoff of a job whose task definition names none: an ISO-8601 duration or a comma-separated list    |
+| `maxRetryBackoff`     | string | `JOBS_MAX_RETRY_BACKOFF`     | `PT24H` | Longest backoff a job waits, an ISO-8601 duration                                                    |
+
+`defaultRetries` and `maxRetries` must be at least `1` and the default must not exceed the maximum;
+both durations must parse, without years or months, `maxRetryBackoff` must be longer than zero and
+no entry of `defaultRetryBackoff` may exceed it. A violation ends the start with a message naming
+the field and its environment variable. As with `jobManager`, a value left out takes the default
+while a value written in the file or the environment is validated as written. Zeebe gives a job
+three attempts by default; set `JOBS_DEFAULT_RETRIES=3` for the same.
+
+`defaultRetries` gives a job whose task definition names no `retries` its retries when the job is
+created, and again when the resolution of the job's own incident starts a new series, unless
+retries an operator set are kept or given with the resolution. `defaultRetryBackoff` applies
+whenever a job whose task definition named no backoff is retried after a failure which names no
+backoff of its own. A change of either therefore reaches the jobs which already exist at those
+moments. Jobs created by a node older than 1.9.0 start with `1` retry, whatever `defaultRetries`
+says, until the resolution of their own incident starts a new series. For as long as they live,
+`defaultRetryBackoff` is what they back off by unless a failure names its own backoff (see
+[Jobs created before job-level retries](jobs.md#jobs-created-before-job-level-retries)).
+
+---
+
 ## Tracing Configuration: `Tracing`
 
 Distributed tracing settings using OpenTelemetry.
@@ -265,6 +370,16 @@ httpServer:
   maxRequestBodyBytes: 10485760
 grpcServer:
   addr: :9090
+jobManager:
+  defaultLockDurationMs: 30000 #30s
+  maxLockDurationMs: 86400000 #24h
+  defaultMaxActiveJobs: 10
+  maxActiveJobsCap: 1000
+jobs:
+  defaultRetries: 1
+  maxRetries: 100
+  defaultRetryBackoff: PT0S
+  maxRetryBackoff: PT24H
 cluster:
   addr: localhost:8090
   adv: localhost:8090

@@ -33,7 +33,7 @@ func TestFkdUpClient(t *testing.T) {
 
 	tStore := &StoreSvc{}
 	// srv := server.New(ln, tStore)
-	srv := server.New(cLn, tStore, nil, nil)
+	srv := server.New(cLn, tStore, nil, nil, nil)
 	err = srv.Open()
 	if err != nil {
 		t.Fatalf("failed to start server: %s", err)
@@ -200,7 +200,7 @@ func (d *Dialer) Dial(addr string, timeout time.Duration) (conn net.Conn, retErr
 
 func TestGRPCHeaderMux(t *testing.T) {
 	t.SkipNow()
-	muxLn, err := net.Listen("tcp", ":41421")
+	muxLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("failed to create mux listener: %s", err)
 	}
@@ -258,7 +258,7 @@ func TestGRPCHeaderMux(t *testing.T) {
 }
 
 func TestGRPCClient(t *testing.T) {
-	ln, err := net.Listen("tcp", ":41421")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("failed to create mux listener: %s", err)
 	}
@@ -322,4 +322,16 @@ func (s *StoreSvc) WritePartitionChange(change *proto.NodePartitionChange) error
 
 func (s *StoreSvc) ClusterState() state.Cluster {
 	return state.Cluster{}
+}
+
+func (s *StoreSvc) WriteRestoreChange(ctx context.Context, change *proto.RestoreOperationChange) (state.RestoreOperation, error) {
+	return state.RestoreOperation{}, nil
+}
+
+func (s *StoreSvc) WriteProcessDefinitionAllocation(_ context.Context, _ *proto.ProcessDefinitionAllocation) (state.ProcessDefinitionAllocation, bool, error) {
+	return state.ProcessDefinitionAllocation{}, false, nil
+}
+
+func (s *StoreSvc) NodeID() string {
+	return "test-node"
 }

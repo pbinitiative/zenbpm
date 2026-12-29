@@ -1,6 +1,7 @@
 package storagetest
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"strings"
@@ -32,13 +33,28 @@ func (st *StorageTester) GetTests() map[string]StorageTestFunc {
 	functions := []StorageTestFunc{
 		st.TestProcessDefinitionStorageWriter,
 		st.TestProcessDefinitionStorageReaderBasic,
+		st.TestProcessDefinitionVersionTagLookup,
+		st.TestProcessDefinitionVersionTagIsUnique,
+		st.TestProcessDefinitionArchival,
 		// st.TestProcessDefinitionStorageReaderFind,
 		st.TestProcessInstanceStorageWriter,
 		st.TestProcessInstanceStorageReader,
+		st.TestFlowNodeCounter,
 		st.TestTimerStorageWriter,
 		st.TestTimerStorageReader,
 		st.TestJobStorageWriter,
 		st.TestJobStorageReader,
+		st.TestPendingJobsAreTheActiveCompletingAndFailedOnes,
+		st.TestJobRetryStateRoundTrips,
+		st.TestAJobKeepsWhatItBelongsTo,
+		st.TestActiveJobsLeaveOutJobsWaitingOutABackoff,
+		st.TestJobFailuresAreListedNewestFirst,
+		st.TestJobFailuresOfTheSameMomentAreListedByKey,
+		st.TestAJobFailureIsFoundByTheDeliveryItNames,
+		st.TestIncidentNamesItsJob,
+		st.TestElementScopeRoundTrips,
+		st.TestElementScopeIsSavedAndDeletedInABatch,
+		st.TestAStoredElementScopeKeepsVariablesOfItsOwn,
 		st.TestMessageStorageReader,
 		st.TestMessageStorageWriter,
 		st.TestTokenStorageReader,
@@ -75,11 +91,12 @@ func getFunctionName(i any) string {
 func getProcessDefinition(r int64) bpmnruntime.ProcessDefinition {
 	data := `<?xml version="1.0" encoding="UTF-8"?><bpmn:process id="Simple_Task_Process%d" name="aName" isExecutable="true"></bpmn:process></xml>`
 	return bpmnruntime.ProcessDefinition{
-		BpmnProcessId: fmt.Sprintf("id-%d", r),
-		Version:       1,
-		Key:           r,
-		BpmnData:      fmt.Sprintf(data, r),
-		BpmnChecksum:  [16]byte{1},
+		BpmnProcessId:   fmt.Sprintf("id-%d", r),
+		Version:         1,
+		Key:             r,
+		BpmnData:        fmt.Sprintf(data, r),
+		BpmnProcessName: fmt.Sprintf("process-%d", r),
+		BpmnChecksum:    [16]byte{1},
 	}
 }
 
@@ -144,19 +161,295 @@ func (st *StorageTester) TestProcessDefinitionStorageReaderBasic(s storage.Stora
 		err := s.SaveProcessDefinition(t.Context(), def)
 		assert.NoError(t, err)
 
+		secondVersion := def
+		secondVersion.Key = s.GenerateId()
+		secondVersion.Version = 2
+		err = s.SaveProcessDefinition(t.Context(), secondVersion)
+		assert.NoError(t, err)
+
+		duplicateVersion := def
+		duplicateVersion.Key = s.GenerateId()
+		err = s.SaveProcessDefinition(t.Context(), duplicateVersion)
+		assert.Error(t, err)
+
 		definition, err := s.FindLatestProcessDefinitionById(t.Context(), def.BpmnProcessId)
 		assert.NoError(t, err)
-		assert.Equal(t, r, definition.Key)
+		assert.Equal(t, secondVersion.Key, definition.Key)
+		assert.Equal(t, secondVersion.BpmnProcessName, definition.BpmnProcessName)
+
+		// Exact version lookup is an optional optimization, not part of the public
+		// Storage contract. Exercise it for stores that provide the capability.
+		if exactReader, ok := s.(interface {
+			FindProcessDefinitionByIDAndVersion(ctx context.Context, processDefinitionID string, version int32) (bpmnruntime.ProcessDefinition, error)
+		}); ok {
+			definition, err = exactReader.FindProcessDefinitionByIDAndVersion(t.Context(), def.BpmnProcessId, def.Version)
+			assert.NoError(t, err)
+			assert.Equal(t, def.Key, definition.Key)
+			assert.Equal(t, def.BpmnProcessName, definition.BpmnProcessName)
+
+			definition, err = exactReader.FindProcessDefinitionByIDAndVersion(t.Context(), def.BpmnProcessId, secondVersion.Version)
+			assert.NoError(t, err)
+			assert.Equal(t, secondVersion.Key, definition.Key)
+			assert.Equal(t, secondVersion.BpmnProcessName, definition.BpmnProcessName)
+
+			_, err = exactReader.FindProcessDefinitionByIDAndVersion(t.Context(), def.BpmnProcessId, 3)
+			assert.ErrorIs(t, err, storage.ErrNotFound)
+		}
 
 		definition, err = s.FindProcessDefinitionByKey(t.Context(), def.Key)
 		assert.NoError(t, err)
 		assert.Equal(t, r, definition.Key)
+		assert.Equal(t, def.BpmnProcessName, definition.BpmnProcessName)
 
 		definitions, err := s.FindProcessDefinitionsById(t.Context(), def.BpmnProcessId)
 		assert.NoError(t, err)
-		assert.Len(t, definitions, 1)
+		assert.Len(t, definitions, 2)
 		assert.Equal(t, definitions[0].Key, definition.Key)
+		assert.Equal(t, def.BpmnProcessName, definitions[0].BpmnProcessName)
 
+	}
+}
+
+func (st *StorageTester) TestProcessDefinitionVersionTagIsUnique(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		processID := fmt.Sprintf("unique-version-tag-process-%d", s.GenerateId())
+		first := getProcessDefinition(s.GenerateId())
+		first.BpmnProcessId = processID
+		first.VersionTag = "stable"
+		require.NoError(t, s.SaveProcessDefinition(t.Context(), first))
+
+		conflicting := first
+		conflicting.Key = s.GenerateId()
+		conflicting.Version++
+		assert.Error(t, s.SaveProcessDefinition(t.Context(), conflicting))
+	}
+}
+
+func (st *StorageTester) TestProcessDefinitionVersionTagLookup(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		tagReader, ok := s.(interface {
+			FindLatestProcessDefinitionByIDAndVersionTag(ctx context.Context, processDefinitionID string, versionTag string) (bpmnruntime.ProcessDefinition, error)
+		})
+		if !ok {
+			t.Skip("storage does not implement version-tag lookup")
+		}
+
+		processID := fmt.Sprintf("version-tag-process-%d", s.GenerateId())
+		v1 := getProcessDefinition(s.GenerateId())
+		v1.BpmnProcessId = processID
+		v1.Version = 1
+		v1.VersionTag = "stable"
+		require.NoError(t, s.SaveProcessDefinition(t.Context(), v1))
+
+		v2 := v1
+		v2.Key = s.GenerateId()
+		v2.Version = 2
+		v2.VersionTag = "beta"
+		require.NoError(t, s.SaveProcessDefinition(t.Context(), v2))
+
+		v3 := v1
+		v3.Key = s.GenerateId()
+		v3.Version = 3
+		v3.VersionTag = "candidate"
+		require.NoError(t, s.SaveProcessDefinition(t.Context(), v3))
+
+		definition, err := tagReader.FindLatestProcessDefinitionByIDAndVersionTag(t.Context(), processID, "stable")
+		require.NoError(t, err)
+		assert.Equal(t, v1.Key, definition.Key)
+		assert.Equal(t, int32(1), definition.Version)
+		assert.Equal(t, "stable", definition.VersionTag)
+
+		definition, err = tagReader.FindLatestProcessDefinitionByIDAndVersionTag(t.Context(), processID, "beta")
+		require.NoError(t, err)
+		assert.Equal(t, v2.Key, definition.Key)
+		assert.Equal(t, int32(2), definition.Version)
+		assert.Equal(t, "beta", definition.VersionTag)
+
+		definition, err = tagReader.FindLatestProcessDefinitionByIDAndVersionTag(t.Context(), processID, "candidate")
+		require.NoError(t, err)
+		assert.Equal(t, v3.Key, definition.Key)
+		assert.Equal(t, int32(3), definition.Version)
+		assert.Equal(t, "candidate", definition.VersionTag)
+
+		_, err = tagReader.FindLatestProcessDefinitionByIDAndVersionTag(t.Context(), processID, "missing")
+		assert.ErrorIs(t, err, storage.ErrNotFound)
+	}
+}
+
+// TestFindCancellableRootProcessInstanceKeys verifies that the active, the
+// failed and the ready root instances of a definition are found by key, page by
+// page. It
+// stores process instances, so it is not one of GetTests, which are run on
+// shared data, but is run after them, as TestHasActiveSubProcessInstance is.
+func (st *StorageTester) TestFindCancellableRootProcessInstanceKeys(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		ctx := t.Context()
+		definition := getProcessDefinition(s.GenerateId())
+		require.NoError(t, s.SaveProcessDefinition(ctx, definition))
+		other := getProcessDefinition(s.GenerateId())
+		require.NoError(t, s.SaveProcessDefinition(ctx, other))
+
+		var cancellable []int64
+		for _, state := range []bpmnruntime.ActivityState{bpmnruntime.ActivityStateActive, bpmnruntime.ActivityStateFailed, bpmnruntime.ActivityStateReady} {
+			instance := getProcessInstance(s.GenerateId(), definition)
+			instance.ProcessInstance().State = state
+			require.NoError(t, s.SaveProcessInstance(ctx, instance))
+			cancellable = append(cancellable, instance.ProcessInstance().Key)
+		}
+		slices.Sort(cancellable)
+		completed := getProcessInstance(s.GenerateId(), definition)
+		completed.ProcessInstance().State = bpmnruntime.ActivityStateCompleted
+		require.NoError(t, s.SaveProcessInstance(ctx, completed))
+		require.NoError(t, s.SaveProcessInstance(ctx, getProcessInstance(s.GenerateId(), other)))
+
+		first, err := s.FindCancellableRootProcessInstanceKeys(ctx, definition.Key, 0, 2)
+		require.NoError(t, err)
+		assert.Equal(t, cancellable[:2], first)
+		rest, err := s.FindCancellableRootProcessInstanceKeys(ctx, definition.Key, first[len(first)-1], 2)
+		require.NoError(t, err)
+		assert.Equal(t, cancellable[2:], rest)
+	}
+}
+
+// TestProcessDefinitionArchival verifies that an archived process definition
+// carries the moment it was archived, also where the storage cached it before,
+// that the latest version of its process is the newest one which is not
+// archived, and that the mark can be taken back.
+func (st *StorageTester) TestProcessDefinitionArchival(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		ctx := t.Context()
+		processID := fmt.Sprintf("archived-process-%d", s.GenerateId())
+		first := getProcessDefinition(s.GenerateId())
+		first.BpmnProcessId = processID
+		require.NoError(t, s.SaveProcessDefinition(ctx, first))
+		second := getProcessDefinition(s.GenerateId())
+		second.BpmnProcessId = processID
+		second.Version = 2
+		require.NoError(t, s.SaveProcessDefinition(ctx, second))
+		latest, err := s.FindLatestProcessDefinitionById(ctx, processID)
+		require.NoError(t, err)
+		require.Equal(t, second.Key, latest.Key)
+		require.Nil(t, latest.ArchivedAt)
+
+		archivedAt := time.UnixMilli(time.Now().UnixMilli())
+		batch := s.NewBatch()
+		require.NoError(t, batch.UpdateProcessDefinitionArchivedAt(ctx, second.Key, &archivedAt))
+		require.NoError(t, batch.Flush(ctx))
+
+		archived, err := s.FindProcessDefinitionByKey(ctx, second.Key)
+		require.NoError(t, err)
+		require.NotNil(t, archived.ArchivedAt)
+		assert.True(t, archivedAt.Equal(*archived.ArchivedAt))
+		latest, err = s.FindLatestProcessDefinitionById(ctx, processID)
+		require.NoError(t, err)
+		assert.Equal(t, first.Key, latest.Key, "the latest version is the newest one which is not archived")
+		versions, err := s.FindProcessDefinitionsById(ctx, processID)
+		require.NoError(t, err)
+		assert.Len(t, versions, 2, "an archived definition is still listed")
+
+		require.NoError(t, s.UpdateProcessDefinitionArchivedAt(ctx, second.Key, nil))
+		restored, err := s.FindProcessDefinitionByKey(ctx, second.Key)
+		require.NoError(t, err)
+		assert.Nil(t, restored.ArchivedAt)
+		latest, err = s.FindLatestProcessDefinitionById(ctx, processID)
+		require.NoError(t, err)
+		assert.Equal(t, second.Key, latest.Key)
+	}
+}
+
+// TestProcessDefinitionDeletion verifies that a process definition is deleted
+// only while none of its instances, in whatever state, is left, after which
+// the version before is the latest version of its process. It stores process
+// instances, so it is run after GetTests, as TestHasActiveSubProcessInstance is.
+func (st *StorageTester) TestProcessDefinitionDeletion(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		ctx := t.Context()
+		processID := fmt.Sprintf("deleted-process-%d", s.GenerateId())
+		first := getProcessDefinition(s.GenerateId())
+		first.BpmnProcessId = processID
+		require.NoError(t, s.SaveProcessDefinition(ctx, first))
+		second := getProcessDefinition(s.GenerateId())
+		second.BpmnProcessId = processID
+		second.Version = 2
+		require.NoError(t, s.SaveProcessDefinition(ctx, second))
+		completed := getProcessInstance(s.GenerateId(), first)
+		completed.ProcessInstance().State = bpmnruntime.ActivityStateCompleted
+		require.NoError(t, s.SaveProcessInstance(ctx, completed))
+		// a copy the storage keeps of the definition must not outlive it
+		_, err := s.FindProcessDefinitionByKey(ctx, second.Key)
+		require.NoError(t, err)
+
+		deleted, err := s.DeleteProcessDefinition(ctx, first.Key)
+		require.NoError(t, err)
+		assert.False(t, deleted, "a definition an instance of which is left is not deleted")
+		_, err = s.FindProcessDefinitionByKey(ctx, first.Key)
+		require.NoError(t, err)
+
+		deleted, err = s.DeleteProcessDefinition(ctx, second.Key)
+		require.NoError(t, err)
+		assert.True(t, deleted)
+		_, err = s.FindProcessDefinitionByKey(ctx, second.Key)
+		assert.ErrorIs(t, err, storage.ErrNotFound)
+		latest, err := s.FindLatestProcessDefinitionById(ctx, processID)
+		require.NoError(t, err)
+		assert.Equal(t, first.Key, latest.Key)
+	}
+}
+
+// TestProcessDefinitionDeletionIsRecorded verifies that the storage records
+// the key of a deleted process definition, only of one it deleted, refuses to
+// store a definition under the key, also in a batch, and stores one under it
+// again once it forgot the deletion.
+func (st *StorageTester) TestProcessDefinitionDeletionIsRecorded(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		ctx := t.Context()
+		definition := getProcessDefinition(s.GenerateId())
+		definition.BpmnProcessId = fmt.Sprintf("recorded-deletion-%d", s.GenerateId())
+		require.NoError(t, s.SaveProcessDefinition(ctx, definition))
+		inUse := getProcessDefinition(s.GenerateId())
+		inUse.BpmnProcessId = definition.BpmnProcessId
+		inUse.Version = 2
+		require.NoError(t, s.SaveProcessDefinition(ctx, inUse))
+		require.NoError(t, s.SaveProcessInstance(ctx, getProcessInstance(s.GenerateId(), inUse)))
+
+		deleted, err := s.IsProcessDefinitionDeleted(ctx, definition.Key)
+		require.NoError(t, err)
+		assert.False(t, deleted, "a stored definition is not deleted")
+
+		removed, err := s.DeleteProcessDefinition(ctx, inUse.Key)
+		require.NoError(t, err)
+		require.False(t, removed)
+		deleted, err = s.IsProcessDefinitionDeleted(ctx, inUse.Key)
+		require.NoError(t, err)
+		assert.False(t, deleted, "a definition the storage did not delete is not recorded")
+
+		removed, err = s.DeleteProcessDefinition(ctx, definition.Key)
+		require.NoError(t, err)
+		require.True(t, removed)
+		deleted, err = s.IsProcessDefinitionDeleted(ctx, definition.Key)
+		require.NoError(t, err)
+		assert.True(t, deleted)
+
+		assert.ErrorIs(t, s.SaveProcessDefinition(ctx, definition), storage.ErrProcessDefinitionDeleted)
+		refused := s.NewBatch()
+		require.NoError(t, refused.SaveProcessDefinition(ctx, definition))
+		assert.ErrorIs(t, refused.Flush(ctx), storage.ErrProcessDefinitionDeleted)
+		_, err = s.FindProcessDefinitionByKey(ctx, definition.Key)
+		assert.ErrorIs(t, err, storage.ErrNotFound, "the key of a deleted definition is refused")
+		deleted, err = s.IsProcessDefinitionDeleted(ctx, definition.Key)
+		require.NoError(t, err)
+		assert.True(t, deleted)
+
+		restored := s.NewBatch()
+		require.NoError(t, restored.ForgetProcessDefinitionDeletion(ctx, definition.Key))
+		require.NoError(t, restored.SaveProcessDefinition(ctx, definition))
+		require.NoError(t, restored.Flush(ctx))
+		stored, err := s.FindProcessDefinitionByKey(ctx, definition.Key)
+		require.NoError(t, err, "a definition whose deletion is forgotten is stored")
+		assert.Equal(t, definition.Key, stored.Key)
+		deleted, err = s.IsProcessDefinitionDeleted(ctx, definition.Key)
+		require.NoError(t, err)
+		assert.False(t, deleted, "a definition stored again is not deleted")
 	}
 }
 
@@ -178,6 +471,7 @@ func getProcessInstance(r int64, d bpmnruntime.ProcessDefinition, jobs ...bpmnru
 func getJob(key, piKey int64, token bpmnruntime.ExecutionToken) bpmnruntime.Job {
 	return bpmnruntime.Job{
 		ElementId:          fmt.Sprintf("job-%d", key),
+		ElementType:        "USER_TASK",
 		ElementInstanceKey: key + 200,
 		ProcessInstanceKey: piKey,
 		Key:                key,
@@ -186,6 +480,7 @@ func getJob(key, piKey int64, token bpmnruntime.ExecutionToken) bpmnruntime.Job 
 		CreatedAt:          time.Now().Truncate(time.Millisecond),
 		Token:              token,
 		InputVariables:     map[string]any{"foo": "bar"},
+		Headers:            map[string]string{"content-type": "application/json", "retries-hint": "5"},
 	}
 }
 
@@ -260,6 +555,26 @@ func (st *StorageTester) TestProcessInstanceStorageReader(s storage.Storage, _ *
 	}
 }
 
+func (st *StorageTester) TestFlowNodeCounter(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		missingKey := s.GenerateId()
+		require.NoError(t, s.IncrementFlowNodeCount(t.Context(), missingKey))
+		count, err := s.GetFlowNodeCount(t.Context(), missingKey)
+		require.NoError(t, err)
+		assert.Zero(t, count, "incrementing a missing process instance must be a no-op")
+
+		instanceKey := st.processInstance.ProcessInstance().Key
+		require.NoError(t, s.IncrementFlowNodeCount(t.Context(), instanceKey))
+		count, err = s.GetFlowNodeCount(t.Context(), instanceKey)
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), count)
+		require.NoError(t, s.ResetProcessInstanceFlowNodeCount(t.Context(), instanceKey))
+		count, err = s.GetFlowNodeCount(t.Context(), instanceKey)
+		require.NoError(t, err)
+		assert.Zero(t, count)
+	}
+}
+
 // TestHasActiveSubProcessInstance verifies that HasActiveSubProcessInstance
 // reports child subprocess instances in both the ready and active states.
 func (st *StorageTester) TestHasActiveSubProcessInstance(s storage.Storage, _ *testing.T) func(t *testing.T) {
@@ -325,6 +640,8 @@ func getTimer(key, pdKey, piKey int64, originActivity bpmnruntime.Job) bpmnrunti
 			State:              bpmnruntime.TokenStateWaiting,
 		},
 		Duration: 1 * time.Hour,
+		// what a timeCycle expression evaluated to is stored with the timer
+		ResolvedCycle: "R3/PT1H",
 	}
 }
 
@@ -508,6 +825,371 @@ func (st *StorageTester) TestJobStorageReader(s storage.Storage, _ *testing.T) f
 	}
 }
 
+func (st *StorageTester) TestPendingJobsAreTheActiveCompletingAndFailedOnes(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		keysByState := map[bpmnruntime.ActivityState]int64{}
+		for _, state := range []bpmnruntime.ActivityState{
+			bpmnruntime.ActivityStateActive,
+			bpmnruntime.ActivityStateCompleting,
+			bpmnruntime.ActivityStateFailed,
+			bpmnruntime.ActivityStateCompleted,
+			bpmnruntime.ActivityStateTerminated,
+		} {
+			keysByState[state] = st.saveJobWithToken(t, s, func(job *bpmnruntime.Job) {
+				job.State = state
+			}).Key
+		}
+
+		jobs, err := s.FindPendingProcessInstanceJobs(t.Context(), st.processInstance.ProcessInstance().Key)
+		require.NoError(t, err)
+		pendingKeys := make([]int64, len(jobs))
+		for i, job := range jobs {
+			pendingKeys[i] = job.Key
+		}
+		assert.Contains(t, pendingKeys, keysByState[bpmnruntime.ActivityStateActive])
+		assert.Contains(t, pendingKeys, keysByState[bpmnruntime.ActivityStateCompleting])
+		assert.Contains(t, pendingKeys, keysByState[bpmnruntime.ActivityStateFailed], "the resolution of an incident finds its failed job here")
+		assert.NotContains(t, pendingKeys, keysByState[bpmnruntime.ActivityStateCompleted])
+		assert.NotContains(t, pendingKeys, keysByState[bpmnruntime.ActivityStateTerminated])
+	}
+}
+
+func (st *StorageTester) TestJobRetryStateRoundTrips(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		job := st.saveJobWithToken(t, s, func(job *bpmnruntime.Job) {
+			job.Retries = 2
+			job.Attempts = 1
+			job.RetryAt = new(time.Now().Add(time.Minute).Truncate(time.Millisecond))
+			job.LastFailureMessage = new("payment service unavailable")
+			job.RetryBackoff = []time.Duration{time.Second, 3 * time.Second}
+			job.RetriesSetByOperator = true
+			job.DeliveryToken = 3
+			job.FailedDeliveryToken = 2
+		})
+
+		stored, err := s.FindJobByJobKey(t.Context(), job.Key)
+		require.NoError(t, err)
+		assert.Equal(t, job, stored)
+
+		job.Retries = 0
+		job.RetryAt = nil
+		job.RetriesSetByOperator = false
+		job.State = bpmnruntime.ActivityStateFailed
+		job.FailedDeliveryToken = 3
+		// a copy read before a delivery was recorded carries the token before it
+		job.DeliveryToken = 2
+		require.NoError(t, s.SaveJob(t.Context(), job))
+		stored, err = s.FindJobByJobKey(t.Context(), job.Key)
+		require.NoError(t, err)
+		assert.Zero(t, stored.Retries)
+		assert.Nil(t, stored.RetryAt)
+		assert.False(t, stored.RetriesSetByOperator)
+		assert.Equal(t, bpmnruntime.ActivityStateFailed, stored.State)
+		assert.Equal(t, int32(1), stored.Attempts)
+		assert.Equal(t, int64(3), stored.FailedDeliveryToken)
+		assert.Equal(t, int64(3), stored.DeliveryToken, "saving a job never takes its delivery token back")
+	}
+}
+
+func (st *StorageTester) TestAJobKeepsWhatItBelongsTo(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		ofAnElement := st.saveJobWithToken(t, s, func(*bpmnruntime.Job) {})
+		ofAListener := st.saveJobWithToken(t, s, func(job *bpmnruntime.Job) {
+			job.Kind = bpmnruntime.JobKindExecutionListener
+			job.ListenerEventType = "start"
+		})
+
+		stored, err := s.FindJobByJobKey(t.Context(), ofAnElement.Key)
+		require.NoError(t, err)
+		assert.Equal(t, bpmnruntime.JobKindElement, stored.Kind)
+		assert.Empty(t, stored.ListenerEventType)
+
+		stored, err = s.FindJobByJobKey(t.Context(), ofAListener.Key)
+		require.NoError(t, err)
+		assert.Equal(t, bpmnruntime.JobKindExecutionListener, stored.Kind)
+		assert.Equal(t, "start", stored.ListenerEventType)
+
+		ofAListener.State = bpmnruntime.ActivityStateCompleted
+		ofAListener.Kind = bpmnruntime.JobKindElement
+		ofAListener.ListenerEventType = ""
+		require.NoError(t, s.SaveJob(t.Context(), ofAListener))
+		stored, err = s.FindJobByJobKey(t.Context(), ofAListener.Key)
+		require.NoError(t, err)
+		assert.Equal(t, bpmnruntime.ActivityStateCompleted, stored.State)
+		assert.Equal(t, bpmnruntime.JobKindExecutionListener, stored.Kind, "an update leaves what the job belongs to")
+		assert.Equal(t, "start", stored.ListenerEventType)
+	}
+}
+
+func (st *StorageTester) TestElementScopeRoundTrips(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		elementInstanceKey := s.GenerateId()
+		_, err := s.FindElementScope(t.Context(), elementInstanceKey)
+		require.ErrorIs(t, err, storage.ErrNotFound, "an element instance without a scope")
+
+		scope := bpmnruntime.ElementScope{
+			ElementInstanceKey: elementInstanceKey,
+			ProcessInstanceKey: st.processInstance.ProcessInstance().Key,
+			Phase:              bpmnruntime.ElementPhaseActivating,
+			ListenerIndex:      1,
+			InputVariables:     map[string]any{"mapped": "value"},
+			LocalVariables:     map[string]any{"fromListener": map[string]any{"nested": true}},
+		}
+		require.NoError(t, s.SaveElementScope(t.Context(), scope))
+		stored, err := s.FindElementScope(t.Context(), elementInstanceKey)
+		require.NoError(t, err)
+		assert.Equal(t, scope, stored)
+
+		scope.Phase = bpmnruntime.ElementPhaseCompleting
+		scope.ListenerIndex = 0
+		scope.InputVariables = nil
+		scope.LocalVariables = nil
+		require.NoError(t, s.SaveElementScope(t.Context(), scope), "saving again replaces the scope")
+		stored, err = s.FindElementScope(t.Context(), elementInstanceKey)
+		require.NoError(t, err)
+		assert.Equal(t, bpmnruntime.ElementPhaseCompleting, stored.Phase)
+		assert.Zero(t, stored.ListenerIndex)
+		assert.Equal(t, map[string]any{}, stored.InputVariables, "a scope without variables reads back with maps to write to")
+		assert.Equal(t, map[string]any{}, stored.LocalVariables)
+
+		require.NoError(t, s.DeleteElementScope(t.Context(), elementInstanceKey))
+		_, err = s.FindElementScope(t.Context(), elementInstanceKey)
+		require.ErrorIs(t, err, storage.ErrNotFound)
+		require.NoError(t, s.DeleteElementScope(t.Context(), elementInstanceKey), "deleting a scope which is gone succeeds")
+	}
+}
+
+func (st *StorageTester) TestElementScopeIsSavedAndDeletedInABatch(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		kept := bpmnruntime.NewElementScope(bpmnruntime.ExecutionToken{
+			ElementInstanceKey: s.GenerateId(), ProcessInstanceKey: st.processInstance.ProcessInstance().Key,
+		})
+		left := bpmnruntime.NewElementScope(bpmnruntime.ExecutionToken{
+			ElementInstanceKey: s.GenerateId(), ProcessInstanceKey: st.processInstance.ProcessInstance().Key,
+		})
+		require.NoError(t, s.SaveElementScope(t.Context(), left))
+
+		// as the completion of a listener's job writes them: the scope which
+		// moved on, the completed job and the token set running, all or none
+		listenerJob := st.saveJobWithToken(t, s, func(job *bpmnruntime.Job) {
+			job.Kind = bpmnruntime.JobKindExecutionListener
+			job.ListenerEventType = "start"
+			job.ElementInstanceKey = kept.ElementInstanceKey
+		})
+		listenerJob.State = bpmnruntime.ActivityStateCompleted
+		listenerJob.Token.State = bpmnruntime.TokenStateRunning
+		// the tests share one storage, and those of the running tokens expect
+		// to find no running token but their own
+		t.Cleanup(func() {
+			ended := listenerJob.Token
+			ended.State = bpmnruntime.TokenStateCompleted
+			assert.NoError(t, s.SaveToken(context.Background(), ended))
+		})
+
+		batch := s.NewBatch()
+		require.NoError(t, batch.SaveElementScope(t.Context(), kept))
+		require.NoError(t, batch.DeleteElementScope(t.Context(), left.ElementInstanceKey))
+		require.NoError(t, batch.SaveJob(t.Context(), listenerJob))
+		require.NoError(t, batch.SaveToken(t.Context(), listenerJob.Token))
+		_, err := s.FindElementScope(t.Context(), kept.ElementInstanceKey)
+		require.ErrorIs(t, err, storage.ErrNotFound, "nothing is written before the batch is flushed")
+		_, err = s.FindElementScope(t.Context(), left.ElementInstanceKey)
+		require.NoError(t, err, "nothing is deleted before the batch is flushed")
+		storedJob, err := s.FindJobByJobKey(t.Context(), listenerJob.Key)
+		require.NoError(t, err)
+		assert.Equal(t, bpmnruntime.ActivityStateActive, storedJob.State, "the job of the batch is not written alone")
+		storedToken, err := s.GetTokenByKey(t.Context(), listenerJob.Token.Key)
+		require.NoError(t, err)
+		assert.Equal(t, bpmnruntime.TokenStateWaiting, storedToken.State, "the token of the batch is not written alone")
+		require.NoError(t, batch.Flush(t.Context()))
+
+		stored, err := s.FindElementScope(t.Context(), kept.ElementInstanceKey)
+		require.NoError(t, err)
+		assert.Equal(t, kept, stored)
+		_, err = s.FindElementScope(t.Context(), left.ElementInstanceKey)
+		require.ErrorIs(t, err, storage.ErrNotFound)
+		storedJob, err = s.FindJobByJobKey(t.Context(), listenerJob.Key)
+		require.NoError(t, err)
+		assert.Equal(t, bpmnruntime.ActivityStateCompleted, storedJob.State)
+		storedToken, err = s.GetTokenByKey(t.Context(), listenerJob.Token.Key)
+		require.NoError(t, err)
+		assert.Equal(t, bpmnruntime.TokenStateRunning, storedToken.State)
+	}
+}
+
+func (st *StorageTester) TestActiveJobsLeaveOutJobsWaitingOutABackoff(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		jobType := fmt.Sprintf("backoff-test-%d", s.GenerateId())
+		inBackoff := st.saveJobWithToken(t, s, func(job *bpmnruntime.Job) {
+			job.Type = jobType
+			job.RetryAt = new(time.Now().Add(time.Hour).Truncate(time.Millisecond))
+		})
+		backoffPassed := st.saveJobWithToken(t, s, func(job *bpmnruntime.Job) {
+			job.Type = jobType
+			job.RetryAt = new(time.Now().Add(-time.Second).Truncate(time.Millisecond))
+		})
+		neverFailed := st.saveJobWithToken(t, s, func(job *bpmnruntime.Job) {
+			job.Type = jobType
+		})
+
+		jobs, err := s.FindActiveJobsByType(t.Context(), jobType)
+		require.NoError(t, err)
+		keys := make([]int64, len(jobs))
+		for i, job := range jobs {
+			keys[i] = job.Key
+		}
+		assert.ElementsMatch(t, []int64{backoffPassed.Key, neverFailed.Key}, keys)
+		assert.NotContains(t, keys, inBackoff.Key)
+	}
+}
+
+func (st *StorageTester) TestJobFailuresAreListedNewestFirst(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		job := st.saveJobWithToken(t, s, nil)
+		failedAt := time.Now().Truncate(time.Millisecond)
+		first := bpmnruntime.JobFailure{
+			Key:                s.GenerateId(),
+			JobKey:             job.Key,
+			ProcessInstanceKey: job.ProcessInstanceKey,
+			Attempt:            1,
+			FailedAt:           failedAt.Add(-time.Minute),
+			RetryAt:            new(failedAt.Add(-50 * time.Second)),
+			Message:            "first",
+		}
+		second := bpmnruntime.JobFailure{
+			Key:                s.GenerateId(),
+			JobKey:             job.Key,
+			ProcessInstanceKey: job.ProcessInstanceKey,
+			Attempt:            2,
+			FailedAt:           failedAt,
+			Message:            "second",
+			IncidentKey:        new(s.GenerateId()),
+			DeliveryToken:      new(int64(2)),
+		}
+		batch := s.NewBatch()
+		require.NoError(t, batch.SaveJobFailure(t.Context(), first))
+		require.NoError(t, batch.SaveJobFailure(t.Context(), second))
+		require.NoError(t, batch.Flush(t.Context()))
+
+		failures, err := s.FindJobFailures(t.Context(), job.Key)
+		require.NoError(t, err)
+		assert.Equal(t, []bpmnruntime.JobFailure{second, first}, failures)
+
+		failures, err = s.FindJobFailures(t.Context(), s.GenerateId())
+		require.NoError(t, err)
+		assert.Empty(t, failures)
+	}
+}
+
+// TestJobFailuresOfTheSameMomentAreListedByKey shows failures recorded within
+// one tick of a coarse clock are listed by key, the order they were recorded
+// in, and not by attempt: after a resolution the attempts start again at 1,
+// so the newest failure may carry the lowest attempt.
+func (st *StorageTester) TestJobFailuresOfTheSameMomentAreListedByKey(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		job := st.saveJobWithToken(t, s, nil)
+		failedAt := time.Now().Truncate(time.Millisecond)
+		// the engine's keys grow with time; a storage's own ids need not
+		firstKey := s.GenerateId()
+		exhausting := bpmnruntime.JobFailure{
+			Key:                firstKey,
+			JobKey:             job.Key,
+			ProcessInstanceKey: job.ProcessInstanceKey,
+			Attempt:            3,
+			FailedAt:           failedAt,
+			Message:            "the last of the first series",
+			IncidentKey:        new(s.GenerateId()),
+		}
+		afterResolution := bpmnruntime.JobFailure{
+			Key:                firstKey + 1,
+			JobKey:             job.Key,
+			ProcessInstanceKey: job.ProcessInstanceKey,
+			Attempt:            1,
+			FailedAt:           failedAt,
+			Message:            "the first of the next series",
+		}
+		batch := s.NewBatch()
+		require.NoError(t, batch.SaveJobFailure(t.Context(), exhausting))
+		require.NoError(t, batch.SaveJobFailure(t.Context(), afterResolution))
+		require.NoError(t, batch.Flush(t.Context()))
+
+		failures, err := s.FindJobFailures(t.Context(), job.Key)
+		require.NoError(t, err)
+		assert.Equal(t, []bpmnruntime.JobFailure{afterResolution, exhausting}, failures)
+	}
+}
+
+// TestAJobFailureIsFoundByTheDeliveryItNames shows the lookup the engine makes
+// for the late failure of an earlier delivery: only a failure of the job which
+// names that delivery counts, not one naming another or none.
+func (st *StorageTester) TestAJobFailureIsFoundByTheDeliveryItNames(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		job := st.saveJobWithToken(t, s, nil)
+		otherJob := st.saveJobWithToken(t, s, nil)
+		failedAt := time.Now().Truncate(time.Millisecond)
+		batch := s.NewBatch()
+		for _, failure := range []bpmnruntime.JobFailure{
+			{JobKey: job.Key, Attempt: 1, DeliveryToken: new(int64(2))},
+			{JobKey: job.Key, Attempt: 2},
+			{JobKey: otherJob.Key, Attempt: 1, DeliveryToken: new(int64(3))},
+		} {
+			failure.Key = s.GenerateId()
+			failure.ProcessInstanceKey = job.ProcessInstanceKey
+			failure.FailedAt = failedAt
+			failure.Message = "down"
+			require.NoError(t, batch.SaveJobFailure(t.Context(), failure))
+		}
+		require.NoError(t, batch.Flush(t.Context()))
+
+		for token, expected := range map[int64]bool{2: true, 1: false, 3: false} {
+			recorded, err := s.HasJobFailureOfDelivery(t.Context(), job.Key, token)
+			require.NoError(t, err)
+			assert.Equal(t, expected, recorded, "delivery %d", token)
+		}
+	}
+}
+
+func (st *StorageTester) TestIncidentNamesItsJob(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		job := st.saveJobWithToken(t, s, nil)
+		incident := bpmnruntime.Incident{
+			Key:                s.GenerateId(),
+			ElementInstanceKey: job.ElementInstanceKey,
+			ElementId:          job.ElementId,
+			ProcessInstanceKey: job.ProcessInstanceKey,
+			Message:            "down (job: 3 attempts, retries exhausted)",
+			CreatedAt:          time.Now().Truncate(time.Millisecond),
+			Token:              job.Token,
+			JobKey:             &job.Key,
+		}
+		require.NoError(t, s.SaveIncident(t.Context(), incident))
+
+		stored, err := s.FindIncidentByKey(t.Context(), incident.Key)
+		require.NoError(t, err)
+		assert.Equal(t, &job.Key, stored.JobKey)
+	}
+}
+
+// saveJobWithToken saves an active job of the tester's process instance, with
+// its own waiting token, after adjust changed it.
+func (st *StorageTester) saveJobWithToken(t *testing.T, s storage.Storage, adjust func(*bpmnruntime.Job)) bpmnruntime.Job {
+	t.Helper()
+	r := s.GenerateId()
+	token := bpmnruntime.ExecutionToken{
+		Key:                r,
+		ElementInstanceKey: r,
+		ProcessInstanceKey: st.processInstance.ProcessInstance().Key,
+		State:              bpmnruntime.TokenStateWaiting,
+	}
+	require.NoError(t, s.SaveToken(t.Context(), token))
+	job := getJob(r, st.processInstance.ProcessInstance().Key, token)
+	if adjust != nil {
+		adjust(&job)
+	}
+	require.NoError(t, s.SaveJob(t.Context(), job))
+	return job
+}
+
 func getMessage(r int64, piKey int64, pdKey int64, token bpmnruntime.ExecutionToken) bpmnruntime.MessageSubscription {
 	return &bpmnruntime.TokenMessageSubscription{
 		Token:              token,
@@ -581,6 +1263,51 @@ func (st *StorageTester) TestMessageStorageWriter(s storage.Storage, _ *testing.
 			assert.NoError(t, err, "token-level message subscription should not have been deleted")
 			assert.Equal(t, message.MessageSubscription().Key, gotMsg.MessageSubscription().Key)
 		})
+	}
+}
+
+func (st *StorageTester) TestAStoredElementScopeKeepsVariablesOfItsOwn(s storage.Storage, _ *testing.T) func(t *testing.T) {
+	return func(t *testing.T) {
+		scopeWithNestedVariables := func() bpmnruntime.ElementScope {
+			scope := bpmnruntime.NewElementScope(bpmnruntime.ExecutionToken{
+				ElementInstanceKey: s.GenerateId(), ProcessInstanceKey: st.processInstance.ProcessInstance().Key,
+			})
+			scope.InputVariables = map[string]any{"order": map[string]any{"lines": []any{map[string]any{"article": "ordered"}}}}
+			scope.LocalVariables = map[string]any{"reservation": map[string]any{"state": "reserved"}}
+			return scope
+		}
+		// what a caller may do to a scope it holds: to a map and to a list among
+		// its variables, and to its variables themselves
+		changeVariablesOf := func(scope bpmnruntime.ElementScope) {
+			order := scope.InputVariables["order"].(map[string]any)
+			order["lines"].([]any)[0].(map[string]any)["article"] = "changed"
+			order["lines"].([]any)[0] = "replaced"
+			scope.LocalVariables["reservation"].(map[string]any)["state"] = "changed"
+			scope.LocalVariables["added"] = "later"
+		}
+
+		saved, expected := scopeWithNestedVariables(), scopeWithNestedVariables()
+		expected.ElementInstanceKey = saved.ElementInstanceKey
+		require.NoError(t, s.SaveElementScope(t.Context(), saved))
+		changeVariablesOf(saved)
+		stored, err := s.FindElementScope(t.Context(), saved.ElementInstanceKey)
+		require.NoError(t, err)
+		assert.Equal(t, expected, stored, "a scope is stored as it was when it was saved")
+
+		changeVariablesOf(stored)
+		stored, err = s.FindElementScope(t.Context(), saved.ElementInstanceKey)
+		require.NoError(t, err)
+		assert.Equal(t, expected, stored, "a scope which was read is the reader's own")
+
+		batched, expected := scopeWithNestedVariables(), scopeWithNestedVariables()
+		expected.ElementInstanceKey = batched.ElementInstanceKey
+		batch := s.NewBatch()
+		require.NoError(t, batch.SaveElementScope(t.Context(), batched))
+		changeVariablesOf(batched)
+		require.NoError(t, batch.Flush(t.Context()))
+		stored, err = s.FindElementScope(t.Context(), batched.ElementInstanceKey)
+		require.NoError(t, err)
+		assert.Equal(t, expected, stored, "a batch writes a scope as it was when the batch took it")
 	}
 }
 
@@ -705,6 +1432,34 @@ func (st *StorageTester) TestTokenStorageReader(s storage.Storage, _ *testing.T)
 			}
 		}
 		assert.True(t, matched, "expected to find created token among active tokens for partition")
+
+		tokens, err = s.FindRunningTokensAfter(t.Context(), token1.Key-1, 1)
+		assert.NoError(t, err)
+		assert.Len(t, tokens, 1)
+		if len(tokens) == 1 {
+			assert.Equal(t, token1.Key, tokens[0].Key)
+		}
+
+		recentActivity := time.Now().Truncate(time.Millisecond)
+		err = s.SaveFlowElementInstance(t.Context(), bpmnruntime.FlowElementInstance{
+			Key:                s.GenerateId(),
+			ProcessInstanceKey: st.processInstance.ProcessInstance().Key,
+			ElementId:          "recent-token-activity",
+			CreatedAt:          recentActivity,
+			ExecutionTokenKey:  token1.Key,
+		})
+		assert.NoError(t, err)
+
+		tokens, err = s.FindRecoverableRunningTokens(t.Context(), token1.Key-1, recentActivity.Add(-time.Second), 1)
+		assert.NoError(t, err)
+		assert.Empty(t, tokens, "recent token activity must remain inside the reconciliation grace period")
+
+		tokens, err = s.FindRecoverableRunningTokens(t.Context(), token1.Key-1, recentActivity.Add(time.Second), 1)
+		assert.NoError(t, err)
+		assert.Len(t, tokens, 1)
+		if len(tokens) == 1 {
+			assert.Equal(t, token1.Key, tokens[0].Key)
+		}
 
 		tokens, err = s.GetAllTokensForProcessInstance(t.Context(), st.processInstance.ProcessInstance().Key)
 		assert.NoError(t, err)
@@ -927,6 +1682,7 @@ func (st *StorageTester) TestIncidentStorageWriter(s storage.Storage, t *testing
 			ElementInstanceKey: r,
 			ElementId:          "test-elem",
 			ProcessInstanceKey: st.processInstance.ProcessInstance().Key,
+			Type:               bpmnruntime.IncidentTypeMaxProcessInstanceFlowNodeCountExceeded,
 			Message:            "test-message",
 			Token: bpmnruntime.ExecutionToken{
 				Key:                tok,
@@ -962,6 +1718,7 @@ func (st *StorageTester) TestIncidentStorageReader(s storage.Storage, t *testing
 			ElementInstanceKey: r,
 			ElementId:          "test-elem",
 			ProcessInstanceKey: st.processInstance.ProcessInstance().Key,
+			Type:               bpmnruntime.IncidentTypeMaxProcessInstanceFlowNodeCountExceeded,
 			Message:            "test-message",
 			CreatedAt:          time.Time{}.Local(),
 			ResolvedAt:         nil,

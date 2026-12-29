@@ -69,12 +69,6 @@ func (engine *Engine) processTimerTriggerOnToken(ctx context.Context, timer runt
 		return nil, nil, newEngineErrorf("failed to find process instance with key: %d", *timer.ProcessInstanceKey)
 	}
 
-	currentToken := timer.Token
-	tokenNode := instance.ProcessInstance().Definition.Definitions.Process.GetFlowNodeById(currentToken.ElementId)
-	if tokenNode == nil || tokenNode.GetId() == "" {
-		return nil, nil, newEngineErrorf("failed to find timer node with elementId: %s", timer.ElementId)
-	}
-
 	batch, err := engine.NewEngineBatch(ctx, instance)
 	if err != nil {
 		return nil, nil, newEngineErrorf("failed to create batch for timer %d: %s", timer.Key, err)
@@ -91,6 +85,14 @@ func (engine *Engine) processTimerTriggerOnToken(ctx context.Context, timer runt
 			batch.Clear(ctx)
 		}
 	}()
+	if err := validateExternalTriggerInstanceState(instance, fmt.Sprintf("trigger timer %d", timer.Key)); err != nil {
+		return nil, nil, err
+	}
+	currentToken := timer.Token
+	tokenNode := instance.ProcessInstance().Definition.Definitions.Process.GetFlowNodeById(currentToken.ElementId)
+	if tokenNode == nil || tokenNode.GetId() == "" {
+		return nil, nil, newEngineErrorf("failed to find timer node with elementId: %s", timer.ElementId)
+	}
 	timerRefreshed, err := engine.persistence.GetTimer(ctx, timer.Key)
 	if err != nil {
 		return nil, nil, newEngineErrorf("failed to find timer %d: %s", timer.Key, err)
@@ -112,7 +114,7 @@ func (engine *Engine) processTimerTriggerOnToken(ctx context.Context, timer runt
 			return nil, nil, fmt.Errorf("failed to handle timer event gateway transition %+v: %w", timer, err)
 		}
 		tokens = t
-		err = batch.Flush(ctx)
+		err = batch.saveTokensAndFlush(ctx, tokens)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to flush trigger timer batch %+v: %w", timer, err)
 		}
@@ -122,7 +124,6 @@ func (engine *Engine) processTimerTriggerOnToken(ctx context.Context, timer runt
 		if err != nil {
 			return nil, nil, err
 		}
-		//TODO: BUG ? Tokens are never saved
 		if timer.Token == nil {
 			return nil, nil, fmt.Errorf("timer %d does not have an associated token", timer.Key)
 		}
@@ -141,7 +142,7 @@ func (engine *Engine) processTimerTriggerOnToken(ctx context.Context, timer runt
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to handle timer transition %+v: %w", timer, err)
 		}
-		err = batch.Flush(ctx)
+		err = batch.saveTokensAndFlush(ctx, tokens)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to flush trigger timer batch %+v: %w", timer, err)
 		}
@@ -153,7 +154,7 @@ func (engine *Engine) processTimerTriggerOnToken(ctx context.Context, timer runt
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to handle timer transition %+v: %w", timer, err)
 		}
-		err = batch.Flush(ctx)
+		err = batch.saveTokensAndFlush(ctx, tokens)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to flush trigger timer batch %+v: %w", timer, err)
 		}

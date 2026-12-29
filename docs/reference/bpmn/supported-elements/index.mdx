@@ -1,9 +1,10 @@
 ---
 sidebar_position: 0
 sidebar_label: Overview
+description: "Every BPMN 2.0 event, activity and gateway at a glance, with the ones ZenBPM supports marked and linked to a page on how each one behaves."
 ---
 
-# Supported elements
+# Supported BPMN elements
 
 Elements supported by the ZenBPM engine. Green icons are supported and link to their documentation.
 
@@ -345,6 +346,23 @@ Elements supported by the ZenBPM engine. Green icons are supported and link to t
         />
       </td>
     </tr>
+    <tr>
+      <td>Terminate</td>
+      <td></td>
+      <td></td>
+      <td></td>
+      <td></td>
+      <td></td>
+      <td>
+        <a href="./events/#terminate-end-event">
+          <img
+            className="bpmn-supported"
+            src={require("!url-loader!../../assets/bpmn/events/terminate-end-event.svg").default}
+            alt="Terminate End Event"
+          />
+        </a>
+      </td>
+    </tr>
   </tbody>
 </table>
 
@@ -432,12 +450,14 @@ Unsupported events: None Intermediate Throw Event, Escalation, Conditional, Sign
         />
       </td>
       <td>
-        <img
-          className="bpmn-unsupported"
-          src={require("!url-loader!../../assets/bpmn/activities/manual-task.svg").default}
-          alt="Manual Task"
-          height="60"
-        />
+        <a href="./activities/tasks/manual-task">
+          <img
+            className="bpmn-supported"
+            src={require("!url-loader!../../assets/bpmn/activities/manual-task.svg").default}
+            alt="Manual Task"
+            height="60"
+          />
+        </a>
       </td>
       <td>
         <a href="./activities/call-activity">
@@ -473,7 +493,7 @@ Unsupported events: None Intermediate Throw Event, Escalation, Conditional, Sign
   </tbody>
 </table>
 
-Unsupported activities: Script task, Manual task
+Unsupported activities: Script task
 
 ## Activity markers
 

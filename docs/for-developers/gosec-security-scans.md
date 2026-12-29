@@ -1,3 +1,7 @@
+---
+description: "How to run the gosec security scan of ZenBPM's Go code, in normal or strict mode, read its HTML and SARIF reports, and find the results in GitHub code scanning."
+---
+
 # Gosec Security Scans
 
 ## Run Locally

@@ -11,6 +11,7 @@ type TFlowElementsContainer struct {
 	BusinessRuleTask       []TBusinessRuleTask       `xml:"businessRuleTask"`
 	SendTask               []TSendTask               `xml:"sendTask"`
 	ReceiveTask            []TReceiveTask            `xml:"receiveTask"`
+	ManualTasks            []TManualTask             `xml:"manualTask"`
 	ParallelGateway        []TParallelGateway        `xml:"parallelGateway"`
 	ExclusiveGateway       []TExclusiveGateway       `xml:"exclusiveGateway"`
 	EventBasedGateway      []TEventBasedGateway      `xml:"eventBasedGateway"`
@@ -28,6 +29,10 @@ type TFlowElementsContainer struct {
 	// unchanged afterward. Boundary events are intentionally excluded.
 	flowNodesByID     map[string]FlowNode
 	internalTasksByID map[string]InternalTask
+	// flowNodeIDCounts counts the flow nodes of the subtree per id, boundary
+	// events included: the index above holds one of several flow nodes
+	// sharing an id.
+	flowNodeIDCounts map[string]int
 }
 
 // TUnknownElement captures any XML element not explicitly handled by TFlowElementsContainer.

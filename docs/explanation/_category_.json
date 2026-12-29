@@ -3,6 +3,6 @@
   "position": 5,
   "link": {
     "type": "generated-index",
-    "description": "Detailed documentation of ZenBPM's architecture and components"
+    "description": "Background on ZenBPM: the BPM concepts it builds on, such as processes, tokens and job workers, and how its architecture fits together."
   }
 }

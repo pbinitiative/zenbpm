@@ -52,7 +52,7 @@ Message events let a process react to or produce **messages** — named payloads
 
 ## Usage in BPMN
 
-Every message event references a `bpmn:message` definition through the `messageRef` attribute of its `bpmn:messageEventDefinition`. Everything else depends on the direction: **catching** events subscribe to messages published to the engine, while **throwing** events are executed as jobs.
+Every message event carries a `bpmn:messageEventDefinition`, whose `messageRef` attribute references a `bpmn:message` definition. Catching events need it to know which message to wait for; throwing events may omit it. Everything else depends on the direction: **catching** events subscribe to messages published to the engine, while **throwing** events are executed as jobs.
 
 ### Catching message events
 
@@ -63,7 +63,7 @@ Message start, message intermediate catch, and message boundary events receive m
 | `bpmn:message`                            | `name`           | yes      | The message name. Publishers address messages by this name.                                                                                                                                        |
 | `bpmn:message` → `zenbpm:subscription`    | `correlationKey` | recommended | A literal value or a FEEL expression (prefixed with `=`) evaluated against the instance variables when the subscription is created; a published message must carry the same key to be correlated. Without it, messages are matched by name alone, so any waiting instance can consume the publish. Not used by message start events. |
 | `bpmn:messageEventDefinition`             | `messageRef`     | yes      | References the `bpmn:message` this event waits for.                                                                                                                                                |
-| `zenbpm:ioMapping` → `zenbpm:output`      | `source`, `target` | no     | Filters which payload variables are propagated to the instance. Catching events have no input side. Not applied on message start events. See [Variables](../../variable-mapping.md).                      |
+| `zenbpm:ioMapping` → `zenbpm:output`      | `source`, `target` | no     | Maps payload values to instance variables, including on message start events. Without mappings, the full payload is propagated; with mappings, only mapped values are propagated. Catching events have no input side. See [Variables](../../variable-mapping.md). |
 
 How a message reaches a catching event:
 
@@ -74,7 +74,9 @@ How a message reaches a catching event:
 
 #### Message start event
 
-Starts a new process instance whenever a matching message is published. The subscription exists at the process definition level, so no correlation key is involved — every published message with the matching name creates a fresh instance, and the full message payload becomes the instance's initial variables (output mappings are not applied on start events). Note that each published message is consumed by exactly one subscription: if several deployed processes subscribe to the same message name, one publish creates a single instance, not one per process.
+Starts a new process instance whenever a matching message is published. The subscription exists at the process definition level, so no correlation key is involved. Without output mappings, the full message payload becomes the instance's initial variables. With `zenbpm:output` mappings, expressions evaluate against the payload before instance creation and only the mapped values become initial variables; unmapped payload fields are omitted. The start-event token does not evaluate these mappings again. If mapping evaluation fails, the subscription remains available and no instance is created.
+
+Each published message is consumed by exactly one subscription: if several deployed processes subscribe to the same message name, one publish creates a single instance, not one per process.
 
 A message start event inside an [Event sub process](../activities/event-sub-process.md) works differently: its subscription is created per instance of the containing scope and **does** use a correlation key.
 
@@ -95,16 +97,19 @@ To the engine, a throwing message event **is simply a job** — its execution is
 
 | Markup                                                | Attribute          | Required | Description                                                                                                                                        |
 | ----------------------------------------------------- | ------------------ | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bpmn:messageEventDefinition`                         | `messageRef`       | yes      | Marks the event as a message event and documents which message it represents. The engine does not evaluate the referenced message — it only matters to the modeler and the worker. |
+| `bpmn:messageEventDefinition`                         | `messageRef`       | no       | The element itself is required: it marks the event as a message event. Its `messageRef` documents which message the event represents; the engine does not evaluate it — it only matters to the modeler and the worker. |
 | `zenbpm:taskDefinition`                               | `type`             | yes      | The job type. The engine creates a job of this type when the token arrives; workers subscribe to this type to receive the job.                     |
+| `zenbpm:taskDefinition`                               | `retries`, `retryBackoff` | no | Attempts and backoff of the job when its worker fails it without an error code, as for a [Service task](../activities/tasks/service-task.md#usage-in-bpmn). |
 | `zenbpm:ioMapping` → `zenbpm:input` / `zenbpm:output` | `source`, `target` | no       | Maps variables into the job and the job's result back to the process, following the same rules as activities. See [Variables](../../variable-mapping.md). |
 
 Execution flow:
 
 1. A token arrives at the event and the engine creates a job with the configured `type`; input mappings determine the variables the worker sees.
 2. A worker activates the job, sends the message, and completes the job.
-3. Output mappings propagate the worker's result following the activity rules — **without output mappings, nothing is propagated**.
+3. Output mappings propagate the worker's result following the activity rules — **without output mappings, nothing is propagated**. Their expressions can read the variables the input mappings prepared for the job, next to the worker's result.
 4. The token continues along the outgoing flow (intermediate throw event) or the path ends (message end event).
+
+The token waits at the event while the job is open. If the worker fails the job without an error code and no retries are left, an incident is raised and the token keeps waiting. A failure with an error code throws a BPMN error instead, which an [error boundary event or error event sub process](./error-events.md) of an enclosing scope can catch; uncaught, it raises an incident as well.
 
 #### Message intermediate throw event
 
@@ -112,7 +117,7 @@ Sends the message and continues: once the worker completes the job, the token mo
 
 #### Message end event
 
-Identical to the message intermediate throw event, except that the path ends once the job completes: a worker sends the message, then the token is consumed.
+Identical to the message intermediate throw event, except that the path ends once the job completes: a worker sends the message, then the token is consumed. Until then the path has not ended. Once a worker has completed the job, the process instance completes if this was the last path still running (see [End events](./index.mdx#end-events), which also lists a limitation for task handlers registered in an embedded engine). Completing the job never cancels other paths; use a [terminate end event](./index.mdx#terminate-end-event) for that.
 
 ## Related documentation
 

@@ -3,7 +3,7 @@ openapi: 3.0.0
 info:
   title: ZenBPM OpenAPI
   description: REST API for ZenBPM
-  version: 1.7.0
+  version: 1.11.0
   contact:
     name: API Support
     email: info@pbinitiative.org
@@ -13,6 +13,9 @@ info:
 
 servers:
   - url: http://localhost:8080/v1
+  - url: http://localhost:8081/v1
+  - url: http://localhost:8082/v1
+  - url: http://zenbpm.local/v1
 
 tags:
   - name: process-definition
@@ -35,17 +38,11 @@ paths:
       requestBody:
         required: true
         content:
-          application/xml:
+          application/octet-stream:
             schema:
               type: string
-              format: xml
-            example: |
-              <?xml version="1.0" encoding="UTF-8"?>
-              <definitions>
-                <decision id="loan-approval" name="Loan Approval">
-                  ...
-                </decision>
-              </definitions>
+              format: binary
+              description: DMN resource definition file (.dmn format)
       responses:
         201:
           description: Dmn resource definition deployed
@@ -63,9 +60,9 @@ paths:
                 dmnResourceDefinitionKey: 4503599627370495
         200:
           description: >
-            DMN resource definition with the same dmnResourceDefinitionId and version already exists
-            and the content is identical — deployment ignored, returns the key of the existing definition.
-            If the content differs for the same ID and version, a new version is deployed and 201 is returned instead.
+            The latest DMN resource definition with the same dmnResourceDefinitionId has identical
+            content after XML formatting normalization. No new version is created; returns the existing key.
+            A new ID or a content change creates a new version and returns 201.
           content:
             application/json:
               schema:
@@ -96,6 +93,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -139,7 +138,9 @@ paths:
           schema:
             type: string
             enum: [dmnDefinitionName, dmnResourceDefinitionId, version, key]
-          description: Sort field
+          description: >
+            Sort field. When omitted, the definitions are sorted by
+            `dmnResourceDefinitionId` ascending and, within one, by `version` descending.
         - $ref: "#/components/parameters/sortOrder"
         - name: dmnResourceDefinitionId
           in: query
@@ -195,6 +196,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -255,6 +258,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -369,6 +374,8 @@ paths:
               example:
                 code: "BAD_GATEWAY"
                 message: "Failed to redirect request to responsible node"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -434,7 +441,7 @@ paths:
           schema:
             type: string
             enum: [evaluatedAt, key]
-          description: Sort field
+          description: Sort field. When omitted, the latest evaluation comes first.
         - $ref: "#/components/parameters/sortOrder"
       responses:
         200:
@@ -498,6 +505,8 @@ paths:
               example:
                 code: "BAD_GATEWAY"
                 message: "Failed to collect data from responsible nodes"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -582,6 +591,8 @@ paths:
               example:
                 code: "BAD_GATEWAY"
                 message: "Failed to collect data from responsible node"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -589,24 +600,29 @@ paths:
     post:
       operationId: createProcessDefinition
       summary: Deploy a new process definition
+      description: >
+        A definition sent again while it is still the latest version of its process, and one which
+        carries a version tag at any time, creates no new version (see `200`), so a request answered
+        with `502` or `503`, or not answered at all, can be sent again. A definition without a version
+        tag is different once another version of the process was deployed meanwhile: sent again then,
+        it becomes the latest version once more. A definition which would be an archived one again,
+        the content of the latest version of its process while that version is archived, or the
+        content of an archived version with the version tag it carries, is refused with `409`, as
+        archiving cannot be undone: change the content, and the version tag where it carries one, to
+        deploy it as a new version. Besides a partition which cannot serve at the
+        moment, a `503` is also the answer of a node which cannot check the timer expressions of the
+        definition while those of an earlier deployment are still being evaluated; nothing was
+        deployed then.
       tags:
         - process-definition
       requestBody:
         required: true
         content:
-          multipart/form-data:
+          application/octet-stream:
             schema:
-              type: object
-              required:
-                - resource
-              properties:
-                resource:
-                  type: string
-                  format: binary
-                  description: BPMN process definition file (.bpmn format only, size limited by httpServer.maxRequestBodyBytes, 10 MiB by default)
-            encoding:
-              resource:
-                contentType: application/octet-stream, application/xml
+              type: string
+              format: binary
+              description: BPMN process definition file (.bpmn format only, size limited by httpServer.maxRequestBodyBytes, 10 MiB by default)
       responses:
         201:
           description: Process definition deployed
@@ -624,9 +640,9 @@ paths:
                 processDefinitionKey: 4503599627370498
         200:
           description: >
-            Process definition with the same BPMN process ID and version already exists
-            and the content is identical — deployment ignored, returns the key of the existing definition.
-            If the content differs for the same ID and version, a new version is deployed and 201 is returned instead.
+            The latest process definition with the same BPMN process ID has identical content after
+            XML formatting normalization. No new version is created; returns the existing key.
+            A new ID or a content change creates a new version and returns 201.
           content:
             application/json:
               schema:
@@ -648,6 +664,15 @@ paths:
               example:
                 code: "BAD_REQUEST"
                 message: "The provided BPMN file is invalid: missing required 'process' element"
+        409:
+          description: Conflict (the definition would be an archived one again)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "CONFLICT"
+                message: "process definition 4503599627370498 of this content is archived: change the content, and the version tag where it carries one, to deploy it as a new version"
         500:
           description: Internal server error
           content:
@@ -666,6 +691,8 @@ paths:
               example:
                 code: "BAD_GATEWAY"
                 message: "Failed to redirect request to responsible node"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -702,14 +729,19 @@ paths:
           schema:
             type: boolean
             default: false
-          description: If true, returns only the latest version of each process definition grouped by bpmnProcessId
+          description: If true, returns only the latest version of each process definition grouped by bpmnProcessId, archived or not (see `archivedAt`)
         - name: sortBy
           in: query
           schema:
             type: string
             enum: [name, bpmnProcessId, bpmnProcessName, version, key]
-          description: Sort field
-        - $ref: "#/components/parameters/sortOrder"
+          description: Sort field. When omitted, the newest key comes first.
+        - name: sortOrder
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+          description: Sort direction of `sortBy`; `asc` when omitted. Ignored without `sortBy`.
         - name: bpmnProcessId
           in: query
           schema:
@@ -760,6 +792,8 @@ paths:
               example:
                 code: "INTERNAL_SERVER_ERROR"
                 message: "An unexpected error occurred while retrieving process definitions"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -822,6 +856,207 @@ paths:
               example:
                 code: "INTERNAL_SERVER_ERROR"
                 message: "An unexpected error occurred while retrieving the process definition"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
+        405:
+          $ref: "#/components/responses/MethodNotAllowed"
+    delete:
+      operationId: deleteProcessDefinition
+      summary: Delete process
+      description: >
+        Deletes the process the definition belongs to: every version of it, that is every process
+        definition with its BPMN process ID. Only a process none of whose versions has a process
+        instance left in the engine storage is deleted, whatever the state of the process instance:
+        a completed or terminated process instance counts as well, until the history TTL deletes it
+        (without a TTL it is kept), and a failed one, which the TTL does not delete, until its
+        incident is resolved or it is cancelled. A process which has process instances is not
+        deleted and the request is answered with `409`. To stop a process which still has process
+        instances, archive it (`POST /process-definitions/{processDefinitionKey}/archive`).
+
+        The request first reads the versions of the process from the partitions, and deletes those it
+        finds one after another, the oldest first. A version deployed after that read is not
+        deleted, even while the request still runs. A cluster restore which replaces the partitions
+        after that read stops the request with `503`; sent again, it reads the restored versions. A process instance which starts while the request runs can
+        leave some versions deleted, or a version deleted on some partitions of the cluster only;
+        the request is then answered with `409` and can be sent again, with the key of a version
+        which is left, once that process instance is gone. An archived process starts no process
+        instance, so archiving it first rules this out.
+
+        The cluster forgets the deleted versions: content deployed again after the deletion is a new
+        version under a new key, numbered after the deleted versions, and the version tags of the
+        deleted versions take other content. While a node of the cluster runs an earlier release,
+        which cannot forget them, the request is answered with `502` (or `503` while the node is
+        still starting) and nothing is deleted. A version which a request cut short leaves on some
+        partitions stays there until the request is sent again; where it is the archived latest
+        version, its content deployed again is still refused, as that of an archived version. A
+        deployment of the process which runs while it is deleted does not deploy a deleted version
+        again: a partition refuses the key of a definition it deleted, and the deployment deploys
+        its content as a new version.
+
+        Reporting built from the change data capture of the storage keeps the definitions.
+
+        A request answered with `500`, `502` or `503`, or not answered at all, can be sent again;
+        once the process is deleted, the keys of its versions are not found.
+      tags:
+        - process-definition
+      parameters:
+        - name: processDefinitionKey
+          required: true
+          in: path
+          schema:
+            type: integer
+            format: int64
+          example: 4503599627370498
+      responses:
+        204:
+          description: Process deleted
+        400:
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "BAD_REQUEST"
+                message: "The provided processDefinitionKey is invalid"
+        404:
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "NOT_FOUND"
+                message: "No process definition found for the given key"
+        409:
+          description: Conflict (a version of the process has process instances)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "CONFLICT"
+                message: "process definition 4503599627370498 (order) has process instances"
+        500:
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "INTERNAL_SERVER_ERROR"
+                message: "An unexpected error occurred while deleting the process definition"
+        502:
+          description: Failed to redirect request to responsible node
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "BAD_GATEWAY"
+                message: "Failed to redirect request to responsible node"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
+        405:
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /process-definitions/{processDefinitionKey}/archive:
+    post:
+      operationId: archiveProcessDefinition
+      summary: Archive process
+      description: >
+        Archives the process the definition belongs to: every version of it, that is every process
+        definition with its BPMN process ID. No new process instance starts from the process any
+        more, and the running process instances of its versions are cancelled, with the process
+        instances they started. Its message and timer start events stop, a request to start a
+        process instance of it, by the key of a version or by the BPMN process ID, is answered with
+        `409`, and a call activity cannot start one either, whatever its binding: it gets an
+        incident. A call activity which found the process just before the archival may still start
+        a process instance of it, which runs on like one started a moment earlier.
+
+        A process instance of the process which a call activity of another process started is not
+        cancelled, as it is part of that process instance. A request to start a process instance
+        which the engine admitted just before the archival is answered with `201`. The process
+        instance it returns is `terminated` where the archival cancelled it before it ran; where it
+        ran first, it is returned in the state its run reached, and the archival cancels it unless it
+        has ended.
+
+        The versions keep their process instances and their history and are still listed, with
+        `archivedAt`. Once none of its process instances is left, the process can be deleted.
+        Archiving cannot be undone: content which would deploy an archived version again is refused
+        with `409`, that is the content of the latest version while it is archived, or the content of
+        an archived version with the version tag it carries. Content which differs from the latest
+        version, the content of an older version without a version tag included, is deployed as a
+        new version, which is not archived and starts process instances; archive the process again
+        to stop it too. As for any deployment, the content of the latest version, where it is not
+        archived, returns that version with `200`, and changed content with a version tag already in
+        use, by an archived version or not, is refused with `400`.
+
+        The request first reads the versions of the process from the partitions. Then it marks every
+        version archived, the oldest first, so that no version starts a process instance any more,
+        and only then cancels the process instances of each version. A version deployed after that
+        read is not archived, even while the request still runs. A cluster restore which replaces the
+        partitions after that read stops the request with `503`; sent again, it reads the restored
+        versions. A request cut short, for instance
+        as the process has many running process instances, leaves every version it marked stopped.
+        A process instance which cannot be cancelled does not stop the cancellation of the others,
+        and the request then answers with `500`. Where the cancellation fails for several versions,
+        the response has the status of the first failure, and its message names every one of them.
+        The request is idempotent: sent again, it keeps the
+        moment each version was first archived and cancels the process instances which the request
+        before did not. A request answered with `500`, `502` or `503`, or not answered at all, can
+        be sent again.
+      tags:
+        - process-definition
+      parameters:
+        - name: processDefinitionKey
+          required: true
+          in: path
+          schema:
+            type: integer
+            format: int64
+          example: 4503599627370498
+      responses:
+        204:
+          description: Process archived
+        400:
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "BAD_REQUEST"
+                message: "The provided processDefinitionKey is invalid"
+        404:
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "NOT_FOUND"
+                message: "No process definition found for the given key"
+        500:
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "INTERNAL_SERVER_ERROR"
+                message: "An unexpected error occurred while archiving the process definition"
+        502:
+          description: Failed to redirect request to responsible node
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "BAD_GATEWAY"
+                message: "Failed to redirect request to responsible node"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -900,6 +1135,8 @@ paths:
               example:
                 code: "BAD_GATEWAY"
                 message: "Failed to redirect request to responsible node"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -958,13 +1195,16 @@ paths:
           schema:
             type: string
             enum: [name, bpmnProcessId, version, instanceCount, incidentCount]
-          description: Sort field
+          description: >
+            Sort field. `incidentCount` sorts by `instanceCounts.withIncident`, the number
+            of process instances with an unresolved incident, not by the number of their
+            incidents. When omitted, the newest key comes first.
         - name: sortOrder
           in: query
           schema:
             type: string
             enum: [asc, desc]
-          description: Sort direction
+          description: Sort direction of `sortBy`; `asc` when omitted. Ignored without `sortBy`.
       responses:
         200:
           description: Process definition statistics
@@ -1032,6 +1272,8 @@ paths:
               example:
                 code: "BAD_GATEWAY"
                 message: "Failed to redirect request to responsible node"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -1039,6 +1281,13 @@ paths:
     post:
       operationId: createProcessInstance
       summary: Create a new process instance
+      description: >
+        Starts a process instance and runs it until it waits or ends. A process instance which the
+        engine admitted just before its process was archived
+        (`POST /process-definitions/{processDefinitionKey}/archive`) is created and answered with
+        `201`. It is returned `terminated` where the archival cancelled it before it ran; where it
+        ran first, it is returned in the state its run reached, and the archival cancels it unless it
+        has ended.
       tags:
         - process-instance
       requestBody:
@@ -1083,6 +1332,8 @@ paths:
                 processDefinitionKey: 4503599627370498
                 createdAt: "2025-08-22T14:30:25Z"
                 state: "active"
+                version: 1
+                versionTag: "initial-release"
                 variables:
                   customerId: "customer-456"
                   amount: 1000
@@ -1099,6 +1350,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        409:
+          description: Conflict (the process definition is archived; started by the BPMN process ID, every version of the process is)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "CONFLICT"
+                message: "process definition 4503599627370498 (order, version 2) is archived: no new instance starts from it"
         500:
           description: Internal server error
           content:
@@ -1111,6 +1371,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -1171,7 +1433,9 @@ paths:
           schema:
             type: string
             enum: [createdAt, key, state, businessKey, bpmnProcessId]
-          description: Sort field (applies globally across partitions)
+          description: >
+            Sort field (applies globally across partitions). When omitted, the latest
+            created instance comes first.
         - $ref: "#/components/parameters/sortOrder"
         - name: createdFrom
           in: query
@@ -1215,6 +1479,8 @@ paths:
                       - key: 4503599627370501
                         processDefinitionKey: 4503599627370498
                         bpmnProcessId: "loan-application"
+                        version: 1
+                        versionTag: "initial-release"
                         createdAt: "2025-08-22T14:30:25Z"
                         state: "active"
                         incidentCount: 1
@@ -1225,6 +1491,8 @@ paths:
                       - key: 4503599627370505
                         processDefinitionKey: 4503599627370498
                         bpmnProcessId: "loan-application"
+                        version: 1
+                        versionTag: "initial-release"
                         createdAt: "2025-08-22T15:10:12Z"
                         state: "active"
                         incidentCount: 0
@@ -1238,6 +1506,8 @@ paths:
                       - key: 9007199254740992
                         processDefinitionKey: 4503599627370498
                         bpmnProcessId: "loan-application"
+                        version: 1
+                        versionTag: "initial-release"
                         createdAt: "2025-08-22T15:45:33Z"
                         state: "active"
                         incidentCount: 2
@@ -1267,6 +1537,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -1294,6 +1566,8 @@ paths:
               example:
                 key: 4503599627370501
                 processDefinitionKey: 4503599627370498
+                version: 1
+                versionTag: "initial-release"
                 createdAt: "2025-08-22T14:30:25Z"
                 state: "active"
                 variables:
@@ -1321,6 +1595,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -1388,6 +1664,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -1448,6 +1726,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -1489,7 +1769,9 @@ paths:
           schema:
             type: string
             enum: [key, state]
-          description: Sort field (applies globally across partitions)
+          description: >
+            Sort field (applies globally across partitions). When omitted, the latest
+            created instance comes first.
         - $ref: "#/components/parameters/sortOrder"
         - name: state
           in: query
@@ -1511,6 +1793,8 @@ paths:
                     items:
                       - key: 4503599627370501
                         processDefinitionKey: 4503599627370498
+                        version: 1
+                        versionTag: "initial-release"
                         createdAt: "2025-08-22T14:30:25Z"
                         state: "active"
                         incidentCount: 1
@@ -1520,6 +1804,8 @@ paths:
                           applicationDate: "2025-08-22"
                       - key: 4503599627370505
                         processDefinitionKey: 4503599627370498
+                        version: 1
+                        versionTag: "initial-release"
                         createdAt: "2025-08-22T15:10:12Z"
                         state: "active"
                         incidentCount: 0
@@ -1532,6 +1818,8 @@ paths:
                     items:
                       - key: 9007199254740992
                         processDefinitionKey: 4503599627370498
+                        version: 1
+                        versionTag: "initial-release"
                         createdAt: "2025-08-22T15:45:33Z"
                         state: "active"
                         incidentCount: 2
@@ -1561,6 +1849,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -1568,6 +1858,9 @@ paths:
     post:
       operationId: cancelProcessInstance
       summary: Cancels a process instance
+      description: >
+        Cancels a root process instance which is active, failed (held by an incident), or ready, that
+        is started but not run yet, together with the process instances it started.
       tags:
         - process-instance
       parameters:
@@ -1611,6 +1904,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -1701,6 +1996,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -1742,12 +2039,13 @@ paths:
           schema:
             type: string
             enum: [createdAt]
+          description: Sort field. When omitted, the latest created element comes first.
         - name: sortOrder
           in: query
           schema:
             type: string
             enum: [asc, desc]
-          description: Sort direction
+          description: Sort direction of `sortBy`; `asc` when omitted. Ignored without `sortBy`.
       responses:
         200:
           description: List of activities
@@ -1794,6 +2092,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -1886,6 +2186,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -1921,6 +2223,7 @@ paths:
           in: query
           schema:
             $ref: "#/components/schemas/EventSubscriptionState"
+          description: Filter by state (omit to list subscriptions in every state)
       responses:
         200:
           description: List of message subscriptions
@@ -1946,6 +2249,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -1981,6 +2286,7 @@ paths:
           in: query
           schema:
             $ref: "#/components/schemas/EventSubscriptionState"
+          description: Filter by state (omit to list subscriptions in every state)
       responses:
         200:
           description: List of timer subscriptions
@@ -2006,6 +2312,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -2041,6 +2349,7 @@ paths:
           in: query
           schema:
             $ref: "#/components/schemas/EventSubscriptionState"
+          description: Filter by state (omit to list subscriptions in every state)
       responses:
         200:
           description: List of error subscriptions
@@ -2066,6 +2375,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -2127,6 +2438,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -2186,13 +2499,13 @@ paths:
           schema:
             type: string
             enum: [createdAt, key, type, state]
-          description: Sort field
+          description: Sort field. When omitted, the newest key comes first.
         - name: sortOrder
           in: query
           schema:
             type: string
             enum: [asc, desc]
-          description: Sort direction
+          description: Sort direction of `sortBy`; `asc` when omitted. Ignored without `sortBy`.
       responses:
         200:
           description: List of jobs on partitions
@@ -2250,6 +2563,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -2305,6 +2620,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
 
@@ -2362,6 +2679,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -2375,6 +2694,13 @@ paths:
       tags:
         - job
       summary: Complete a job
+      description: |
+        Completes the job with the given output variables and moves its token on.
+
+        The request is idempotent: a job which is already completed is answered with `201` again,
+        and its process instance is moved on if an earlier completion left it behind. A job which
+        was terminated (its instance cancelled, an interrupting boundary event) or failed with an
+        incident no longer waits for a worker and is answered with `409`; nothing is changed.
       parameters:
         - name: jobKey
           in: path
@@ -2400,7 +2726,7 @@ paths:
                 processedAt: "2025-08-22T15:15:30Z"
       responses:
         201:
-          description: Job completed
+          description: Job completed, or already completed before
         400:
           description: Bad request
           content:
@@ -2409,6 +2735,12 @@ paths:
                 $ref: "#/components/schemas/Error"
         404:
           description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        409:
+          description: The job no longer waits for a worker (terminated or failed)
           content:
             application/json:
               schema:
@@ -2425,6 +2757,111 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
+        405:
+          $ref: "#/components/responses/MethodNotAllowed"
+        413:
+          $ref: "#/components/responses/PayloadTooLarge"
+        415:
+          $ref: "#/components/responses/UnsupportedMediaType"
+
+  /jobs/{jobKey}/extend-lock:
+    post:
+      operationId: extendJobLock
+      tags:
+        - job
+      summary: Extend the lock of a job delivered over the gRPC job stream
+      description: |
+        Moves the lock deadline of a job to now plus `lockDuration` (absent: the lock duration of the
+        subscription the job was delivered under, capped by `jobManager.maxLockDurationMs`) and answers
+        the new deadline. `clientId` is the client id of the job stream the job was delivered to; a job
+        which is not locked at the moment (the lock lapsed, the job was completed or failed) or which is
+        locked for a different client answers 409, and the job itself is left untouched. With
+        `deliveryToken` only the lock of that delivery is extended: a lock the job holds for another
+        delivery, as after this delivery's lock lapsed and the job came back to the same client, answers
+        409 too. It exists for workers which receive jobs over the stream but send their commands over
+        REST. Jobs fetched through `GET /jobs` hold no lock and cannot extend one.
+      parameters:
+        - name: jobKey
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+          example: 4503599627370540
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - clientId
+              properties:
+                clientId:
+                  type: string
+                  description: The client id of the job stream the job was delivered to.
+                deliveryToken:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                  description: The `delivery_token` of the delivery whose lock to extend. Absent, the lock the client holds on the job is extended, whichever delivery it belongs to.
+                lockDuration:
+                  type: string
+                  description: ISO-8601 duration to lock the job for, counted from now. Absent means the subscription's lock duration.
+                  example: PT5M
+            example:
+              clientId: "order-worker-1"
+              lockDuration: "PT5M"
+      responses:
+        200:
+          description: Lock extended
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - lockUntil
+                properties:
+                  lockUntil:
+                    type: string
+                    format: date-time
+                    description: When the extended lock lapses, on the clock of the partition leader.
+              example:
+                lockUntil: "2025-08-22T15:20:30Z"
+        400:
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        404:
+          description: Job not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        409:
+          description: The lock is not held or is held by another client
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        500:
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        502:
+          description: Failed to redirect request to responsible node
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -2438,6 +2875,40 @@ paths:
       tags:
         - job
       summary: Fail a job
+      description: |
+        Reports that a worker could not finish the job.
+
+        With an `errorCode` the failure is a BPMN error: a matching error boundary event or error
+        event sub-process takes over, otherwise the job fails with an incident. Retries are neither
+        consulted nor spent, and the `variables` are handed to the catching event.
+
+        Without an `errorCode` one attempt of the job is spent. While retries remain, the job stays
+        `active`, no incident is created, and the job is handed out again once `retryBackoff` has
+        passed (see `retryAt` on the job); the `variables` of such a failure are dropped. When none
+        remain, the job fails, keeps the `variables` as its output variables, and an incident naming
+        the attempts is created.
+
+        `retries` and `retryBackoff` are validated in every request, and a request with an invalid
+        value is refused with `400` even when it carries an `errorCode`, which then ignores them.
+
+        A request naming the `deliveryToken` it belongs to is recorded once: repeated after a
+        timeout, or arriving after the job was handed out again, it changes nothing and is answered
+        with `204` like the first, whatever it carries. One exception: a failure with an `errorCode`
+        which raised an incident leaves no entry in the failure history, so once that incident was
+        resolved and the failure of a later delivery was recorded, its repeat is refused with `409`.
+        A request for a delivery which another delivery superseded before its failure was recorded -
+        its lock lapsed or the leader changed, and the job was handed out again - changes nothing
+        and is refused with `409`: the newer delivery decides. A token which was never handed out is refused with `400`. Without
+        `deliveryToken` the request is not idempotent: every failure without an `errorCode` the engine
+        receives spends an attempt, also one for a job waiting out its backoff; a client which repeats
+        a request after a timeout may spend two, and one repeated after the first exhausted the
+        retries is answered with `409`, like a failure of a job which was completed or terminated.
+
+        A job delivered over the gRPC job stream stays locked for the stream's client until that
+        client reports it or the lock lapses. A worker which receives jobs over the stream but sends
+        its commands over REST names its stream's `clientId`, as on `extendJobLock`, so that its
+        failure releases the lock and `retryBackoff` is honoured; without `clientId` the lock stands,
+        and the job is handed out again only once the lock has lapsed, whatever `retryBackoff` says.
       parameters:
         - name: jobKey
           in: path
@@ -2453,19 +2924,53 @@ paths:
             schema:
               type: object
               properties:
+                clientId:
+                  type: string
+                  description: The client id of the job stream the job was delivered to, whose lock the failure releases. Absent, a lock held on the job stands until it lapses.
+                deliveryToken:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                  description: The delivery the failure belongs to - the `delivery_token` of the delivery over the job stream, taken from that delivery. A repeat of a recorded failure changes nothing, a failure of a superseded delivery is refused with `409`, and a token never handed out with `400`. Absent, every failure counts; a worker which never received the job over the stream sends none.
                 errorCode:
                   type: string
-                  description: The error code against which an error catch event is matched.
+                  description: The error code against which an error catch event is matched. Absent or empty, the failure spends one of the job's retries.
+                message:
+                  type: string
+                  description: Why the job failed. Kept as `lastFailureMessage` on the job and, once the retries are exhausted, part of the incident message.
+                retries:
+                  type: integer
+                  format: int32
+                  minimum: 0
+                  description: Retries remaining after this failure. Absent means one less than now; a value above `jobs.maxRetries` is capped. Validated but otherwise ignored with an `errorCode`.
+                retryBackoff:
+                  type: string
+                  description: ISO-8601 duration (for example `PT10S`) the job waits before it is handed out again. Absent means the `retryBackoff` of the task definition, else `jobs.defaultRetryBackoff`; `PT0S` means at once. Capped by `jobs.maxRetryBackoff`. Validated but otherwise ignored with an `errorCode`.
+                  example: PT10S
                 variables:
                   type: object
                   nullable: true
-            example:
-              errorCode: "123-456-789"
-              variables:
-                transactionId: "tx-789-xyz"
+            examples:
+              bpmnError:
+                summary: A BPMN error caught by an error event
+                value:
+                  errorCode: "123-456-789"
+                  variables:
+                    transactionId: "tx-789-xyz"
+              retry:
+                summary: A technical failure to retry in ten seconds
+                value:
+                  message: "java.net.ConnectException: payment service unavailable"
+                  retryBackoff: "PT10S"
+              retryOfAStreamDeliveredJob:
+                summary: The same for a job delivered over the gRPC job stream
+                value:
+                  clientId: "order-worker-1"
+                  message: "java.net.ConnectException: payment service unavailable"
+                  retryBackoff: "PT10S"
       responses:
         204:
-          description: The job is failed.
+          description: The job is failed, or left active for another attempt.
         400:
           description: Bad request
           content:
@@ -2474,6 +2979,12 @@ paths:
                 $ref: "#/components/schemas/Error"
         404:
           description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        409:
+          description: The job no longer waits for a worker (completed, terminated or already failed), or no longer for the delivery `deliveryToken` names, because it was handed out again after it
           content:
             application/json:
               schema:
@@ -2490,12 +3001,191 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
           $ref: "#/components/responses/PayloadTooLarge"
         415:
           $ref: "#/components/responses/UnsupportedMediaType"
+
+  /jobs/{jobKey}/retries:
+    post:
+      operationId: updateJobRetries
+      tags:
+        - job
+      summary: Set the remaining retries of a job
+      description: |
+        Sets the remaining retries of an `active` or `failed` job and when it is handed out next. An
+        absent `retryAt` makes a job waiting out a backoff deliverable at once. The incident of a
+        `failed` job stays open: resolving it then keeps the retries set here instead of restoring
+        the retries of the task definition, and a `retryAt` still ahead keeps the job from its
+        workers until then. To set the retries of a failed job and resolve its incident in one
+        request, give them to `POST /v1/incidents/{incidentKey}/resolve` instead.
+      parameters:
+        - name: jobKey
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+          example: 4503599627370540
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - retries
+              properties:
+                retries:
+                  type: integer
+                  format: int32
+                  minimum: 1
+                  description: Retries the job has from now on, at most `jobs.maxRetries`.
+                retryAt:
+                  type: string
+                  format: date-time
+                  description: When the job is handed out next. Absent, or in the past, means at once; later than now plus `jobs.maxRetryBackoff` is refused.
+            example:
+              retries: 3
+      responses:
+        204:
+          description: Retries updated
+        400:
+          description: Retries below 1 or above jobs.maxRetries, or a retryAt later than now plus jobs.maxRetryBackoff
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        404:
+          description: Job not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        409:
+          description: The job no longer waits for a worker or an operator (completed or terminated)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        500:
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        502:
+          description: Failed to redirect request to responsible node
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
+        405:
+          $ref: "#/components/responses/MethodNotAllowed"
+        413:
+          $ref: "#/components/responses/PayloadTooLarge"
+        415:
+          $ref: "#/components/responses/UnsupportedMediaType"
+
+  /jobs/{jobKey}/failures:
+    get:
+      operationId: getJobFailures
+      tags:
+        - job
+      summary: List the failures of a job
+      description: |
+        Lists the failures without an error code a worker reported for the job, newest first: the
+        attempt, when it failed, why, and when the job was handed out again. The failure which
+        exhausted the retries carries the key of the incident it created. Failures with an error
+        code are BPMN errors and are not listed.
+      parameters:
+        - name: jobKey
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+          example: 4503599627370540
+        - name: page
+          in: query
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            default: 1
+          description: Page number (1-based indexing)
+          example: 1
+        - name: size
+          in: query
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 1000
+            default: 10
+          description: Number of items per page (max 1000)
+          example: 10
+      responses:
+        200:
+          description: Failures of the job, newest first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobFailurePage"
+              example:
+                items:
+                  - key: 4503599627370560
+                    jobKey: 4503599627370540
+                    processInstanceKey: 4503599627370501
+                    attempt: 2
+                    failedAt: "2025-08-22T15:11:40Z"
+                    retryAt: "2025-08-22T15:12:40Z"
+                    message: "payment service unavailable"
+                  - key: 4503599627370555
+                    jobKey: 4503599627370540
+                    processInstanceKey: 4503599627370501
+                    attempt: 1
+                    failedAt: "2025-08-22T15:11:20Z"
+                    retryAt: "2025-08-22T15:11:30Z"
+                    message: "payment service unavailable"
+                page: 1
+                size: 10
+                count: 2
+                totalCount: 2
+        400:
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        404:
+          description: Job not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        500:
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        502:
+          description: Failed to collect data from responsible node
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
+        405:
+          $ref: "#/components/responses/MethodNotAllowed"
 
   /messages:
     post:
@@ -2566,6 +3256,8 @@ paths:
               example:
                 code: "CLUSTER_ERROR"
                 message: "Failed to redirect request to responsible node"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -2579,6 +3271,20 @@ paths:
       tags:
         - incident
       summary: Resolve an incident
+      description: |
+        Resolves an incident and continues the execution it stopped. The job the incident leaves
+        waiting, if any, starts a fresh series of attempts with the retries of its task definition,
+        evaluated again, and is handed out at once. Retries set for the job since its last series
+        ended, with `POST /v1/jobs/{jobKey}/retries`, are kept instead, together with their `retryAt`.
+
+        The body is optional. With `retries` the job gets these retries, and with `retryAt` it is
+        not handed out before then, in the same transaction that resolves the incident: either both
+        happen or neither does. The retries of the task definition are not evaluated then, so this is
+        also the way out when they no longer evaluate (`409`). `retries` and `retryAt` are checked as
+        `POST /v1/jobs/{jobKey}/retries` checks them. Retries given for an incident which leaves no
+        job waiting, such as one of an expression, are refused with `400`; a job whose incident it
+        did not raise itself, such as one of a boundary event, keeps them as that endpoint would set
+        them.
       parameters:
         - name: incidentKey
           in: path
@@ -2587,17 +3293,55 @@ paths:
             type: integer
             format: int64
           example: 4503599627370530
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                retries:
+                  type: integer
+                  format: int32
+                  minimum: 1
+                  description: Retries the job the incident leaves waiting has from now on, at most `jobs.maxRetries`. Absent, the resolution restores them from the task definition, unless retries were set for the job since its last series ended.
+                retryAt:
+                  type: string
+                  format: date-time
+                  description: When that job is handed out next; only together with `retries`. Absent, or in the past, means at once; later than now plus `jobs.maxRetryBackoff` is refused.
+            example:
+              retries: 3
       responses:
         201:
           description: Incident resolved
         400:
-          description: Bad request
+          description: >-
+            Bad request: `retryAt` without `retries`, retries below 1 or above `jobs.maxRetries`, a
+            `retryAt` later than now plus `jobs.maxRetryBackoff`, or retries for an incident which
+            leaves no job waiting. Nothing is changed.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         404:
           description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        409:
+          description: >-
+            Nothing is changed, because the resolution conflicts with the state of the incident or
+            its job. The incident is resolved already, by another request or by an earlier attempt of
+            this one whose answer was lost; retries in the body are not applied then. Or `retries`
+            were given for a job which no longer waits (completed or terminated). Or the `retries`
+            expression of the job the incident leaves waiting no longer evaluates; the message names
+            the error and the way out: correct the variables the expression reads and repeat the
+            resolution, or repeat it with the job's `retries` in the body. Or the input mappings of
+            the incident's element no longer evaluate: correct the variables they read and repeat
+            the resolution. Or the incident is on the timer start event of an event sub process and
+            the FEEL expression of its timer still does not evaluate: correct the variables of the
+            process instance the message names and repeat the resolution.
           content:
             application/json:
               schema:
@@ -2614,8 +3358,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
+        413:
+          $ref: "#/components/responses/PayloadTooLarge"
+        415:
+          $ref: "#/components/responses/UnsupportedMediaType"
 
   /modify/start-process-instance:
     post:
@@ -2671,6 +3421,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        409:
+          description: Conflict (the process definition is archived)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         500:
           description: Internal server error
           content:
@@ -2683,6 +3439,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -2761,6 +3519,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        503:
+          $ref: "#/components/responses/ServiceUnavailable"
         405:
           $ref: "#/components/responses/MethodNotAllowed"
         413:
@@ -2845,6 +3605,26 @@ components:
           example:
             code: "PAYLOAD_TOO_LARGE"
             message: "http: request body too large"
+    ServiceUnavailable:
+      description: |
+        A partition the request needs cannot serve it at the moment: the node or the cluster is still
+        starting, the partition has no leader or is changing it, or the node serving it cannot be
+        reached. The condition passes; repeat the request later.
+
+        A `503` to a request which changes something does not say that nothing was changed: the change
+        may have been applied before the partition became unavailable. Whether the request can be
+        repeated safely is what the description of the operation says about a request whose outcome is
+        unknown, as after a timeout; where it does not say the request is idempotent, check its effect
+        before repeating it. Not finding the effect does not prove that the request had none: a read
+        may be answered by a node which has not applied the change yet, and the change may still be
+        applied after the read.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            code: "UNAVAILABLE"
+            message: "no partition available to get read only database"
     UnsupportedMediaType:
       description: The request body content type is not supported by the operation.
       content:
@@ -2935,10 +3715,9 @@ components:
           items:
             $ref: "#/components/schemas/EvaluatedDecision"
         decisionOutput:
-          type: string
-          format: json
+          nullable: true
           x-go-type: json.RawMessage
-          description: Final output of the requested decision
+          description: Final output of the requested decision, any JSON value including null
     EvaluatedDecision:
       type: object
       properties:
@@ -2975,7 +3754,8 @@ components:
         inputExpression:
           type: string
         inputValue:
-          description: The evaluated input value (any type)
+          nullable: true
+          description: The evaluated input value, any JSON value including null
     EvaluatedOutput:
       type: object
       properties:
@@ -2984,7 +3764,8 @@ components:
         outputName:
           type: string
         outputValue:
-          description: The output value (any type)
+          nullable: true
+          description: The output value, any JSON value including null
     MatchedRule:
       type: object
       properties:
@@ -3214,6 +3995,15 @@ components:
         bpmnProcessName:
           type: string
           description: Process name from BPMN
+        versionTag:
+          type: string
+          description: Optional process version tag from `zenbpm:versionTag`
+        archivedAt:
+          type: string
+          format: date-time
+          description: >
+            When the process definition was archived (`POST /process-definitions/{processDefinitionKey}/archive`);
+            absent while it is not. No new process instance starts from an archived process definition.
     ProcessDefinitionDetail:
       type: object
       required:
@@ -3388,6 +4178,7 @@ components:
       required:
         - key
         - processDefinitionKey
+        - version
         - createdAt
         - state
         - variables
@@ -3400,6 +4191,10 @@ components:
           type: integer
           format: int64
         bpmnProcessId:
+          type: string
+        version:
+          type: integer
+        versionTag:
           type: string
         businessKey:
           type: string
@@ -3634,6 +4429,7 @@ components:
         - key
         - elementId
         - type
+        - elementType
         - processInstanceKey
         - elementInstanceKey
         - state
@@ -3647,6 +4443,19 @@ components:
           type: string
         type:
           type: string
+          description: Configurable worker-routing type
+        elementType:
+          type: string
+          description: >
+            BPMN element type of the element the job belongs to. The job of an execution listener
+            carries the type of the listener's element, such as `START_EVENT` or `SERVICE_TASK`;
+            `listenerEventType` tells it from the element's own job.
+        listenerEventType:
+          type: string
+          enum: [start, end]
+          description: >
+            The event type of the execution listener whose job this is: `start` before the
+            element's own work, `end` after it. Absent for the job of an element.
         processInstanceKey:
           type: integer
           format: int64
@@ -3661,6 +4470,11 @@ components:
         inputVariables:
           type: object
           description: Variables provided to the job at creation/activation time (from BPMN input mappings)
+        taskHeaders:
+          type: object
+          additionalProperties:
+            type: string
+          description: Static key/value task headers configured on the BPMN element (zenbpm:taskHeaders)
         outputVariables:
           type: object
           description: Output variables set on job completion or failure (full output before mapping)
@@ -3669,7 +4483,77 @@ components:
           description: Assignee (user assigned to this job)
         retries:
           type: integer
-          description: Remaining retries
+          format: int32
+          description: "Attempts left: failures without an error code the job may still report; the one which leaves none creates an incident."
+        attempts:
+          type: integer
+          format: int32
+          description: Failures without an error code since the job was created or its last incident was resolved.
+        retryAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Before this moment an `active` job is not handed out, because it waits out a retry backoff. A job which ended during its backoff keeps the value.
+        lastFailureMessage:
+          type: string
+          nullable: true
+          description: Message of the latest failure without an error code.
+        retryBackoff:
+          type: string
+          nullable: true
+          description: Backoff policy of the task definition, fixed when the job was created (`PT10S,PT1M`); absent means `jobs.defaultRetryBackoff` applies.
+        deliveryToken:
+          type: integer
+          format: int64
+          description: Token of the latest delivery of the job over the job stream, raised with every delivery; `0` while it was never handed out. For inspection, the read may lag behind; a worker takes the token of its failure from its delivery.
+    JobFailurePage:
+      type: object
+      allOf:
+        - type: object
+          required:
+            - items
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/JobFailure"
+        - $ref: "#/components/schemas/PageMetadata"
+    JobFailure:
+      type: object
+      required:
+        - key
+        - jobKey
+        - processInstanceKey
+        - attempt
+        - failedAt
+        - message
+      properties:
+        key:
+          type: integer
+          format: int64
+        jobKey:
+          type: integer
+          format: int64
+        processInstanceKey:
+          type: integer
+          format: int64
+        attempt:
+          type: integer
+          format: int32
+          description: 1-based number of the failure within the job's series of attempts.
+        failedAt:
+          type: string
+          format: date-time
+        retryAt:
+          type: string
+          format: date-time
+          description: When the job was handed out again; absent when that was at once or this failure exhausted the retries.
+        message:
+          type: string
+        incidentKey:
+          type: integer
+          format: int64
+          description: The incident this failure created because it exhausted the retries.
     JobState:
       type: string
       enum:
@@ -3802,6 +4686,10 @@ components:
         executionToken:
           type: integer
           format: int64
+        jobKey:
+          type: integer
+          format: int64
+          description: The job the incident was created for; absent for incidents without a job.
     Error:
       type: object
       required:
@@ -3822,4 +4710,4 @@ components:
       schema:
         type: string
         enum: [asc, desc]
-      description: Sort direction
+      description: Sort direction of `sortBy`; `desc` when omitted. Ignored without `sortBy`.

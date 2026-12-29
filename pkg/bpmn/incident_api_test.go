@@ -62,6 +62,14 @@ func TestExclusiveGatewayWithExpressionsNoOutgoingResolvesIncident(t *testing.T)
 	incidents, err := bpmnEngine.persistence.FindIncidentsByProcessInstanceKey(t.Context(), instance.ProcessInstance().Key)
 	assert.NoError(t, err)
 	assert.Equal(t, 1, len(incidents))
+	assert.Equal(t, runtime.IncidentTypeUnspecified, incidents[0].Type)
+
+	// artificially raise the instance's flow node counter to verify unrelated resolution keeps it
+	for range 3 {
+		require.NoError(t, store.IncrementFlowNodeCount(t.Context(), instance.ProcessInstance().Key))
+	}
+	countBeforeResolution, err := store.GetFlowNodeCount(t.Context(), instance.ProcessInstance().Key)
+	require.NoError(t, err)
 
 	// now fix the variable
 	pi := store.ProcessInstances[instance.ProcessInstance().Key]
@@ -77,6 +85,11 @@ func TestExclusiveGatewayWithExpressionsNoOutgoingResolvesIncident(t *testing.T)
 	incident, err := bpmnEngine.persistence.FindIncidentByKey(t.Context(), incidents[0].Key)
 	assert.NoError(t, err)
 	assert.NotEmpty(t, incident.ResolvedAt)
+
+	count, err := store.GetFlowNodeCount(t.Context(), instance.ProcessInstance().Key)
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, count, countBeforeResolution,
+		"resolving an unrelated incident must not reset the flow node counter")
 
 }
 
@@ -97,7 +110,7 @@ func TestResolveJobIncidentReevaluatesInputMappingsWithCurrentProcessVariables(t
 	require.Len(t, jobs, 1)
 	require.Equal(t, "original", jobs[0].InputVariables["workerValue"])
 
-	require.NoError(t, engine.JobFailByKey(t.Context(), jobs[0].Key, "expected incident", nil, nil))
+	require.NoError(t, engine.JobFailByKey(t.Context(), jobs[0].Key, "expected incident", nil, nil, nil, nil, nil))
 	incidents, err := store.FindIncidentsByProcessInstanceKey(t.Context(), instance.ProcessInstance().Key)
 	require.NoError(t, err)
 	require.Len(t, incidents, 1)
@@ -142,6 +155,34 @@ func TestResolveJobIncidentReevaluatesInputMappingsWithCurrentProcessVariables(t
 	assert.Equal(t, runtime.ActivityStateCompleted, completedInstance.ProcessInstance().State)
 }
 
+func TestResolveJobIncidentIsRefusedWhileTheInputMappingsOfItsTaskDoNotEvaluate(t *testing.T) {
+	store := inmemory.NewStorage()
+	engine := NewEngine(EngineWithStorage(store))
+	process, err := engine.LoadFromFile(t.Context(), "./test-cases/incident-job-input-refresh.bpmn")
+	require.NoError(t, err)
+	instance, err := engine.CreateInstanceByKey(t.Context(), process.Key, map[string]any{"sourceValue": "original"})
+	require.NoError(t, err)
+	instanceKey := instance.ProcessInstance().Key
+	job := requireSinglePendingJob(t, store, instanceKey)
+	require.NoError(t, engine.JobFailByKey(t.Context(), job.Key, "expected incident", nil, nil, nil, nil, nil))
+	incident := singleIncident(t, store, instanceKey)
+	feel := &failingFeelRuntime{FeelRuntime: engine.feelRuntime}
+	engine.feelRuntime = feel
+
+	feel.fails.Store(true)
+	err = engine.ResolveIncident(t.Context(), incident.Key)
+
+	require.ErrorIs(t, err, ErrIncidentNotResolvable, "the job would be handed out without the variables of its task")
+	assert.ErrorContains(t, err, "failed to evaluate the input mappings of SERVICE_TASK retry-task")
+	assert.ErrorContains(t, err, "correct the variables they read and resolve the incident again")
+	assert.Nil(t, singleIncident(t, store, instanceKey).ResolvedAt, "the incident stays open")
+	assert.Equal(t, runtime.ActivityStateFailed, reloadJob(t, store, job.Key).State, "the job is not handed out")
+
+	feel.fails.Store(false)
+	require.NoError(t, engine.ResolveIncident(t.Context(), incident.Key))
+	assert.Equal(t, runtime.ActivityStateActive, reloadJob(t, store, job.Key).State)
+}
+
 func TestResolveMultiInstanceJobIncidentPreservesIterationVariable(t *testing.T) {
 	store := inmemory.NewStorage()
 	engine := NewEngine(EngineWithStorage(store))
@@ -161,7 +202,7 @@ func TestResolveMultiInstanceJobIncidentPreservesIterationVariable(t *testing.T)
 	}, time.Second, 10*time.Millisecond)
 	require.Equal(t, "first", jobs[0].InputVariables["testElementInput"])
 
-	require.NoError(t, engine.JobFailByKey(t.Context(), jobs[0].Key, "expected incident", nil, nil))
+	require.NoError(t, engine.JobFailByKey(t.Context(), jobs[0].Key, "expected incident", nil, nil, nil, nil, nil))
 	incidents, err := store.FindIncidentsByProcessInstanceKey(t.Context(), jobs[0].ProcessInstanceKey)
 	require.NoError(t, err)
 	require.Len(t, incidents, 1)
@@ -220,7 +261,7 @@ func TestResolveMultiInstanceJobIncidentReevaluatesMappingFromOriginalIterationV
 	}, time.Second, 10*time.Millisecond)
 	require.Equal(t, "first-mapped", jobs[0].InputVariables["item"])
 
-	require.NoError(t, engine.JobFailByKey(t.Context(), jobs[0].Key, "expected incident", nil, nil))
+	require.NoError(t, engine.JobFailByKey(t.Context(), jobs[0].Key, "expected incident", nil, nil, nil, nil, nil))
 	incidents, err := store.FindIncidentsByProcessInstanceKey(t.Context(), jobs[0].ProcessInstanceKey)
 	require.NoError(t, err)
 	require.Len(t, incidents, 1)

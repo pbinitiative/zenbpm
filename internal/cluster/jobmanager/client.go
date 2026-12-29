@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/pbinitiative/zenbpm/internal/cluster/client"
 	"github.com/pbinitiative/zenbpm/internal/cluster/proto"
 	"github.com/pbinitiative/zenbpm/internal/cluster/state"
+	"github.com/pbinitiative/zenbpm/internal/cluster/zenerr"
 	"github.com/pbinitiative/zenbpm/internal/safego"
 	"github.com/pbinitiative/zenbpm/pkg/zenflake"
 	"google.golang.org/grpc"
@@ -25,9 +27,9 @@ type clientSub struct {
 	ctx      context.Context
 	ch       chan Job
 	clientID ClientID
-	// jobTypes the client is subscribed to, kept so the subscriptions can be
-	// replayed to node streams that are opened later.
-	jobTypes map[JobType]struct{}
+	// jobTypes the client is subscribed to with the settings it asked for,
+	// kept so the subscriptions can be replayed to node streams that are opened later.
+	jobTypes map[JobType]SubscriptionSettings
 }
 
 type clientNodeStream struct {
@@ -52,7 +54,6 @@ func (s *clientNodeStream) closeSend() error {
 }
 
 type jobClient struct {
-	// TODO: add mechanism to handle max_active_jobs and lock_duration
 	clientSubs map[ClientID]*clientSub
 	clientMu   *sync.RWMutex
 
@@ -209,12 +210,8 @@ func (c *jobClient) subscribeNodeToPartition(partition uint32) bool {
 func (c *jobClient) resendClientSubscriptions(stream *clientNodeStream) bool {
 	requests := make([]*proto.SubscribeJobRequest, 0, len(c.clientSubs))
 	for clientID, sub := range c.clientSubs {
-		for jobType := range sub.jobTypes {
-			requests = append(requests, &proto.SubscribeJobRequest{
-				JobType:  new(string(jobType)),
-				Type:     proto.SubscribeJobRequest_TYPE_SUBSCRIBE.Enum(),
-				ClientId: new(string(clientID)),
-			})
+		for jobType, settings := range sub.jobTypes {
+			requests = append(requests, subscribeRequest(clientID, jobType, settings))
 		}
 	}
 	for _, req := range requests {
@@ -229,9 +226,10 @@ func (c *jobClient) resendClientSubscriptions(stream *clientNodeStream) bool {
 func (c *jobClient) handleJobStreamRecv(stream *clientNodeStream) {
 	for {
 		resp, err := stream.stream.Recv()
-		if err == io.EOF || errors.Is(err, context.Canceled) {
-			// read done.
-			c.logger.Debug("Stream closed", "err", err)
+		if err == io.EOF || zenerr.IsCanceled(err) {
+			// read done: the leader ended the stream or it was cancelled
+			// (this node shutting down or dropping the stream)
+			c.logger.Debug("Stream closed", "err", err, "streamNodeId", stream.nodeID)
 			c.removeNodeStream(stream)
 			c.reconcileNodeSubscriptions()
 			return
@@ -243,20 +241,39 @@ func (c *jobClient) handleJobStreamRecv(stream *clientNodeStream) {
 			return
 		}
 		if resp.Job == nil {
-			c.logger.Error("closing stream", "err", err, "streamNodeId", stream.nodeID)
+			// the close message the leader sends once it stops distributing
+			// jobs (shutdown or lost partition leadership)
+			c.logger.Debug("Stream closed by the partition leader", "streamNodeId", stream.nodeID)
 			c.removeNodeStream(stream)
 			c.reconcileNodeSubscriptions()
 			return
 		}
-		c.jobsChan <- Job{
-			Key:            resp.Job.GetKey(),
-			InstanceKey:    resp.Job.GetInstanceKey(),
-			InputVariables: resp.Job.GetInputVariables(),
-			Type:           JobType(resp.Job.GetType()),
-			State:          resp.Job.GetState(),
-			ElementID:      resp.Job.GetElementId(),
-			CreatedAt:      resp.Job.GetCreatedAt(),
-			ClientID:       ClientID(resp.GetClientId()),
+		job := Job{
+			Key:               resp.Job.GetKey(),
+			InstanceKey:       resp.Job.GetInstanceKey(),
+			InputVariables:    resp.Job.GetInputVariables(),
+			Type:              JobType(resp.Job.GetType()),
+			State:             resp.Job.GetState(),
+			ElementID:         resp.Job.GetElementId(),
+			CreatedAt:         resp.Job.GetCreatedAt(),
+			ElementType:       resp.Job.GetElementType(),
+			ListenerEventType: resp.Job.GetListenerEventType(),
+			ClientID:          ClientID(resp.GetClientId()),
+			LockUntil:         resp.Job.GetLockUntil(),
+			Retries:           resp.Job.GetRetries(),
+			Attempt:           resp.Job.GetAttempt(),
+			DeliveryToken:     resp.Job.GetDeliveryToken(),
+			Headers:           resp.Job.GetHeaders(),
+		}
+		select {
+		case c.jobsChan <- job:
+		case <-c.ctx.Done():
+			// the distribution loop is gone; the leader keeps the job locked
+			// for its client until the lock lapses or the client is
+			// removed, and then hands it out again
+			c.logger.Debug("Job client closing, dropping a received job", "jobKey", job.Key, "streamNodeId", stream.nodeID)
+			c.removeNodeStream(stream)
+			return
 		}
 	}
 }
@@ -381,12 +398,12 @@ func (c *jobClient) addClient(ctx context.Context, clientID ClientID, clientRcv 
 		ctx:      ctx,
 		ch:       clientRcv,
 		clientID: clientID,
-		jobTypes: map[JobType]struct{}{},
+		jobTypes: map[JobType]SubscriptionSettings{},
 	}
 	return nil
 }
 
-func (c *jobClient) removeClient(ctx context.Context, clientID ClientID) {
+func (c *jobClient) removeClient(_ context.Context, clientID ClientID) {
 	var err error
 	removed := false
 	func() {
@@ -411,19 +428,15 @@ func (c *jobClient) removeClient(ctx context.Context, clientID ClientID) {
 	}
 }
 
-func (c *jobClient) addJobSub(ctx context.Context, clientID ClientID, jobType JobType) error {
+func (c *jobClient) addJobSub(_ context.Context, clientID ClientID, jobType JobType, settings SubscriptionSettings) error {
 	c.clientMu.Lock()
 	defer c.clientMu.Unlock()
 	sub, ok := c.clientSubs[clientID]
 	if !ok {
 		return fmt.Errorf("client %s is not registered", clientID)
 	}
-	sub.jobTypes[jobType] = struct{}{}
-	err := c.broadcastToNodes(&proto.SubscribeJobRequest{
-		JobType:  new(string(jobType)),
-		Type:     proto.SubscribeJobRequest_TYPE_SUBSCRIBE.Enum(),
-		ClientId: new(string(clientID)),
-	})
+	sub.jobTypes[jobType] = settings
+	err := c.broadcastToNodes(subscribeRequest(clientID, jobType, settings))
 	if err != nil {
 		c.logger.Error("failed to broadcast client job subscription; desired state will be replayed", "clientID", clientID, "jobType", jobType, "err", err)
 		c.reconcileNodeSubscriptions()
@@ -431,50 +444,189 @@ func (c *jobClient) addJobSub(ctx context.Context, clientID ClientID, jobType Jo
 	return nil
 }
 
-func (c *jobClient) completeJob(ctx context.Context, clientID ClientID, jobKey int64, variables map[string]any) error {
+// subscribeRequest is the subscription as relayed to a partition leader; the
+// settings travel verbatim, defaults and caps are the leader's business.
+func subscribeRequest(clientID ClientID, jobType JobType, settings SubscriptionSettings) *proto.SubscribeJobRequest {
+	return &proto.SubscribeJobRequest{
+		JobType:        new(string(jobType)),
+		Type:           proto.SubscribeJobRequest_TYPE_SUBSCRIBE.Enum(),
+		ClientId:       new(string(clientID)),
+		LockDurationMs: new(settings.LockDuration.Milliseconds()),
+		MaxActiveJobs:  new(activeJobsForWire(settings.MaxActiveJobs)),
+	}
+}
+
+// activeJobsForWire narrows an active-job count to the int32 the stream
+// carries without wrapping: a count above what the wire can hold saturates,
+// which the leader's cap then lowers, and a count below zero becomes zero,
+// the request for the engine default.
+func activeJobsForWire(count int) int32 {
+	if count > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	if count < 0 {
+		return 0
+	}
+	return int32(count)
+}
+
+// extendLock asks the leader of the job's partition to move the lock deadline
+// of the job to now plus duration. A refusal comes back as ErrLockNotHeld or
+// ErrLockHeldByOtherClient so the caller can report it by code, and so does a
+// key naming a partition the cluster does not have, as ErrLockNotHeld. A leader
+// which is not known, out of reach or too slow to answer, or which answers
+// that it does not lead the partition any more, comes back as
+// ErrLeaderUnavailable, so the caller can tell a leader change, which passes,
+// from a failure which does not; any other answer of the transport, such as a
+// node without this call, is such a failure. When the caller's own context
+// ended, that is what the error says, not the cluster.
+func (c *jobClient) extendLock(ctx context.Context, clientID ClientID, jobKey int64, duration time.Duration, deliveryToken *int64) (time.Time, error) {
+	if err := ctx.Err(); err != nil {
+		return time.Time{}, fmt.Errorf("failed to extend lock of job %d from client: %w", jobKey, err)
+	}
+	partitionID, lClient, err := c.jobPartitionLeader(jobKey)
+	if errors.Is(err, ErrJobNotFound) {
+		// a lock of a job which does not exist is not held, as the leader
+		// answers for an unknown key of its own partition
+		return time.Time{}, fmt.Errorf("%w: %w", ErrLockNotHeld, err)
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	resp, err := lClient.ExtendJobLock(ctx, &proto.ExtendJobLockRequest{
+		Key:            new(jobKey),
+		ClientId:       new(string(clientID)),
+		LockDurationMs: new(duration.Milliseconds()),
+		DeliveryToken:  deliveryToken,
+	})
+	if err != nil {
+		if ctx.Err() == nil && zenerr.IsOutOfReach(err) {
+			return time.Time{}, fmt.Errorf("%w: the leader of partition %d did not answer the extension of job %d: %w", ErrLeaderUnavailable, partitionID, jobKey, err)
+		}
+		return time.Time{}, fmt.Errorf("failed to extend lock of job %d from client: %w", jobKey, err)
+	}
+	switch resp.GetRefusal() {
+	case proto.LockRefusal_LOCK_REFUSAL_NOT_HELD:
+		return time.Time{}, ErrLockNotHeld
+	case proto.LockRefusal_LOCK_REFUSAL_HELD_BY_OTHER_CLIENT:
+		return time.Time{}, ErrLockHeldByOtherClient
+	}
+	if resp.Error != nil {
+		switch zenerr.ZenErrorCode(resp.Error.GetCode()) {
+		case zenerr.ClusterErrorCode, zenerr.UnavailableCode:
+			return time.Time{}, fmt.Errorf("%w: %s", ErrLeaderUnavailable, resp.Error.GetMessage())
+		}
+		return time.Time{}, fmt.Errorf("failed to extend lock of job %d: %s", jobKey, resp.Error.GetMessage())
+	}
+	return time.UnixMilli(resp.GetLockUntil()), nil
+}
+
+// jobPartitionLeader returns the partition of the job key and a client for its
+// leader. A key naming a partition the cluster does not have and is not going
+// to form (see state.Cluster.PartitionAbsent) names no job, and comes back as
+// ErrJobNotFound, which repeating the request does not change. A partition
+// without a known leader, during a leader change or before the cluster formed
+// its partitions, comes back as ErrLeaderUnavailable.
+func (c *jobClient) jobPartitionLeader(jobKey int64) (uint32, proto.ZenServiceClient, error) {
 	partitionID := zenflake.GetPartitionId(jobKey)
 	lClient, err := c.nodeClientManager.PartitionLeader(partitionID)
+	if errors.Is(err, zenerr.ErrPartitionAbsent) {
+		return partitionID, nil, fmt.Errorf("%w: key %d names partition %d, which the cluster does not have", ErrJobNotFound, jobKey, partitionID)
+	}
 	if err != nil {
-		return fmt.Errorf("failed to retrieve client for partition %d leader: %w", partitionID, err)
+		return partitionID, nil, fmt.Errorf("%w: no client for the leader of partition %d: %w", ErrLeaderUnavailable, partitionID, err)
+	}
+	return partitionID, lClient, nil
+}
+
+// completeJob reports the completion of the job to the leader of its
+// partition. A refusal and an unavailable leader are told apart the way
+// failJob does it; a completion the leader did not confirm may have been
+// recorded all the same, and repeating it is safe.
+func (c *jobClient) completeJob(ctx context.Context, clientID ClientID, jobKey int64, variables map[string]any) error {
+	partitionID, lClient, err := c.jobPartitionLeader(jobKey)
+	if err != nil {
+		return err
 	}
 	vars, err := json.Marshal(variables)
 	if err != nil {
 		return fmt.Errorf("failed to marshal variables for job completion: %w", err)
 	}
-	_, err = lClient.CompleteJob(ctx, &proto.CompleteJobRequest{
+	resp, err := lClient.CompleteJob(ctx, &proto.CompleteJobRequest{
 		Key:       new(jobKey),
 		Variables: vars,
 		ClientId:  new(string(clientID)),
 	})
 	if err != nil {
+		if ctx.Err() == nil && zenerr.IsOutOfReach(err) {
+			return fmt.Errorf("%w: the leader of partition %d did not answer the completion of job %d: %w", ErrLeaderUnavailable, partitionID, jobKey, err)
+		}
 		return fmt.Errorf("failed to complete job %d from client: %w", jobKey, err)
+	}
+	if refusal := resp.GetError(); refusal != nil {
+		return refusalError("complete", jobKey, refusal)
 	}
 	return nil
 }
 
-func (c *jobClient) failJob(ctx context.Context, clientID ClientID, jobKey int64, message string, errorCode *string, variables map[string]interface{}) error {
-	partitionId := zenflake.GetPartitionId(jobKey)
-	lClient, err := c.nodeClientManager.PartitionLeader(partitionId)
+// refusalError turns the error a leader answered a job request with into the
+// sentinel the caller can act on: ErrInvalidJobRequest, ErrJobNotFound or
+// ErrJobInTerminalState for a request the leader refused, ErrLeaderUnavailable
+// for a leader which no longer leads the partition. Any other answer is a
+// plain error carrying the leader's message.
+func refusalError(action string, jobKey int64, refusal *proto.ErrorResult) error {
+	switch zenerr.ZenErrorCode(refusal.GetCode()) {
+	case zenerr.BadRequestCode:
+		return &InvalidJobRequestError{Reason: refusal.GetMessage()}
+	case zenerr.NotFoundCode:
+		return fmt.Errorf("%w: %s", ErrJobNotFound, refusal.GetMessage())
+	case zenerr.ConflictCode:
+		return fmt.Errorf("%w: %s", ErrJobInTerminalState, refusal.GetMessage())
+	case zenerr.ClusterErrorCode, zenerr.UnavailableCode:
+		return fmt.Errorf("%w: %s", ErrLeaderUnavailable, refusal.GetMessage())
+	}
+	return fmt.Errorf("failed to %s job %d from client: %s", action, jobKey, refusal.GetMessage())
+}
+
+// failJob reports a failure of the job to the leader of its partition. A
+// refusal comes back as ErrInvalidJobRequest, ErrJobNotFound or
+// ErrJobInTerminalState, and a leader which is not known, out of reach or no
+// longer leading as ErrLeaderUnavailable, so the caller can tell a request
+// which is wrong from a cluster which is changing; in the latter case the
+// failure may have been recorded already.
+func (c *jobClient) failJob(ctx context.Context, clientID ClientID, jobKey int64, message string, errorCode *string, variables map[string]interface{}, retries *int32, retryBackoff *time.Duration, deliveryToken *int64) error {
+	partitionID, lClient, err := c.jobPartitionLeader(jobKey)
 	if err != nil {
-		return fmt.Errorf("failed to retrieve client for partition %d leader: %w", partitionId, err)
+		return err
 	}
 	vars, err := json.Marshal(variables)
 	if err != nil {
 		return fmt.Errorf("failed to marshal variables for job failure: %w", err)
 	}
-	_, err = lClient.FailJob(ctx, &proto.FailJobRequest{
-		Key:       &jobKey,
-		Message:   &message,
-		ErrorCode: errorCode,
-		Variables: vars,
-	})
+	request := &proto.FailJobRequest{
+		Key:           &jobKey,
+		Message:       &message,
+		ErrorCode:     errorCode,
+		Variables:     vars,
+		ClientId:      new(string(clientID)),
+		Retries:       retries,
+		DeliveryToken: deliveryToken,
+	}
+	request.RetryBackoffMs = RetryBackoffToMillis(retryBackoff)
+	resp, err := lClient.FailJob(ctx, request)
 	if err != nil {
+		if ctx.Err() == nil && zenerr.IsOutOfReach(err) {
+			return fmt.Errorf("%w: the leader of partition %d did not answer the failure of job %d: %w", ErrLeaderUnavailable, partitionID, jobKey, err)
+		}
 		return fmt.Errorf("failed to fail job %d from client: %w", jobKey, err)
+	}
+	if refusal := resp.GetError(); refusal != nil {
+		return refusalError("fail", jobKey, refusal)
 	}
 	return nil
 }
 
-func (c *jobClient) removeJobSub(ctx context.Context, clientID ClientID, jobType JobType) error {
+func (c *jobClient) removeJobSub(_ context.Context, clientID ClientID, jobType JobType) error {
 	c.clientMu.Lock()
 	defer c.clientMu.Unlock()
 	sub, ok := c.clientSubs[clientID]

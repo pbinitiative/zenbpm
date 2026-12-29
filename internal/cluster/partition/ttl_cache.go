@@ -30,6 +30,9 @@ type ttlCache[K comparable, V any] struct {
 	// nextExpiration avoids scanning the cache on every Add while still
 	// reclaiming expired, unread entries when writes continue.
 	nextExpiration time.Time
+	// generation counts the removals, by which AddIfUnchanged tells a value
+	// read before a removal (see Generation).
+	generation uint64
 }
 
 func newTTLCache[K comparable, V any](size int, ttl time.Duration) (*ttlCache[K, V], error) {
@@ -48,14 +51,37 @@ func newTTLCache[K comparable, V any](size int, ttl time.Duration) (*ttlCache[K,
 }
 
 func (c *ttlCache[K, V]) Add(key K, value V) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.addLocked(key, value)
+}
+
+// Generation is what AddIfUnchanged compares with: taken before the value to
+// cache is read from where it is stored, it tells whether an entry was removed
+// since, as one is whose stored value changes.
+func (c *ttlCache[K, V]) Generation() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.generation
+}
+
+// AddIfUnchanged adds the value unless an entry was removed since generation
+// was taken (Generation): the value may have been read before a change which
+// the removal stands for, and would outlive it in the cache.
+func (c *ttlCache[K, V]) AddIfUnchanged(generation uint64, key K, value V) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.generation == generation {
+		c.addLocked(key, value)
+	}
+}
+
+func (c *ttlCache[K, V]) addLocked(key K, value V) bool {
 	now := c.now()
 	entry := ttlCacheEntry[V]{value: value}
 	if c.ttl > 0 {
 		entry.expiresAt = now.Add(c.ttl)
 	}
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
 
 	if !c.nextExpiration.IsZero() && !now.Before(c.nextExpiration) {
 		c.removeExpiredLocked(now)
@@ -82,6 +108,25 @@ func (c *ttlCache[K, V]) Get(key K) (V, bool) {
 		return zero, false
 	}
 	return entry.value, true
+}
+
+// Remove removes the entry of the key, and keeps a value read before from
+// being added by AddIfUnchanged.
+func (c *ttlCache[K, V]) Remove(key K) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.generation++
+	c.cache.Remove(key)
+}
+
+// Purge removes every entry, and keeps a value read before from being added by
+// AddIfUnchanged.
+func (c *ttlCache[K, V]) Purge() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.generation++
+	c.cache.Purge()
+	c.nextExpiration = time.Time{}
 }
 
 // removeExpiredLocked sweeps the whole cache while holding c.mu. That is fine

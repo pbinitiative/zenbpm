@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
-	"mime/multipart"
 	"net"
 	"os"
 	"path"
@@ -27,6 +26,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
+// TestGrpcJobStream exercises the public gRPC job stream: a worker registers for a job type, the engine pushes jobs to it, and the worker completes them; it also asserts the persisted BPMN ElementType is surfaced on the stream.
 func TestGrpcJobStream(t *testing.T) {
 	var instance zenclient.ProcessInstance
 	randomID := fmt.Sprintf("test-process-%d", rand.Int63())
@@ -61,6 +61,10 @@ func TestGrpcJobStream(t *testing.T) {
 	start := time.Now()
 	_, err = zenClient.RegisterWorker(t.Context(), randomID, func(ctx context.Context, job *proto.WaitingJob) (map[string]any, *zenclient.WorkerError) {
 		assert.Equal(t, randomID, job.GetType())
+		// long-task-chain.bpmn uses a bpmn:serviceTask, so the public gRPC
+		// stream must surface the persisted BPMN element kind while keeping
+		// the configurable worker-routing type intact.
+		assert.Equal(t, "SERVICE_TASK", job.GetElementType())
 		count.Add(1)
 		return map[string]any{
 			"testVar": 456,
@@ -400,21 +404,9 @@ func deployDefinitionWithJobType(t testing.TB, filename string, processId string
 		file = bytes.ReplaceAll(file, oldBytes, newBytes)
 	}
 
-	var requestBody bytes.Buffer
-	writer := multipart.NewWriter(&requestBody)
-	part, err := writer.CreateFormFile("resource", filename)
-	if err != nil {
-		return result, fmt.Errorf("failed to create form file: %w", err)
-	}
-	_, err = part.Write(file)
-	if err != nil {
-		return result, fmt.Errorf("failed to write file to multipart form: %w", err)
-	}
-	err = writer.Close()
-	if err != nil {
-		return result, fmt.Errorf("failed to close multipart writer: %w", err)
-	}
-	resp, err := app.restClient.CreateProcessDefinitionWithBodyWithResponse(t.Context(), writer.FormDataContentType(), &requestBody)
+	resp, err := app.restClient.CreateProcessDefinitionWithBodyWithResponse(
+		t.Context(), "application/octet-stream", bytes.NewReader(file),
+	)
 	if err != nil {
 		return result, fmt.Errorf("failed to deploy process definition: %w", err)
 	}

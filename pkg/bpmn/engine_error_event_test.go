@@ -18,7 +18,7 @@ func TestJobFailOnServiceTaskWithMatchingErrorBoundaryIsCaught(t *testing.T) {
 	require.NotZero(t, job.Key, fmt.Sprintf("expected to find %s job created for process instance", "service-task-error-boundary"))
 
 	errorCode := "42"
-	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil)
+	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil, nil, nil, nil)
 	assert.NoError(t, err)
 
 	assertProcessInstanceWithoutIncident(t, createdProcessInstance, job)
@@ -32,7 +32,7 @@ func TestBoundaryErrorEventCompletedAt(t *testing.T) {
 
 	before := time.Now()
 	errorCode := "42"
-	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil)
+	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil, nil, nil, nil)
 	require.NoError(t, err)
 	after := time.Now()
 
@@ -65,7 +65,7 @@ func TestJobFailOnServiceTaskWithMismatchingErrorBoundaryCreatesIncident(t *test
 	require.NotZero(t, job.Key, "expected to find service-task-error-boundary job created for process instance")
 
 	errorCode := "99"
-	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected incident", &errorCode, nil)
+	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected incident", &errorCode, nil, nil, nil, nil)
 	assert.NoError(t, err)
 
 	assertProcessInstanceWithIncident(t, createdProcessInstance, job)
@@ -77,7 +77,7 @@ func TestJobFailOnServiceTaskWithoutErrorCodeCreatesIncident(t *testing.T) {
 	job := findJobForProcessInstance(createdProcessInstance.ProcessInstance().Key, "service-task-error-boundary")
 	require.NotZero(t, job.Key, "expected to find service-task-error-boundary job created for process instance")
 
-	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "missing error code", nil, nil)
+	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "missing error code", nil, nil, nil, nil, nil)
 	assert.NoError(t, err)
 
 	assertProcessInstanceWithIncident(t, createdProcessInstance, job)
@@ -90,7 +90,7 @@ func TestJobFailOnServiceTaskWithoutErrorRefInBoundaryEventShouldCatchAll(t *tes
 	require.NotZero(t, job.Key, "expected to find service-task-error-boundary job created for process instance")
 
 	errorCode := "42"
-	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil)
+	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil, nil, nil, nil)
 	assert.NoError(t, err)
 
 	assertProcessInstanceWithoutIncident(t, createdProcessInstance, job)
@@ -103,7 +103,7 @@ func TestBusinessRuleTaskExternalWithoutErrorRefInBoundaryEventShouldCatchAll(t 
 	require.NotZero(t, job.Key, "expected to find boundary-error-business-rule-external job created for process instance")
 
 	errorCode := "any-error"
-	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil)
+	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil, nil, nil, nil)
 	assert.NoError(t, err)
 
 	assertProcessInstanceWithoutIncident(t, createdProcessInstance, job)
@@ -116,7 +116,7 @@ func TestBusinessRuleTaskExternalWithMatchingErrorBoundaryIsCaught(t *testing.T)
 	require.NotZero(t, job.Key, "expected to find boundary-error-business-rule-external job created for process instance")
 
 	errorCode := "42"
-	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil)
+	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil, nil, nil, nil)
 	assert.NoError(t, err)
 
 	assertProcessInstanceWithoutIncident(t, createdProcessInstance, job)
@@ -129,7 +129,7 @@ func TestBusinessRuleTaskExternalWithMismatchingErrorBoundaryCreatesIncident(t *
 	require.NotZero(t, job.Key, "expected to find boundary-error-business-rule-external job created for process instance")
 
 	errorCode := "99"
-	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected incident", &errorCode, nil)
+	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected incident", &errorCode, nil, nil, nil, nil)
 	assert.NoError(t, err)
 
 	assertProcessInstanceWithIncident(t, createdProcessInstance, job)
@@ -152,7 +152,7 @@ func TestJobFailOnCallActivityWithCatchAllErrorBoundaryIsCaught(t *testing.T) {
 	}, time.Second, 20*time.Millisecond, "expected to find child process job created for call activity")
 
 	errorCode := "any-error"
-	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil)
+	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil, nil, nil, nil)
 	assert.NoError(t, err)
 
 	parentProcessInstance, err := bpmnEngine.persistence.FindProcessInstanceByKey(t.Context(), createdProcessInstance.ProcessInstance().Key)
@@ -190,7 +190,7 @@ func TestJobFailOnCallActivityWithMatchingErrorBoundaryIsCaught(t *testing.T) {
 	}, time.Second, 20*time.Millisecond, "expected to find child process job created for call activity")
 
 	errorCode := "42"
-	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil)
+	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil, nil, nil, nil)
 	assert.NoError(t, err)
 
 	processInstance, err := bpmnEngine.persistence.FindProcessInstanceByKey(t.Context(), createdProcessInstance.ProcessInstance().Key)
@@ -214,6 +214,35 @@ func TestJobFailOnCallActivityWithMatchingErrorBoundaryIsCaught(t *testing.T) {
 	assertTokenElementIds(t, processInstance, []string{"handled-end"}, []string{"should-not-happen-end"})
 }
 
+func TestJobFailOnCallActivityRecordsBoundaryHistoryInParentInstance(t *testing.T) {
+	createdProcessInstance := createCallActivityProcessInstance(t, "call_activity_with_error_boundary_event.bpmn")
+	parentKey := createdProcessInstance.ProcessInstance().Key
+
+	var childInstance runtime.CallActivityInstance
+	require.Eventually(t, func() bool {
+		var found bool
+		childInstance, found = findCallActivityChildInstance(parentKey)
+		return found
+	}, time.Second, 20*time.Millisecond)
+	childKey := childInstance.ProcessInstance().Key
+
+	var job runtime.Job
+	require.Eventually(t, func() bool {
+		job = findJobForProcessInstance(childKey, "id")
+		return job.Key != 0
+	}, time.Second, 20*time.Millisecond, "expected to find child process job created for call activity")
+
+	errorCode := "42"
+	require.NoError(t, bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil, nil, nil, nil))
+
+	// The boundary event is declared by the parent process, so its history belongs to the parent
+	// instance even though the error was thrown by a job of the called child instance.
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		assert.Contains(collect, flowElementInstanceElementIDs(t, parentKey), "boundary-error-main-task")
+	}, time.Second, 20*time.Millisecond)
+	assert.NotContains(t, flowElementInstanceElementIDs(t, childKey), "boundary-error-main-task")
+}
+
 func TestJobFailOnCallActivityWithMatchingErrorBoundaryPropagatesVariablesToCatchingScope(t *testing.T) {
 	createdProcessInstance := createCallActivityProcessInstance(t, "call_activity_with_error_boundary_event_and_output_mapping.bpmn")
 
@@ -233,7 +262,7 @@ func TestJobFailOnCallActivityWithMatchingErrorBoundaryPropagatesVariablesToCatc
 	errorCode := "42"
 	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, map[string]interface{}{
 		"variable_from_request": "request_variable",
-	})
+	}, nil, nil, nil)
 	assert.NoError(t, err)
 
 	processInstance, err := bpmnEngine.persistence.FindProcessInstanceByKey(t.Context(), createdProcessInstance.ProcessInstance().Key)
@@ -273,7 +302,7 @@ func TestJobFailOnCallActivityWithMatchingErrorBoundaryWithoutOutputMappingPropa
 	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, map[string]interface{}{
 		"variable_from_request": "request_variable",
 		"request_count":         7,
-	})
+	}, nil, nil, nil)
 	assert.NoError(t, err)
 
 	processInstance, err := bpmnEngine.persistence.FindProcessInstanceByKey(t.Context(), createdProcessInstance.ProcessInstance().Key)
@@ -310,7 +339,7 @@ func TestJobFailOnCallActivityWithNonMatchingErrorBoundaryIsIncident(t *testing.
 	}, time.Second, 25*time.Millisecond, "expected to find child process job created for call activity")
 
 	errorCode := "422"
-	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil)
+	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil, nil, nil, nil)
 	assert.NoError(t, err)
 
 	parentProcessInstance, err := bpmnEngine.persistence.FindProcessInstanceByKey(t.Context(), createdProcessInstance.ProcessInstance().Key)
@@ -391,7 +420,7 @@ func TestJobFailOnNestedCallActivityBoundaryIsCaughtInAncestor(t *testing.T) {
 	}, time.Second, 20*time.Millisecond, "expected to find leaf process job created for nested call activity")
 
 	errorCode := "42"
-	err = bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected nested boundary error", &errorCode, nil)
+	err = bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected nested boundary error", &errorCode, nil, nil, nil, nil)
 	assert.NoError(t, err)
 
 	var rootInstance runtime.ProcessInstance
@@ -469,7 +498,7 @@ func TestJobFailOnNestedSubProcessBoundaryIsCaughtInAncestor(t *testing.T) {
 	}, time.Second, 20*time.Millisecond, "expected to find nested subprocess job")
 
 	errorCode := "54"
-	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected nested subprocess boundary error", &errorCode, nil)
+	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected nested subprocess boundary error", &errorCode, nil, nil, nil, nil)
 	assert.NoError(t, err)
 
 	require.Eventually(t, func() bool {
@@ -528,7 +557,7 @@ func TestJobFailOnMultiInstanceInsideSubProcessWithMatchingErrorBoundaryIsCaught
 	}, time.Second, 20*time.Millisecond, "expected to find multi-instance job inside subprocess")
 
 	errorCode := "44"
-	err = bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected nested multi-instance boundary error", &errorCode, nil)
+	err = bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected nested multi-instance boundary error", &errorCode, nil, nil, nil, nil)
 	assert.NoError(t, err)
 
 	require.Eventually(t, func() bool {
@@ -576,7 +605,7 @@ func TestJobFailOnUserTaskWithCatchAllErrorBoundaryIsCaught(t *testing.T) {
 	require.NotZero(t, job.Key, "expected to find user-task-error-boundary job created for process instance")
 
 	errorCode := "any-error"
-	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil)
+	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil, nil, nil, nil)
 	assert.NoError(t, err)
 
 	assertProcessInstanceWithoutIncident(t, createdProcessInstance, job)
@@ -589,7 +618,7 @@ func TestJobFailOnUserTaskWithMatchingErrorBoundaryIsCaught(t *testing.T) {
 	require.NotZero(t, job.Key, fmt.Sprintf("expected to find %s job created for process instance", "user-task-error-boundary"))
 
 	errorCode := "42"
-	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil)
+	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected boundary error", &errorCode, nil, nil, nil, nil)
 	assert.NoError(t, err)
 
 	assertProcessInstanceWithoutIncident(t, createdProcessInstance, job)
@@ -602,7 +631,7 @@ func TestJobFailOnUserTaskWithMismatchingErrorBoundaryCreatesIncident(t *testing
 	require.NotZero(t, job.Key, fmt.Sprintf("expected to find %s job created for process instance", "user-task-error-boundary"))
 
 	errorCode := "99"
-	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected incident", &errorCode, nil)
+	err := bpmnEngine.JobFailByKey(t.Context(), job.Key, "expected incident", &errorCode, nil, nil, nil, nil)
 	assert.NoError(t, err)
 
 	assertProcessInstanceWithIncident(t, createdProcessInstance, job)
@@ -707,6 +736,18 @@ func findDescendantProcessInstances(parentProcessInstanceKey int64) []runtime.Pr
 	}
 
 	return descendants
+}
+
+func flowElementInstanceElementIDs(t testing.TB, processInstanceKey int64) []string {
+	t.Helper()
+
+	flowElements, err := bpmnEngine.persistence.GetFlowElementInstancesByProcessInstanceKey(t.Context(), processInstanceKey, false)
+	require.NoError(t, err)
+	ids := make([]string, 0, len(flowElements))
+	for _, flowElement := range flowElements {
+		ids = append(ids, flowElement.ElementId)
+	}
+	return ids
 }
 
 func tokenElementIDs(tokens []runtime.ExecutionToken) []string {

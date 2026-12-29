@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        go: [ '1.26']
+        go: [ '1.27.3']
     name: Go ${{ matrix.go }} test
     steps:
       - name: checkout
@@ -20,6 +20,8 @@ jobs:
         run: make validate-version-sync
       - name: test release CI scripts
         run: make test-ci-scripts
+      - name: test Prometheus alert rules
+        run: make test-alert-rules
       - name: Setup go
         uses: actions/setup-go@v5
         with:
@@ -31,9 +33,9 @@ jobs:
             ~/.cache/go-build
             ~/go/pkg/mod
             ~/work/zenbpm/zenbpm/bin
-          key: ${{ runner.os }}-golang-${{ hashFiles('**/go.sum') }}
+          key: ${{ runner.os }}-golang-${{ matrix.go }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            ${{ runner.os }}-golang-
+            ${{ runner.os }}-golang-${{ matrix.go }}-
       - name: download modules
         run: go mod download
       - name: make localbin dir
@@ -44,9 +46,13 @@ jobs:
         run: make generate
       - name: check go mod tidy
         run: go mod tidy -diff
+      - name: compile query-speed tests
+        run: go test -tags=queryspeed ./test/query_speed -run '^$'
       - name: run tests
         run: make test
       - name: run e2e tests
         run: make test-e2e
+      - name: run cluster e2e tests
+        run: make test-e2e-cluster
       - name: run acceptance tests
         run: make test-acceptance

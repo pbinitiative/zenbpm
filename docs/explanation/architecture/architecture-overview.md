@@ -1,5 +1,6 @@
 ---
 sidebar_position: 2
+description: "An overview of ZenBPM's architecture: the core engine, storage layer, API layer and cluster management, and how the nodes of a Raft cluster work together."
 ---
 # Architecture Overview
 

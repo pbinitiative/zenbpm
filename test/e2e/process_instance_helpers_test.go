@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"mime/multipart"
 	"net/http"
 	"sort"
 	"testing"
@@ -58,22 +57,12 @@ func deployAndGetUniqueProcessDefinition(t *testing.T, filePath string) zenclien
 	return processDefinition
 }
 
-func deployProcessDefinitionContent(t testing.TB, filename string, content []byte) *zenclient.CreateProcessDefinitionResponse {
+func deployProcessDefinitionContent(t testing.TB, content []byte) *zenclient.CreateProcessDefinitionResponse {
 	t.Helper()
 
-	var requestBody bytes.Buffer
-	writer := multipart.NewWriter(&requestBody)
-
-	part, err := writer.CreateFormFile("resource", filename)
-	require.NoError(t, err, fmt.Errorf("failed to create form file: %w", err))
-
-	_, err = part.Write(content)
-	require.NoError(t, err, fmt.Errorf("failed to write file to multipart form: %w", err))
-
-	err = writer.Close()
-	require.NoError(t, err, fmt.Errorf("failed to close multipart writer: %w", err))
-
-	resp, err := app.restClient.CreateProcessDefinitionWithBodyWithResponse(t.Context(), writer.FormDataContentType(), &requestBody)
+	resp, err := app.restClient.CreateProcessDefinitionWithBodyWithResponse(
+		t.Context(), "application/octet-stream", bytes.NewReader(content),
+	)
 	require.NoError(t, err, fmt.Errorf("failed to deploy process definition: %w", err))
 
 	isErrorResponse := resp.StatusCode() >= 400
@@ -182,11 +171,19 @@ func getProcessInstance(t testing.TB, key int64) (zenclient.ProcessInstance, err
 
 func getChildInstances(t testing.TB, key int64) (zenclient.ProcessInstancePage, error) {
 	t.Helper()
+	return getChildInstancesPage(t, key, nil)
+}
+
+// getChildInstancesPage reads the first page of the children of the process
+// instance; a nil size leaves the page size to the API default.
+func getChildInstancesPage(t testing.TB, key int64, size *int32) (zenclient.ProcessInstancePage, error) {
+	t.Helper()
 
 	includeChildProcesses := true
 	resp, err := app.restClient.GetProcessInstancesWithResponse(t.Context(), &zenclient.GetProcessInstancesParams{
 		ParentProcessInstanceKey: &key,
 		IncludeChildProcesses:    &includeChildProcesses,
+		Size:                     size,
 	})
 	if err != nil {
 		return zenclient.ProcessInstancePage{}, fmt.Errorf("failed to read process instance: %w", err)
@@ -564,4 +561,28 @@ func assertFlowElementInputVariablesAt(t testing.TB, processInstanceKey int64, e
 		"expected at least %d flow element instance(s) for %s on process instance %d, got %d", iteration+1, elementId, processInstanceKey, len(instances))
 	require.Equalf(t, expected, instances[iteration].InputVariables,
 		"input variables of iteration %d on element %s mismatch", iteration, elementId)
+}
+
+// assertProcessInstanceStaysActive asserts that a process instance is active and does not leave that state
+// for a while. A child scope completes its parent asynchronously, so a single read right after the child
+// ended could see the parent active just before it completes. Every read in that window, the first one
+// included, must succeed, and the last one is made at the end of the window.
+func assertProcessInstanceStaysActive(t testing.TB, processInstanceKey int64) {
+	t.Helper()
+
+	waitForProcessInstanceState(t, processInstanceKey, zenclient.ProcessInstanceStateActive)
+	const (
+		window = 500 * time.Millisecond
+		tick   = 50 * time.Millisecond
+	)
+	deadline := time.Now().Add(window)
+	for {
+		instance, err := getProcessInstance(t, processInstanceKey)
+		require.NoErrorf(t, err, "process instance %d could not be read while it should stay active", processInstanceKey)
+		require.Equalf(t, zenclient.ProcessInstanceStateActive, instance.State, "process instance %d should stay active", processInstanceKey)
+		if !time.Now().Before(deadline) {
+			return
+		}
+		time.Sleep(tick)
+	}
 }

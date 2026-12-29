@@ -1,5 +1,6 @@
 ---
 sidebar_position: 110
+description: "ZenBPM's official Go and Java client libraries: deploy processes, start instances and run job workers over REST and gRPC, with a Spring Boot starter for Java."
 ---
 
 import Tabs from '@theme/Tabs';
@@ -10,6 +11,21 @@ import TabItem from '@theme/TabItem';
 ZenBPM provides officially supported client libraries in multiple programming languages to help developers integrate with the engine more easily.
 
 The versions of the libraries are aligned with the ZenBPM engine versions.
+
+## Migrating resource uploads to ZenBPM 1.8
+
+BPMN and DMN deployment requests now send the file contents directly as the request body
+with `Content-Type: application/octet-stream`. The endpoint paths remain
+`POST /v1/process-definitions` and `POST /v1/dmn-resource-definitions`.
+
+Update BPMN clients that send a multipart `resource` field and DMN clients that send
+`application/xml`; these previous content types now receive `415 Unsupported Media Type`.
+For curl, replace `-F "resource=@process.bpmn"` with
+`-H "Content-Type: application/octet-stream" --data-binary @process.bpmn`.
+In Go, use the `CreateProcessDefinitionWithBodyWithResponse` or
+`CreateDmnResourceDefinitionWithBodyWithResponse` method shown below. The generated
+`CreateProcessDefinitionMultipartBody` and `CreateProcessDefinitionMultipartRequestBody`
+types have been removed.
 
 <Tabs groupId="client-language">
 <TabItem value="go" label="Go" default>
@@ -24,22 +40,71 @@ The `zenclient` package provides two clients:
 #### Deploy a BPMN process definition and start a process instance
 Simplified example:
 ```go
-restClient, _ := zenclient.NewClient("http://localhost:8080/v1")
+restClient, err := zenclient.NewClientWithResponses("http://localhost:8080/v1")
+if err != nil {
+    panic(err)
+}
 
-var bodyBuf bytes.Buffer
-mw := multipart.NewWriter(&bodyBuf)
-...
-resp1, _ := restClient.CreateProcessDefinitionWithBody(
+resp1, err := restClient.CreateProcessDefinitionWithBodyWithResponse(
     ctx,
-    mw.FormDataContentType(),
-    &bodyBuf,
+    "application/octet-stream",
+    bytes.NewReader(bpmnBytes),
 )
+if err != nil {
+    panic(err)
+}
+var processDefinitionKey int64
+switch {
+case resp1.JSON201 != nil:
+    processDefinitionKey = resp1.JSON201.ProcessDefinitionKey
+case resp1.JSON200 != nil:
+    processDefinitionKey = resp1.JSON200.ProcessDefinitionKey
+default:
+    panic("process deployment failed")
+}
 
 startBody := zenclient.CreateProcessInstanceJSONRequestBody{
-    ProcessDefinitionKey: key,
+    ProcessDefinitionKey: processDefinitionKey,
 }
-resp2, _ := restClient.CreateProcessInstance(ctx, startBody)
+startResp, err := restClient.CreateProcessInstanceWithResponse(ctx, startBody)
+if err != nil {
+    panic(err)
+}
+if startResp.JSON201 == nil {
+    panic("process start failed")
+}
 ```
+
+A BPMN deployment is idempotent against the latest definition with the same BPMN process ID.
+It returns `200 OK` and that existing key when the XML content is identical after formatting normalization;
+a new process ID or a content change creates a new version and returns `201 Created`.
+
+#### Deploy a DMN resource definition
+
+Simplified example:
+```go
+restClient, err := zenclient.NewClientWithResponses("http://localhost:8080/v1")
+if err != nil {
+    panic(err)
+}
+
+resp, err := restClient.CreateDmnResourceDefinitionWithBodyWithResponse(
+    ctx,
+    "application/octet-stream",
+    bytes.NewReader(dmnBytes),
+)
+if err != nil {
+    panic(err)
+}
+if resp.JSON201 == nil && resp.JSON200 == nil {
+    panic("DMN deployment failed")
+}
+```
+
+A DMN deployment follows the same rule using the DMN resource definition ID: `200 OK` returns the
+latest existing key for identical normalized XML, while a new ID or content change creates a new version
+and returns `201 Created`.
+
 #### Register a worker
 Simplified example:
 ```go
@@ -55,6 +120,35 @@ jobWorker := func(ctx context.Context, job *proto.WaitingJob) (map[string]any, *
 zen.RegisterWorker(context.Background(), "my-client-id", jobWorker, "my-job-type")
 ```
 
+`RegisterWorker` subscribes with the engine's default lock duration and active-job cap. To ask for
+other values per job type, use `RegisterWorkerWithOptions`:
+```go
+worker, err := zen.RegisterWorkerWithOptions(context.Background(), "my-client-id", jobWorker,
+	zenclient.WithJobType("my-job-type", zenclient.WithLockDuration(5*time.Minute), zenclient.WithMaxActiveJobs(20)))
+```
+The engine caps both values at its configured maximum and reports the effective deadline in
+`job.GetLockUntil()`. The worker does not renew locks by itself: a handler which needs longer than
+its lock calls `worker.ExtendDeliveryLock(ctx, job, 0)` before the deadline, with a `ctx` that
+carries a deadline. It extends the lock of the handler's own delivery only, and answers
+`zenclient.ErrLockNotHeld` once the job was handed out again, even to this worker;
+`worker.ExtendLock(ctx, job.GetKey(), 0)` extends whatever lock the worker holds on the job. An error which `errors.Is` `zenclient.ErrLeaderUnavailable` means the partition
+leader could not be reached or has just changed: retry the call in a moment instead of failing the
+job, and count on the deadline of the last confirmed answer only, the outcome of the failed call is
+unknown. See [Jobs](../reference/jobs.md) for the lock semantics.
+
+A handler which cannot finish a job returns a `*zenclient.WorkerError`. With an `ErrorCode` it
+throws a BPMN error. Without one it spends one of the job's retries: the engine hands the job out
+again after its backoff and creates an incident only when no retries are left. `Retries` and
+`RetryBackoff` override what remains and how long the job waits; left `nil`, the engine decrements
+and applies the task definition's `retryBackoff`. `job.GetAttempt()` and `job.GetRetries()` tell the
+handler which attempt it runs and how many are left:
+```go
+return nil, &zenclient.WorkerError{Err: err, RetryBackoff: new(30 * time.Second)}
+```
+The failure names the delivery token of its delivery, `job.GetDeliveryToken()`, so it counts once
+however often it reaches the engine, and not at all once the job was handed out again, as after the
+lock of the delivery lapsed while the handler still worked: the newer delivery decides. See
+[Delivery tokens](../reference/jobs.md#delivery-tokens).
 </TabItem>
 <TabItem value="java" label="Java">
 

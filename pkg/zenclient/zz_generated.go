@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/oapi-codegen/runtime"
-	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
 // Defines values for EvaluatedDecisionDecisionType.
@@ -75,6 +74,24 @@ func (e EventSubscriptionState) Valid() bool {
 	case EventSubscriptionStateTerminating:
 		return true
 	case EventSubscriptionStateWithdrawn:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for JobListenerEventType.
+const (
+	JobListenerEventTypeEnd   JobListenerEventType = "end"
+	JobListenerEventTypeStart JobListenerEventType = "start"
+)
+
+// Valid indicates whether the value is a known member of the JobListenerEventType enum.
+func (e JobListenerEventType) Valid() bool {
+	switch e {
+	case JobListenerEventTypeEnd:
+		return true
+	case JobListenerEventTypeStart:
 		return true
 	default:
 		return false
@@ -584,7 +601,7 @@ func (e GetIncidentsParamsState) Valid() bool {
 
 // DecisionInstanceDetail defines model for DecisionInstanceDetail.
 type DecisionInstanceDetail struct {
-	// DecisionOutput Final output of the requested decision
+	// DecisionOutput Final output of the requested decision, any JSON value including null
 	DecisionOutput           *json.RawMessage    `json:"decisionOutput,omitempty"`
 	DmnResourceDefinitionKey int64               `json:"dmnResourceDefinitionKey"`
 	EvaluatedAt              time.Time           `json:"evaluatedAt"`
@@ -787,7 +804,7 @@ type EvaluatedInput struct {
 	InputId         *string `json:"inputId,omitempty"`
 	InputName       *string `json:"inputName,omitempty"`
 
-	// InputValue The evaluated input value (any type)
+	// InputValue The evaluated input value, any JSON value including null
 	InputValue interface{} `json:"inputValue,omitempty"`
 }
 
@@ -796,7 +813,7 @@ type EvaluatedOutput struct {
 	OutputId   *string `json:"outputId,omitempty"`
 	OutputName *string `json:"outputName,omitempty"`
 
-	// OutputValue The output value (any type)
+	// OutputValue The output value, any JSON value including null
 	OutputValue interface{} `json:"outputValue,omitempty"`
 }
 
@@ -837,10 +854,13 @@ type FlowElementHistoryPage struct {
 
 // Incident defines model for Incident.
 type Incident struct {
-	CreatedAt          time.Time  `json:"createdAt"`
-	ElementId          string     `json:"elementId"`
-	ElementInstanceKey int64      `json:"elementInstanceKey"`
-	ExecutionToken     int64      `json:"executionToken"`
+	CreatedAt          time.Time `json:"createdAt"`
+	ElementId          string    `json:"elementId"`
+	ElementInstanceKey int64     `json:"elementInstanceKey"`
+	ExecutionToken     int64     `json:"executionToken"`
+
+	// JobKey The job the incident was created for; absent for incidents without a job.
+	JobKey             *int64     `json:"jobKey,omitempty"`
 	Key                int64      `json:"key"`
 	Message            string     `json:"message"`
 	ProcessInstanceKey int64      `json:"processInstanceKey"`
@@ -887,23 +907,85 @@ type InstanceCounts struct {
 // Job defines model for Job.
 type Job struct {
 	// Assignee Assignee (user assigned to this job)
-	Assignee           *string   `json:"assignee,omitempty"`
-	CreatedAt          time.Time `json:"createdAt"`
-	ElementId          string    `json:"elementId"`
-	ElementInstanceKey int64     `json:"elementInstanceKey"`
+	Assignee *string `json:"assignee,omitempty"`
+
+	// Attempts Failures without an error code since the job was created or its last incident was resolved.
+	Attempts  *int32    `json:"attempts,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+
+	// DeliveryToken Token of the latest delivery of the job over the job stream, raised with every delivery; `0` while it was never handed out. For inspection, the read may lag behind; a worker takes the token of its failure from its delivery.
+	DeliveryToken      *int64 `json:"deliveryToken,omitempty"`
+	ElementId          string `json:"elementId"`
+	ElementInstanceKey int64  `json:"elementInstanceKey"`
+
+	// ElementType BPMN element type of the element the job belongs to. The job of an execution listener carries the type of the listener's element, such as `START_EVENT` or `SERVICE_TASK`; `listenerEventType` tells it from the element's own job.
+	ElementType string `json:"elementType"`
 
 	// InputVariables Variables provided to the job at creation/activation time (from BPMN input mappings)
 	InputVariables map[string]interface{} `json:"inputVariables"`
 	Key            int64                  `json:"key"`
 
+	// LastFailureMessage Message of the latest failure without an error code.
+	LastFailureMessage *string `json:"lastFailureMessage,omitempty"`
+
+	// ListenerEventType The event type of the execution listener whose job this is: `start` before the element's own work, `end` after it. Absent for the job of an element.
+	ListenerEventType *JobListenerEventType `json:"listenerEventType,omitempty"`
+
 	// OutputVariables Output variables set on job completion or failure (full output before mapping)
 	OutputVariables    *map[string]interface{} `json:"outputVariables,omitempty"`
 	ProcessInstanceKey int64                   `json:"processInstanceKey"`
 
-	// Retries Remaining retries
-	Retries *int     `json:"retries,omitempty"`
-	State   JobState `json:"state"`
-	Type    string   `json:"type"`
+	// Retries Attempts left: failures without an error code the job may still report; the one which leaves none creates an incident.
+	Retries *int32 `json:"retries,omitempty"`
+
+	// RetryAt Before this moment an `active` job is not handed out, because it waits out a retry backoff. A job which ended during its backoff keeps the value.
+	RetryAt *time.Time `json:"retryAt,omitempty"`
+
+	// RetryBackoff Backoff policy of the task definition, fixed when the job was created (`PT10S,PT1M`); absent means `jobs.defaultRetryBackoff` applies.
+	RetryBackoff *string  `json:"retryBackoff,omitempty"`
+	State        JobState `json:"state"`
+
+	// TaskHeaders Static key/value task headers configured on the BPMN element (zenbpm:taskHeaders)
+	TaskHeaders *map[string]string `json:"taskHeaders,omitempty"`
+
+	// Type Configurable worker-routing type
+	Type string `json:"type"`
+}
+
+// JobListenerEventType The event type of the execution listener whose job this is: `start` before the element's own work, `end` after it. Absent for the job of an element.
+type JobListenerEventType string
+
+// JobFailure defines model for JobFailure.
+type JobFailure struct {
+	// Attempt 1-based number of the failure within the job's series of attempts.
+	Attempt  int32     `json:"attempt"`
+	FailedAt time.Time `json:"failedAt"`
+
+	// IncidentKey The incident this failure created because it exhausted the retries.
+	IncidentKey        *int64 `json:"incidentKey,omitempty"`
+	JobKey             int64  `json:"jobKey"`
+	Key                int64  `json:"key"`
+	Message            string `json:"message"`
+	ProcessInstanceKey int64  `json:"processInstanceKey"`
+
+	// RetryAt When the job was handed out again; absent when that was at once or this failure exhausted the retries.
+	RetryAt *time.Time `json:"retryAt,omitempty"`
+}
+
+// JobFailurePage defines model for JobFailurePage.
+type JobFailurePage struct {
+	// Count Number of items returned in the current page
+	Count int          `json:"count"`
+	Items []JobFailure `json:"items"`
+
+	// Page Current page number (1-based indexing)
+	Page int `json:"page"`
+
+	// Size Number of items per page
+	Size int `json:"size"`
+
+	// TotalCount Total number of items available
+	TotalCount int `json:"totalCount"`
 }
 
 // JobPage defines model for JobPage.
@@ -1052,23 +1134,33 @@ type PartitionedPageMetadata struct {
 
 // ProcessDefinitionDetail defines model for ProcessDefinitionDetail.
 type ProcessDefinitionDetail struct {
-	BpmnData      *string `json:"bpmnData,omitempty"`
-	BpmnProcessId string  `json:"bpmnProcessId"`
+	// ArchivedAt When the process definition was archived (`POST /process-definitions/{processDefinitionKey}/archive`); absent while it is not. No new process instance starts from an archived process definition.
+	ArchivedAt    *time.Time `json:"archivedAt,omitempty"`
+	BpmnData      *string    `json:"bpmnData,omitempty"`
+	BpmnProcessId string     `json:"bpmnProcessId"`
 
 	// BpmnProcessName Process name from BPMN
 	BpmnProcessName *string `json:"bpmnProcessName,omitempty"`
 	Key             int64   `json:"key"`
 	Version         int     `json:"version"`
+
+	// VersionTag Optional process version tag from `zenbpm:versionTag`
+	VersionTag *string `json:"versionTag,omitempty"`
 }
 
 // ProcessDefinitionSimple defines model for ProcessDefinitionSimple.
 type ProcessDefinitionSimple struct {
-	BpmnProcessId string `json:"bpmnProcessId"`
+	// ArchivedAt When the process definition was archived (`POST /process-definitions/{processDefinitionKey}/archive`); absent while it is not. No new process instance starts from an archived process definition.
+	ArchivedAt    *time.Time `json:"archivedAt,omitempty"`
+	BpmnProcessId string     `json:"bpmnProcessId"`
 
 	// BpmnProcessName Process name from BPMN
 	BpmnProcessName *string `json:"bpmnProcessName,omitempty"`
 	Key             int64   `json:"key"`
 	Version         int     `json:"version"`
+
+	// VersionTag Optional process version tag from `zenbpm:versionTag`
+	VersionTag *string `json:"versionTag,omitempty"`
 }
 
 // ProcessDefinitionStatistics defines model for ProcessDefinitionStatistics.
@@ -1125,6 +1217,8 @@ type ProcessInstance struct {
 	ProcessType              ProcessInstanceProcessType `json:"processType"`
 	State                    ProcessInstanceState       `json:"state"`
 	Variables                map[string]interface{}     `json:"variables"`
+	Version                  int                        `json:"version"`
+	VersionTag               *string                    `json:"versionTag,omitempty"`
 }
 
 // ProcessInstancePage defines model for ProcessInstancePage.
@@ -1163,6 +1257,8 @@ type ProcessInstancesSimple struct {
 	ProcessType              ProcessInstanceProcessType `json:"processType"`
 	State                    ProcessInstanceState       `json:"state"`
 	Variables                map[string]interface{}     `json:"variables"`
+	Version                  int                        `json:"version"`
+	VersionTag               *string                    `json:"versionTag,omitempty"`
 }
 
 // StartElementInstanceData defines model for StartElementInstanceData.
@@ -1213,6 +1309,9 @@ type MethodNotAllowed = Error
 // PayloadTooLarge defines model for PayloadTooLarge.
 type PayloadTooLarge = Error
 
+// ServiceUnavailable defines model for ServiceUnavailable.
+type ServiceUnavailable = Error
+
 // UnsupportedMediaType defines model for UnsupportedMediaType.
 type UnsupportedMediaType = Error
 
@@ -1254,10 +1353,10 @@ type GetDecisionInstancesParams struct {
 	// Size Number of items per page (max 100)
 	Size *int32 `form:"size,omitempty" json:"size,omitempty"`
 
-	// SortBy Sort field
+	// SortBy Sort field. When omitted, the latest evaluation comes first.
 	SortBy *GetDecisionInstancesParamsSortBy `form:"sortBy,omitempty" json:"sortBy,omitempty"`
 
-	// SortOrder Sort direction
+	// SortOrder Sort direction of `sortBy`; `desc` when omitted. Ignored without `sortBy`.
 	SortOrder *GetDecisionInstancesParamsSortOrder `form:"sortOrder,omitempty" json:"sortOrder,omitempty"`
 }
 
@@ -1278,10 +1377,10 @@ type GetDmnResourceDefinitionsParams struct {
 	// OnlyLatest If true, returns only the latest version of each DMN resource definition grouped by dmnResourceDefinitionId
 	OnlyLatest *bool `form:"onlyLatest,omitempty" json:"onlyLatest,omitempty"`
 
-	// SortBy Sort field
+	// SortBy Sort field. When omitted, the definitions are sorted by `dmnResourceDefinitionId` ascending and, within one, by `version` descending.
 	SortBy *GetDmnResourceDefinitionsParamsSortBy `form:"sortBy,omitempty" json:"sortBy,omitempty"`
 
-	// SortOrder Sort direction
+	// SortOrder Sort direction of `sortBy`; `desc` when omitted. Ignored without `sortBy`.
 	SortOrder *GetDmnResourceDefinitionsParamsSortOrder `form:"sortOrder,omitempty" json:"sortOrder,omitempty"`
 
 	// DmnResourceDefinitionId Filter by DMN resource definition ID to get all versions
@@ -1299,6 +1398,15 @@ type GetDmnResourceDefinitionsParamsSortBy string
 
 // GetDmnResourceDefinitionsParamsSortOrder defines parameters for GetDmnResourceDefinitions.
 type GetDmnResourceDefinitionsParamsSortOrder string
+
+// ResolveIncidentJSONBody defines parameters for ResolveIncident.
+type ResolveIncidentJSONBody struct {
+	// Retries Retries the job the incident leaves waiting has from now on, at most `jobs.maxRetries`. Absent, the resolution restores them from the task definition, unless retries were set for the job since its last series ended.
+	Retries *int32 `json:"retries,omitempty"`
+
+	// RetryAt When that job is handed out next; only together with `retries`. Absent, or in the past, means at once; later than now plus `jobs.maxRetryBackoff` is refused.
+	RetryAt *time.Time `json:"retryAt,omitempty"`
+}
 
 // GetJobsParams defines parameters for GetJobs.
 type GetJobsParams struct {
@@ -1320,10 +1428,10 @@ type GetJobsParams struct {
 	// Size Number of items per page (max 100)
 	Size *int32 `form:"size,omitempty" json:"size,omitempty"`
 
-	// SortBy Sort field
+	// SortBy Sort field. When omitted, the newest key comes first.
 	SortBy *GetJobsParamsSortBy `form:"sortBy,omitempty" json:"sortBy,omitempty"`
 
-	// SortOrder Sort direction
+	// SortOrder Sort direction of `sortBy`; `asc` when omitted. Ignored without `sortBy`.
 	SortOrder *GetJobsParamsSortOrder `form:"sortOrder,omitempty" json:"sortOrder,omitempty"`
 }
 
@@ -1343,11 +1451,56 @@ type CompleteJobJSONBody struct {
 	Variables *map[string]interface{} `json:"variables,omitempty"`
 }
 
+// ExtendJobLockJSONBody defines parameters for ExtendJobLock.
+type ExtendJobLockJSONBody struct {
+	// ClientId The client id of the job stream the job was delivered to.
+	ClientId string `json:"clientId"`
+
+	// DeliveryToken The `delivery_token` of the delivery whose lock to extend. Absent, the lock the client holds on the job is extended, whichever delivery it belongs to.
+	DeliveryToken *int64 `json:"deliveryToken,omitempty"`
+
+	// LockDuration ISO-8601 duration to lock the job for, counted from now. Absent means the subscription's lock duration.
+	LockDuration *string `json:"lockDuration,omitempty"`
+}
+
 // FailJobJSONBody defines parameters for FailJob.
 type FailJobJSONBody struct {
-	// ErrorCode The error code against which an error catch event is matched.
-	ErrorCode *string                 `json:"errorCode,omitempty"`
-	Variables *map[string]interface{} `json:"variables,omitempty"`
+	// ClientId The client id of the job stream the job was delivered to, whose lock the failure releases. Absent, a lock held on the job stands until it lapses.
+	ClientId *string `json:"clientId,omitempty"`
+
+	// DeliveryToken The delivery the failure belongs to - the `delivery_token` of the delivery over the job stream, taken from that delivery. A repeat of a recorded failure changes nothing, a failure of a superseded delivery is refused with `409`, and a token never handed out with `400`. Absent, every failure counts; a worker which never received the job over the stream sends none.
+	DeliveryToken *int64 `json:"deliveryToken,omitempty"`
+
+	// ErrorCode The error code against which an error catch event is matched. Absent or empty, the failure spends one of the job's retries.
+	ErrorCode *string `json:"errorCode,omitempty"`
+
+	// Message Why the job failed. Kept as `lastFailureMessage` on the job and, once the retries are exhausted, part of the incident message.
+	Message *string `json:"message,omitempty"`
+
+	// Retries Retries remaining after this failure. Absent means one less than now; a value above `jobs.maxRetries` is capped. Validated but otherwise ignored with an `errorCode`.
+	Retries *int32 `json:"retries,omitempty"`
+
+	// RetryBackoff ISO-8601 duration (for example `PT10S`) the job waits before it is handed out again. Absent means the `retryBackoff` of the task definition, else `jobs.defaultRetryBackoff`; `PT0S` means at once. Capped by `jobs.maxRetryBackoff`. Validated but otherwise ignored with an `errorCode`.
+	RetryBackoff *string                 `json:"retryBackoff,omitempty"`
+	Variables    *map[string]interface{} `json:"variables,omitempty"`
+}
+
+// GetJobFailuresParams defines parameters for GetJobFailures.
+type GetJobFailuresParams struct {
+	// Page Page number (1-based indexing)
+	Page *int32 `form:"page,omitempty" json:"page,omitempty"`
+
+	// Size Number of items per page (max 1000)
+	Size *int32 `form:"size,omitempty" json:"size,omitempty"`
+}
+
+// UpdateJobRetriesJSONBody defines parameters for UpdateJobRetries.
+type UpdateJobRetriesJSONBody struct {
+	// Retries Retries the job has from now on, at most `jobs.maxRetries`.
+	Retries int32 `json:"retries"`
+
+	// RetryAt When the job is handed out next. Absent, or in the past, means at once; later than now plus `jobs.maxRetryBackoff` is refused.
+	RetryAt *time.Time `json:"retryAt,omitempty"`
 }
 
 // PublishMessageJSONBody defines parameters for PublishMessage.
@@ -1387,13 +1540,13 @@ type GetProcessDefinitionsParams struct {
 	// Size Number of items per page (max 100)
 	Size *int32 `form:"size,omitempty" json:"size,omitempty"`
 
-	// OnlyLatest If true, returns only the latest version of each process definition grouped by bpmnProcessId
+	// OnlyLatest If true, returns only the latest version of each process definition grouped by bpmnProcessId, archived or not (see `archivedAt`)
 	OnlyLatest *bool `form:"onlyLatest,omitempty" json:"onlyLatest,omitempty"`
 
-	// SortBy Sort field
+	// SortBy Sort field. When omitted, the newest key comes first.
 	SortBy *GetProcessDefinitionsParamsSortBy `form:"sortBy,omitempty" json:"sortBy,omitempty"`
 
-	// SortOrder Sort direction
+	// SortOrder Sort direction of `sortBy`; `asc` when omitted. Ignored without `sortBy`.
 	SortOrder *GetProcessDefinitionsParamsSortOrder `form:"sortOrder,omitempty" json:"sortOrder,omitempty"`
 
 	// BpmnProcessId Filter by BPMN process ID to get all versions of a specific process
@@ -1408,12 +1561,6 @@ type GetProcessDefinitionsParamsSortBy string
 
 // GetProcessDefinitionsParamsSortOrder defines parameters for GetProcessDefinitions.
 type GetProcessDefinitionsParamsSortOrder string
-
-// CreateProcessDefinitionMultipartBody defines parameters for CreateProcessDefinition.
-type CreateProcessDefinitionMultipartBody struct {
-	// Resource BPMN process definition file (.bpmn format only, size limited by httpServer.maxRequestBodyBytes, 10 MiB by default)
-	Resource openapi_types.File `json:"resource"`
-}
 
 // GetProcessDefinitionStatisticsParams defines parameters for GetProcessDefinitionStatistics.
 type GetProcessDefinitionStatisticsParams struct {
@@ -1435,10 +1582,10 @@ type GetProcessDefinitionStatisticsParams struct {
 	// Search Search by BPMN process ID or BPMN process name (partial match)
 	Search *string `form:"search,omitempty" json:"search,omitempty"`
 
-	// SortBy Sort field
+	// SortBy Sort field. `incidentCount` sorts by `instanceCounts.withIncident`, the number of process instances with an unresolved incident, not by the number of their incidents. When omitted, the newest key comes first.
 	SortBy *GetProcessDefinitionStatisticsParamsSortBy `form:"sortBy,omitempty" json:"sortBy,omitempty"`
 
-	// SortOrder Sort direction
+	// SortOrder Sort direction of `sortBy`; `asc` when omitted. Ignored without `sortBy`.
 	SortOrder *GetProcessDefinitionStatisticsParamsSortOrder `form:"sortOrder,omitempty" json:"sortOrder,omitempty"`
 }
 
@@ -1468,10 +1615,10 @@ type GetProcessInstancesParams struct {
 	// BpmnProcessId Filter by BPMN process ID (returns instances across all versions)
 	BpmnProcessId *string `form:"bpmnProcessId,omitempty" json:"bpmnProcessId,omitempty"`
 
-	// SortBy Sort field (applies globally across partitions)
+	// SortBy Sort field (applies globally across partitions). When omitted, the latest created instance comes first.
 	SortBy *GetProcessInstancesParamsSortBy `form:"sortBy,omitempty" json:"sortBy,omitempty"`
 
-	// SortOrder Sort direction
+	// SortOrder Sort direction of `sortBy`; `desc` when omitted. Ignored without `sortBy`.
 	SortOrder *GetProcessInstancesParamsSortOrder `form:"sortOrder,omitempty" json:"sortOrder,omitempty"`
 
 	// CreatedFrom Filter - created after this date
@@ -1521,10 +1668,10 @@ type GetChildProcessInstancesParams struct {
 	// Size Number of items per page
 	Size *int32 `form:"size,omitempty" json:"size,omitempty"`
 
-	// SortBy Sort field (applies globally across partitions)
+	// SortBy Sort field (applies globally across partitions). When omitted, the latest created instance comes first.
 	SortBy *GetChildProcessInstancesParamsSortBy `form:"sortBy,omitempty" json:"sortBy,omitempty"`
 
-	// SortOrder Sort direction
+	// SortOrder Sort direction of `sortBy`; `desc` when omitted. Ignored without `sortBy`.
 	SortOrder *GetChildProcessInstancesParamsSortOrder `form:"sortOrder,omitempty" json:"sortOrder,omitempty"`
 
 	// State Filter by state
@@ -1542,22 +1689,28 @@ type GetChildProcessInstancesParamsState string
 
 // GetProcessInstanceErrorSubscriptionsParams defines parameters for GetProcessInstanceErrorSubscriptions.
 type GetProcessInstanceErrorSubscriptionsParams struct {
-	Page  *int32                  `form:"page,omitempty" json:"page,omitempty"`
-	Size  *int32                  `form:"size,omitempty" json:"size,omitempty"`
+	Page *int32 `form:"page,omitempty" json:"page,omitempty"`
+	Size *int32 `form:"size,omitempty" json:"size,omitempty"`
+
+	// State Filter by state (omit to list subscriptions in every state)
 	State *EventSubscriptionState `form:"state,omitempty" json:"state,omitempty"`
 }
 
 // GetProcessInstanceMessageSubscriptionsParams defines parameters for GetProcessInstanceMessageSubscriptions.
 type GetProcessInstanceMessageSubscriptionsParams struct {
-	Page  *int32                  `form:"page,omitempty" json:"page,omitempty"`
-	Size  *int32                  `form:"size,omitempty" json:"size,omitempty"`
+	Page *int32 `form:"page,omitempty" json:"page,omitempty"`
+	Size *int32 `form:"size,omitempty" json:"size,omitempty"`
+
+	// State Filter by state (omit to list subscriptions in every state)
 	State *EventSubscriptionState `form:"state,omitempty" json:"state,omitempty"`
 }
 
 // GetProcessInstanceTimerSubscriptionsParams defines parameters for GetProcessInstanceTimerSubscriptions.
 type GetProcessInstanceTimerSubscriptionsParams struct {
-	Page  *int32                  `form:"page,omitempty" json:"page,omitempty"`
-	Size  *int32                  `form:"size,omitempty" json:"size,omitempty"`
+	Page *int32 `form:"page,omitempty" json:"page,omitempty"`
+	Size *int32 `form:"size,omitempty" json:"size,omitempty"`
+
+	// State Filter by state (omit to list subscriptions in every state)
 	State *EventSubscriptionState `form:"state,omitempty" json:"state,omitempty"`
 }
 
@@ -1567,10 +1720,12 @@ type GetHistoryParams struct {
 	Page *int32 `form:"page,omitempty" json:"page,omitempty"`
 
 	// Size Number of items per page (max 1000)
-	Size   *int32                  `form:"size,omitempty" json:"size,omitempty"`
+	Size *int32 `form:"size,omitempty" json:"size,omitempty"`
+
+	// SortBy Sort field. When omitted, the latest created element comes first.
 	SortBy *GetHistoryParamsSortBy `form:"sortBy,omitempty" json:"sortBy,omitempty"`
 
-	// SortOrder Sort direction
+	// SortOrder Sort direction of `sortBy`; `asc` when omitted. Ignored without `sortBy`.
 	SortOrder *GetHistoryParamsSortOrder `form:"sortOrder,omitempty" json:"sortOrder,omitempty"`
 }
 
@@ -1612,14 +1767,23 @@ type UpdateProcessInstanceVariablesJSONBody struct {
 // EvaluateDecisionJSONRequestBody defines body for EvaluateDecision for application/json ContentType.
 type EvaluateDecisionJSONRequestBody EvaluateDecisionJSONBody
 
+// ResolveIncidentJSONRequestBody defines body for ResolveIncident for application/json ContentType.
+type ResolveIncidentJSONRequestBody ResolveIncidentJSONBody
+
 // AssignJobJSONRequestBody defines body for AssignJob for application/json ContentType.
 type AssignJobJSONRequestBody AssignJobJSONBody
 
 // CompleteJobJSONRequestBody defines body for CompleteJob for application/json ContentType.
 type CompleteJobJSONRequestBody CompleteJobJSONBody
 
+// ExtendJobLockJSONRequestBody defines body for ExtendJobLock for application/json ContentType.
+type ExtendJobLockJSONRequestBody ExtendJobLockJSONBody
+
 // FailJobJSONRequestBody defines body for FailJob for application/json ContentType.
 type FailJobJSONRequestBody FailJobJSONBody
+
+// UpdateJobRetriesJSONRequestBody defines body for UpdateJobRetries for application/json ContentType.
+type UpdateJobRetriesJSONRequestBody UpdateJobRetriesJSONBody
 
 // PublishMessageJSONRequestBody defines body for PublishMessage for application/json ContentType.
 type PublishMessageJSONRequestBody PublishMessageJSONBody
@@ -1629,9 +1793,6 @@ type ModifyProcessInstanceJSONRequestBody ModifyProcessInstanceJSONBody
 
 // StartProcessInstanceOnElementsJSONRequestBody defines body for StartProcessInstanceOnElements for application/json ContentType.
 type StartProcessInstanceOnElementsJSONRequestBody StartProcessInstanceOnElementsJSONBody
-
-// CreateProcessDefinitionMultipartRequestBody defines body for CreateProcessDefinition for multipart/form-data ContentType.
-type CreateProcessDefinitionMultipartRequestBody CreateProcessDefinitionMultipartBody
 
 // CreateProcessInstanceJSONRequestBody defines body for CreateProcessInstance for application/json ContentType.
 type CreateProcessInstanceJSONRequestBody CreateProcessInstanceJSONBody
@@ -1732,8 +1893,10 @@ type ClientInterface interface {
 	// GetDmnResourceDefinition request
 	GetDmnResourceDefinition(ctx context.Context, dmnResourceDefinitionKey int64, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// ResolveIncident request
-	ResolveIncident(ctx context.Context, incidentKey int64, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// ResolveIncidentWithBody request with any body
+	ResolveIncidentWithBody(ctx context.Context, incidentKey int64, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	ResolveIncident(ctx context.Context, incidentKey int64, body ResolveIncidentJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetJobs request
 	GetJobs(ctx context.Context, params *GetJobsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -1751,10 +1914,23 @@ type ClientInterface interface {
 
 	CompleteJob(ctx context.Context, jobKey int64, body CompleteJobJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ExtendJobLockWithBody request with any body
+	ExtendJobLockWithBody(ctx context.Context, jobKey int64, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	ExtendJobLock(ctx context.Context, jobKey int64, body ExtendJobLockJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// FailJobWithBody request with any body
 	FailJobWithBody(ctx context.Context, jobKey int64, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	FailJob(ctx context.Context, jobKey int64, body FailJobJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetJobFailures request
+	GetJobFailures(ctx context.Context, jobKey int64, params *GetJobFailuresParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateJobRetriesWithBody request with any body
+	UpdateJobRetriesWithBody(ctx context.Context, jobKey int64, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UpdateJobRetries(ctx context.Context, jobKey int64, body UpdateJobRetriesJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// PublishMessageWithBody request with any body
 	PublishMessageWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -1780,8 +1956,14 @@ type ClientInterface interface {
 	// GetProcessDefinitionStatistics request
 	GetProcessDefinitionStatistics(ctx context.Context, params *GetProcessDefinitionStatisticsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// DeleteProcessDefinition request
+	DeleteProcessDefinition(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetProcessDefinition request
 	GetProcessDefinition(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ArchiveProcessDefinition request
+	ArchiveProcessDefinition(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetProcessDefinitionElementStatistics request
 	GetProcessDefinitionElementStatistics(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -1923,8 +2105,20 @@ func (c *Client) GetDmnResourceDefinition(ctx context.Context, dmnResourceDefini
 	return c.Client.Do(req)
 }
 
-func (c *Client) ResolveIncident(ctx context.Context, incidentKey int64, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewResolveIncidentRequest(c.Server, incidentKey)
+func (c *Client) ResolveIncidentWithBody(ctx context.Context, incidentKey int64, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewResolveIncidentRequestWithBody(c.Server, incidentKey, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ResolveIncident(ctx context.Context, incidentKey int64, body ResolveIncidentJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewResolveIncidentRequest(c.Server, incidentKey, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2007,6 +2201,30 @@ func (c *Client) CompleteJob(ctx context.Context, jobKey int64, body CompleteJob
 	return c.Client.Do(req)
 }
 
+func (c *Client) ExtendJobLockWithBody(ctx context.Context, jobKey int64, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewExtendJobLockRequestWithBody(c.Server, jobKey, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ExtendJobLock(ctx context.Context, jobKey int64, body ExtendJobLockJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewExtendJobLockRequest(c.Server, jobKey, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) FailJobWithBody(ctx context.Context, jobKey int64, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewFailJobRequestWithBody(c.Server, jobKey, contentType, body)
 	if err != nil {
@@ -2021,6 +2239,42 @@ func (c *Client) FailJobWithBody(ctx context.Context, jobKey int64, contentType 
 
 func (c *Client) FailJob(ctx context.Context, jobKey int64, body FailJobJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewFailJobRequest(c.Server, jobKey, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetJobFailures(ctx context.Context, jobKey int64, params *GetJobFailuresParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetJobFailuresRequest(c.Server, jobKey, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UpdateJobRetriesWithBody(ctx context.Context, jobKey int64, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateJobRetriesRequestWithBody(c.Server, jobKey, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UpdateJobRetries(ctx context.Context, jobKey int64, body UpdateJobRetriesJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateJobRetriesRequest(c.Server, jobKey, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2139,8 +2393,32 @@ func (c *Client) GetProcessDefinitionStatistics(ctx context.Context, params *Get
 	return c.Client.Do(req)
 }
 
+func (c *Client) DeleteProcessDefinition(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteProcessDefinitionRequest(c.Server, processDefinitionKey)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) GetProcessDefinition(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetProcessDefinitionRequest(c.Server, processDefinitionKey)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ArchiveProcessDefinition(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewArchiveProcessDefinitionRequest(c.Server, processDefinitionKey)
 	if err != nil {
 		return nil, err
 	}
@@ -2811,8 +3089,19 @@ func NewGetDmnResourceDefinitionRequest(server string, dmnResourceDefinitionKey 
 	return req, nil
 }
 
-// NewResolveIncidentRequest generates requests for ResolveIncident
-func NewResolveIncidentRequest(server string, incidentKey int64) (*http.Request, error) {
+// NewResolveIncidentRequest calls the generic ResolveIncident builder with application/json body
+func NewResolveIncidentRequest(server string, incidentKey int64, body ResolveIncidentJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewResolveIncidentRequestWithBody(server, incidentKey, "application/json", bodyReader)
+}
+
+// NewResolveIncidentRequestWithBody generates requests for ResolveIncident with any type of body
+func NewResolveIncidentRequestWithBody(server string, incidentKey int64, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -2837,10 +3126,12 @@ func NewResolveIncidentRequest(server string, incidentKey int64) (*http.Request,
 		return nil, err
 	}
 
-	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
 	if err != nil {
 		return nil, err
 	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -3111,6 +3402,53 @@ func NewCompleteJobRequestWithBody(server string, jobKey int64, contentType stri
 	return req, nil
 }
 
+// NewExtendJobLockRequest calls the generic ExtendJobLock builder with application/json body
+func NewExtendJobLockRequest(server string, jobKey int64, body ExtendJobLockJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewExtendJobLockRequestWithBody(server, jobKey, "application/json", bodyReader)
+}
+
+// NewExtendJobLockRequestWithBody generates requests for ExtendJobLock with any type of body
+func NewExtendJobLockRequestWithBody(server string, jobKey int64, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "jobKey", jobKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "integer", Format: "int64"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/jobs/%s/extend-lock", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewFailJobRequest calls the generic FailJob builder with application/json body
 func NewFailJobRequest(server string, jobKey int64, body FailJobJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -3139,6 +3477,126 @@ func NewFailJobRequestWithBody(server string, jobKey int64, contentType string, 
 	}
 
 	operationPath := fmt.Sprintf("/jobs/%s/fail", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewGetJobFailuresRequest generates requests for GetJobFailures
+func NewGetJobFailuresRequest(server string, jobKey int64, params *GetJobFailuresParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "jobKey", jobKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "integer", Format: "int64"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/jobs/%s/failures", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Page != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "page", *params.Page, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int32"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Size != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "size", *params.Size, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int32"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUpdateJobRetriesRequest calls the generic UpdateJobRetries builder with application/json body
+func NewUpdateJobRetriesRequest(server string, jobKey int64, body UpdateJobRetriesJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUpdateJobRetriesRequestWithBody(server, jobKey, "application/json", bodyReader)
+}
+
+// NewUpdateJobRetriesRequestWithBody generates requests for UpdateJobRetries with any type of body
+func NewUpdateJobRetriesRequestWithBody(server string, jobKey int64, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "jobKey", jobKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "integer", Format: "int64"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/jobs/%s/retries", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -3571,6 +4029,40 @@ func NewGetProcessDefinitionStatisticsRequest(server string, params *GetProcessD
 	return req, nil
 }
 
+// NewDeleteProcessDefinitionRequest generates requests for DeleteProcessDefinition
+func NewDeleteProcessDefinitionRequest(server string, processDefinitionKey int64) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "processDefinitionKey", processDefinitionKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "integer", Format: "int64"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/process-definitions/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGetProcessDefinitionRequest generates requests for GetProcessDefinition
 func NewGetProcessDefinitionRequest(server string, processDefinitionKey int64) (*http.Request, error) {
 	var err error
@@ -3598,6 +4090,40 @@ func NewGetProcessDefinitionRequest(server string, processDefinitionKey int64) (
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewArchiveProcessDefinitionRequest generates requests for ArchiveProcessDefinition
+func NewArchiveProcessDefinitionRequest(server string, processDefinitionKey int64) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "processDefinitionKey", processDefinitionKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "integer", Format: "int64"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/process-definitions/%s/archive", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -4817,8 +5343,10 @@ type ClientWithResponsesInterface interface {
 	// GetDmnResourceDefinitionWithResponse request
 	GetDmnResourceDefinitionWithResponse(ctx context.Context, dmnResourceDefinitionKey int64, reqEditors ...RequestEditorFn) (*GetDmnResourceDefinitionResponse, error)
 
-	// ResolveIncidentWithResponse request
-	ResolveIncidentWithResponse(ctx context.Context, incidentKey int64, reqEditors ...RequestEditorFn) (*ResolveIncidentResponse, error)
+	// ResolveIncidentWithBodyWithResponse request with any body
+	ResolveIncidentWithBodyWithResponse(ctx context.Context, incidentKey int64, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ResolveIncidentResponse, error)
+
+	ResolveIncidentWithResponse(ctx context.Context, incidentKey int64, body ResolveIncidentJSONRequestBody, reqEditors ...RequestEditorFn) (*ResolveIncidentResponse, error)
 
 	// GetJobsWithResponse request
 	GetJobsWithResponse(ctx context.Context, params *GetJobsParams, reqEditors ...RequestEditorFn) (*GetJobsResponse, error)
@@ -4836,10 +5364,23 @@ type ClientWithResponsesInterface interface {
 
 	CompleteJobWithResponse(ctx context.Context, jobKey int64, body CompleteJobJSONRequestBody, reqEditors ...RequestEditorFn) (*CompleteJobResponse, error)
 
+	// ExtendJobLockWithBodyWithResponse request with any body
+	ExtendJobLockWithBodyWithResponse(ctx context.Context, jobKey int64, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ExtendJobLockResponse, error)
+
+	ExtendJobLockWithResponse(ctx context.Context, jobKey int64, body ExtendJobLockJSONRequestBody, reqEditors ...RequestEditorFn) (*ExtendJobLockResponse, error)
+
 	// FailJobWithBodyWithResponse request with any body
 	FailJobWithBodyWithResponse(ctx context.Context, jobKey int64, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*FailJobResponse, error)
 
 	FailJobWithResponse(ctx context.Context, jobKey int64, body FailJobJSONRequestBody, reqEditors ...RequestEditorFn) (*FailJobResponse, error)
+
+	// GetJobFailuresWithResponse request
+	GetJobFailuresWithResponse(ctx context.Context, jobKey int64, params *GetJobFailuresParams, reqEditors ...RequestEditorFn) (*GetJobFailuresResponse, error)
+
+	// UpdateJobRetriesWithBodyWithResponse request with any body
+	UpdateJobRetriesWithBodyWithResponse(ctx context.Context, jobKey int64, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateJobRetriesResponse, error)
+
+	UpdateJobRetriesWithResponse(ctx context.Context, jobKey int64, body UpdateJobRetriesJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateJobRetriesResponse, error)
 
 	// PublishMessageWithBodyWithResponse request with any body
 	PublishMessageWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PublishMessageResponse, error)
@@ -4865,8 +5406,14 @@ type ClientWithResponsesInterface interface {
 	// GetProcessDefinitionStatisticsWithResponse request
 	GetProcessDefinitionStatisticsWithResponse(ctx context.Context, params *GetProcessDefinitionStatisticsParams, reqEditors ...RequestEditorFn) (*GetProcessDefinitionStatisticsResponse, error)
 
+	// DeleteProcessDefinitionWithResponse request
+	DeleteProcessDefinitionWithResponse(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*DeleteProcessDefinitionResponse, error)
+
 	// GetProcessDefinitionWithResponse request
 	GetProcessDefinitionWithResponse(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*GetProcessDefinitionResponse, error)
+
+	// ArchiveProcessDefinitionWithResponse request
+	ArchiveProcessDefinitionWithResponse(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*ArchiveProcessDefinitionResponse, error)
 
 	// GetProcessDefinitionElementStatisticsWithResponse request
 	GetProcessDefinitionElementStatisticsWithResponse(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*GetProcessDefinitionElementStatisticsResponse, error)
@@ -4935,6 +5482,7 @@ type EvaluateDecisionResponse struct {
 	JSON415      *UnsupportedMediaType
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -4969,6 +5517,7 @@ type GetDecisionInstancesResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5003,6 +5552,7 @@ type GetDecisionInstanceResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5037,6 +5587,7 @@ type GetDmnResourceDefinitionsResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5078,6 +5629,7 @@ type CreateDmnResourceDefinitionResponse struct {
 	JSON415 *UnsupportedMediaType
 	JSON500 *Error
 	JSON502 *Error
+	JSON503 *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5113,6 +5665,7 @@ type GetDmnResourceDefinitionResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5145,8 +5698,12 @@ type ResolveIncidentResponse struct {
 	JSON400      *Error
 	JSON404      *Error
 	JSON405      *MethodNotAllowed
+	JSON409      *Error
+	JSON413      *PayloadTooLarge
+	JSON415      *UnsupportedMediaType
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5181,6 +5738,7 @@ type GetJobsResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5215,6 +5773,7 @@ type GetJobResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5251,6 +5810,7 @@ type AssignJobResponse struct {
 	JSON415      *UnsupportedMediaType
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5283,10 +5843,12 @@ type CompleteJobResponse struct {
 	JSON400      *Error
 	JSON404      *Error
 	JSON405      *MethodNotAllowed
+	JSON409      *Error
 	JSON413      *PayloadTooLarge
 	JSON415      *UnsupportedMediaType
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5313,16 +5875,60 @@ func (r CompleteJobResponse) ContentType() string {
 	return ""
 }
 
+type ExtendJobLockResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *struct {
+		// LockUntil When the extended lock lapses, on the clock of the partition leader.
+		LockUntil time.Time `json:"lockUntil"`
+	}
+	JSON400 *Error
+	JSON404 *Error
+	JSON405 *MethodNotAllowed
+	JSON409 *Error
+	JSON413 *PayloadTooLarge
+	JSON415 *UnsupportedMediaType
+	JSON500 *Error
+	JSON502 *Error
+	JSON503 *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r ExtendJobLockResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ExtendJobLockResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ExtendJobLockResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type FailJobResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON400      *Error
 	JSON404      *Error
 	JSON405      *MethodNotAllowed
+	JSON409      *Error
 	JSON413      *PayloadTooLarge
 	JSON415      *UnsupportedMediaType
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5349,6 +5955,80 @@ func (r FailJobResponse) ContentType() string {
 	return ""
 }
 
+type GetJobFailuresResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *JobFailurePage
+	JSON400      *Error
+	JSON404      *Error
+	JSON405      *MethodNotAllowed
+	JSON500      *Error
+	JSON502      *Error
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r GetJobFailuresResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetJobFailuresResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetJobFailuresResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type UpdateJobRetriesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON400      *Error
+	JSON404      *Error
+	JSON405      *MethodNotAllowed
+	JSON409      *Error
+	JSON413      *PayloadTooLarge
+	JSON415      *UnsupportedMediaType
+	JSON500      *Error
+	JSON502      *Error
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r UpdateJobRetriesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UpdateJobRetriesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r UpdateJobRetriesResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type PublishMessageResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -5359,6 +6039,7 @@ type PublishMessageResponse struct {
 	JSON415      *UnsupportedMediaType
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5399,6 +6080,7 @@ type ModifyProcessInstanceResponse struct {
 	JSON415 *UnsupportedMediaType
 	JSON500 *Error
 	JSON502 *Error
+	JSON503 *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5432,10 +6114,12 @@ type StartProcessInstanceOnElementsResponse struct {
 	JSON400      *Error
 	JSON404      *Error
 	JSON405      *MethodNotAllowed
+	JSON409      *Error
 	JSON413      *PayloadTooLarge
 	JSON415      *UnsupportedMediaType
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5469,6 +6153,7 @@ type GetProcessDefinitionsResponse struct {
 	JSON400      *Error
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5506,10 +6191,12 @@ type CreateProcessDefinitionResponse struct {
 	}
 	JSON400 *Error
 	JSON405 *MethodNotAllowed
+	JSON409 *Error
 	JSON413 *PayloadTooLarge
 	JSON415 *UnsupportedMediaType
 	JSON500 *Error
 	JSON502 *Error
+	JSON503 *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5544,6 +6231,7 @@ type GetProcessDefinitionStatisticsResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5570,6 +6258,42 @@ func (r GetProcessDefinitionStatisticsResponse) ContentType() string {
 	return ""
 }
 
+type DeleteProcessDefinitionResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON400      *Error
+	JSON404      *Error
+	JSON405      *MethodNotAllowed
+	JSON409      *Error
+	JSON500      *Error
+	JSON502      *Error
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteProcessDefinitionResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteProcessDefinitionResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeleteProcessDefinitionResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type GetProcessDefinitionResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -5578,6 +6302,7 @@ type GetProcessDefinitionResponse struct {
 	JSON404      *Error
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5604,6 +6329,41 @@ func (r GetProcessDefinitionResponse) ContentType() string {
 	return ""
 }
 
+type ArchiveProcessDefinitionResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON400      *Error
+	JSON404      *Error
+	JSON405      *MethodNotAllowed
+	JSON500      *Error
+	JSON502      *Error
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r ArchiveProcessDefinitionResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ArchiveProcessDefinitionResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ArchiveProcessDefinitionResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type GetProcessDefinitionElementStatisticsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -5613,6 +6373,7 @@ type GetProcessDefinitionElementStatisticsResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5647,6 +6408,7 @@ type GetProcessInstancesResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5680,10 +6442,12 @@ type CreateProcessInstanceResponse struct {
 	JSON400      *Error
 	JSON404      *Error
 	JSON405      *MethodNotAllowed
+	JSON409      *Error
 	JSON413      *PayloadTooLarge
 	JSON415      *UnsupportedMediaType
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5718,6 +6482,7 @@ type GetProcessInstanceResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5753,6 +6518,7 @@ type CancelProcessInstanceResponse struct {
 	JSON409      *Error
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5787,6 +6553,7 @@ type GetChildProcessInstancesResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5821,6 +6588,7 @@ type GetProcessInstanceErrorSubscriptionsResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5855,6 +6623,7 @@ type GetProcessInstanceMessageSubscriptionsResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5889,6 +6658,7 @@ type GetProcessInstanceTimerSubscriptionsResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5923,6 +6693,7 @@ type GetHistoryResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5957,6 +6728,7 @@ type GetIncidentsResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -5991,6 +6763,7 @@ type GetProcessInstanceJobsResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6026,6 +6799,7 @@ type GetProcessInstanceElementStatisticsResponse struct {
 	JSON405      *MethodNotAllowed
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6063,6 +6837,7 @@ type UpdateProcessInstanceVariablesResponse struct {
 	JSON415      *UnsupportedMediaType
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6098,6 +6873,7 @@ type DeleteProcessInstanceVariableResponse struct {
 	JSON409      *Error
 	JSON500      *Error
 	JSON502      *Error
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -6248,9 +7024,17 @@ func (c *ClientWithResponses) GetDmnResourceDefinitionWithResponse(ctx context.C
 	return ParseGetDmnResourceDefinitionResponse(rsp)
 }
 
-// ResolveIncidentWithResponse request returning *ResolveIncidentResponse
-func (c *ClientWithResponses) ResolveIncidentWithResponse(ctx context.Context, incidentKey int64, reqEditors ...RequestEditorFn) (*ResolveIncidentResponse, error) {
-	rsp, err := c.ResolveIncident(ctx, incidentKey, reqEditors...)
+// ResolveIncidentWithBodyWithResponse request with arbitrary body returning *ResolveIncidentResponse
+func (c *ClientWithResponses) ResolveIncidentWithBodyWithResponse(ctx context.Context, incidentKey int64, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ResolveIncidentResponse, error) {
+	rsp, err := c.ResolveIncidentWithBody(ctx, incidentKey, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseResolveIncidentResponse(rsp)
+}
+
+func (c *ClientWithResponses) ResolveIncidentWithResponse(ctx context.Context, incidentKey int64, body ResolveIncidentJSONRequestBody, reqEditors ...RequestEditorFn) (*ResolveIncidentResponse, error) {
+	rsp, err := c.ResolveIncident(ctx, incidentKey, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -6309,6 +7093,23 @@ func (c *ClientWithResponses) CompleteJobWithResponse(ctx context.Context, jobKe
 	return ParseCompleteJobResponse(rsp)
 }
 
+// ExtendJobLockWithBodyWithResponse request with arbitrary body returning *ExtendJobLockResponse
+func (c *ClientWithResponses) ExtendJobLockWithBodyWithResponse(ctx context.Context, jobKey int64, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ExtendJobLockResponse, error) {
+	rsp, err := c.ExtendJobLockWithBody(ctx, jobKey, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseExtendJobLockResponse(rsp)
+}
+
+func (c *ClientWithResponses) ExtendJobLockWithResponse(ctx context.Context, jobKey int64, body ExtendJobLockJSONRequestBody, reqEditors ...RequestEditorFn) (*ExtendJobLockResponse, error) {
+	rsp, err := c.ExtendJobLock(ctx, jobKey, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseExtendJobLockResponse(rsp)
+}
+
 // FailJobWithBodyWithResponse request with arbitrary body returning *FailJobResponse
 func (c *ClientWithResponses) FailJobWithBodyWithResponse(ctx context.Context, jobKey int64, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*FailJobResponse, error) {
 	rsp, err := c.FailJobWithBody(ctx, jobKey, contentType, body, reqEditors...)
@@ -6324,6 +7125,32 @@ func (c *ClientWithResponses) FailJobWithResponse(ctx context.Context, jobKey in
 		return nil, err
 	}
 	return ParseFailJobResponse(rsp)
+}
+
+// GetJobFailuresWithResponse request returning *GetJobFailuresResponse
+func (c *ClientWithResponses) GetJobFailuresWithResponse(ctx context.Context, jobKey int64, params *GetJobFailuresParams, reqEditors ...RequestEditorFn) (*GetJobFailuresResponse, error) {
+	rsp, err := c.GetJobFailures(ctx, jobKey, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetJobFailuresResponse(rsp)
+}
+
+// UpdateJobRetriesWithBodyWithResponse request with arbitrary body returning *UpdateJobRetriesResponse
+func (c *ClientWithResponses) UpdateJobRetriesWithBodyWithResponse(ctx context.Context, jobKey int64, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateJobRetriesResponse, error) {
+	rsp, err := c.UpdateJobRetriesWithBody(ctx, jobKey, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateJobRetriesResponse(rsp)
+}
+
+func (c *ClientWithResponses) UpdateJobRetriesWithResponse(ctx context.Context, jobKey int64, body UpdateJobRetriesJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateJobRetriesResponse, error) {
+	rsp, err := c.UpdateJobRetries(ctx, jobKey, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateJobRetriesResponse(rsp)
 }
 
 // PublishMessageWithBodyWithResponse request with arbitrary body returning *PublishMessageResponse
@@ -6404,6 +7231,15 @@ func (c *ClientWithResponses) GetProcessDefinitionStatisticsWithResponse(ctx con
 	return ParseGetProcessDefinitionStatisticsResponse(rsp)
 }
 
+// DeleteProcessDefinitionWithResponse request returning *DeleteProcessDefinitionResponse
+func (c *ClientWithResponses) DeleteProcessDefinitionWithResponse(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*DeleteProcessDefinitionResponse, error) {
+	rsp, err := c.DeleteProcessDefinition(ctx, processDefinitionKey, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteProcessDefinitionResponse(rsp)
+}
+
 // GetProcessDefinitionWithResponse request returning *GetProcessDefinitionResponse
 func (c *ClientWithResponses) GetProcessDefinitionWithResponse(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*GetProcessDefinitionResponse, error) {
 	rsp, err := c.GetProcessDefinition(ctx, processDefinitionKey, reqEditors...)
@@ -6411,6 +7247,15 @@ func (c *ClientWithResponses) GetProcessDefinitionWithResponse(ctx context.Conte
 		return nil, err
 	}
 	return ParseGetProcessDefinitionResponse(rsp)
+}
+
+// ArchiveProcessDefinitionWithResponse request returning *ArchiveProcessDefinitionResponse
+func (c *ClientWithResponses) ArchiveProcessDefinitionWithResponse(ctx context.Context, processDefinitionKey int64, reqEditors ...RequestEditorFn) (*ArchiveProcessDefinitionResponse, error) {
+	rsp, err := c.ArchiveProcessDefinition(ctx, processDefinitionKey, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseArchiveProcessDefinitionResponse(rsp)
 }
 
 // GetProcessDefinitionElementStatisticsWithResponse request returning *GetProcessDefinitionElementStatisticsResponse
@@ -6652,6 +7497,13 @@ func ParseEvaluateDecisionResponse(rsp *http.Response) (*EvaluateDecisionRespons
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -6705,6 +7557,13 @@ func ParseGetDecisionInstancesResponse(rsp *http.Response) (*GetDecisionInstance
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -6760,6 +7619,13 @@ func ParseGetDecisionInstanceResponse(rsp *http.Response) (*GetDecisionInstanceR
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -6813,6 +7679,13 @@ func ParseGetDmnResourceDefinitionsResponse(rsp *http.Response) (*GetDmnResource
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -6893,6 +7766,13 @@ func ParseCreateDmnResourceDefinitionResponse(rsp *http.Response) (*CreateDmnRes
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -6954,6 +7834,13 @@ func ParseGetDmnResourceDefinitionResponse(rsp *http.Response) (*GetDmnResourceD
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -6994,6 +7881,27 @@ func ParseResolveIncidentResponse(rsp *http.Response) (*ResolveIncidentResponse,
 		}
 		response.JSON405 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest PayloadTooLarge
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest UnsupportedMediaType
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON415 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest Error
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -7007,6 +7915,13 @@ func ParseResolveIncidentResponse(rsp *http.Response) (*ResolveIncidentResponse,
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -7062,6 +7977,13 @@ func ParseGetJobsResponse(rsp *http.Response) (*GetJobsResponse, error) {
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -7115,6 +8037,13 @@ func ParseGetJobResponse(rsp *http.Response) (*GetJobResponse, error) {
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -7184,6 +8113,13 @@ func ParseAssignJobResponse(rsp *http.Response) (*AssignJobResponse, error) {
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -7224,6 +8160,13 @@ func ParseCompleteJobResponse(rsp *http.Response) (*CompleteJobResponse, error) 
 		}
 		response.JSON405 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
 		var dest PayloadTooLarge
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -7251,6 +8194,105 @@ func ParseCompleteJobResponse(rsp *http.Response) (*CompleteJobResponse, error) 
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseExtendJobLockResponse parses an HTTP response from a ExtendJobLockWithResponse call
+func ParseExtendJobLockResponse(rsp *http.Response) (*ExtendJobLockResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ExtendJobLockResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			// LockUntil When the extended lock lapses, on the clock of the partition leader.
+			LockUntil time.Time `json:"lockUntil"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 405:
+		var dest MethodNotAllowed
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON405 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest PayloadTooLarge
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest UnsupportedMediaType
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON415 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -7292,6 +8334,13 @@ func ParseFailJobResponse(rsp *http.Response) (*FailJobResponse, error) {
 		}
 		response.JSON405 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
 		var dest PayloadTooLarge
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -7319,6 +8368,163 @@ func ParseFailJobResponse(rsp *http.Response) (*FailJobResponse, error) {
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetJobFailuresResponse parses an HTTP response from a GetJobFailuresWithResponse call
+func ParseGetJobFailuresResponse(rsp *http.Response) (*GetJobFailuresResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetJobFailuresResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest JobFailurePage
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 405:
+		var dest MethodNotAllowed
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON405 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUpdateJobRetriesResponse parses an HTTP response from a UpdateJobRetriesWithResponse call
+func ParseUpdateJobRetriesResponse(rsp *http.Response) (*UpdateJobRetriesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UpdateJobRetriesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 405:
+		var dest MethodNotAllowed
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON405 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest PayloadTooLarge
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest UnsupportedMediaType
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON415 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -7387,6 +8593,13 @@ func ParsePublishMessageResponse(rsp *http.Response) (*PublishMessageResponse, e
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -7466,6 +8679,13 @@ func ParseModifyProcessInstanceResponse(rsp *http.Response) (*ModifyProcessInsta
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -7513,6 +8733,13 @@ func ParseStartProcessInstanceOnElementsResponse(rsp *http.Response) (*StartProc
 		}
 		response.JSON405 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
 		var dest PayloadTooLarge
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -7540,6 +8767,13 @@ func ParseStartProcessInstanceOnElementsResponse(rsp *http.Response) (*StartProc
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -7587,6 +8821,13 @@ func ParseGetProcessDefinitionsResponse(rsp *http.Response) (*GetProcessDefiniti
 			return nil, err
 		}
 		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -7639,6 +8880,13 @@ func ParseCreateProcessDefinitionResponse(rsp *http.Response) (*CreateProcessDef
 		}
 		response.JSON405 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
 		var dest PayloadTooLarge
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -7666,6 +8914,13 @@ func ParseCreateProcessDefinitionResponse(rsp *http.Response) (*CreateProcessDef
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -7721,6 +8976,81 @@ func ParseGetProcessDefinitionStatisticsResponse(rsp *http.Response) (*GetProces
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseDeleteProcessDefinitionResponse parses an HTTP response from a DeleteProcessDefinitionWithResponse call
+func ParseDeleteProcessDefinitionResponse(rsp *http.Response) (*DeleteProcessDefinitionResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteProcessDefinitionResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 405:
+		var dest MethodNotAllowed
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON405 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -7774,6 +9104,74 @@ func ParseGetProcessDefinitionResponse(rsp *http.Response) (*GetProcessDefinitio
 			return nil, err
 		}
 		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseArchiveProcessDefinitionResponse parses an HTTP response from a ArchiveProcessDefinitionWithResponse call
+func ParseArchiveProcessDefinitionResponse(rsp *http.Response) (*ArchiveProcessDefinitionResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ArchiveProcessDefinitionResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 405:
+		var dest MethodNotAllowed
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON405 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -7836,6 +9234,13 @@ func ParseGetProcessDefinitionElementStatisticsResponse(rsp *http.Response) (*Ge
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -7890,6 +9295,13 @@ func ParseGetProcessInstancesResponse(rsp *http.Response) (*GetProcessInstancesR
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -7937,6 +9349,13 @@ func ParseCreateProcessInstanceResponse(rsp *http.Response) (*CreateProcessInsta
 		}
 		response.JSON405 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
 		var dest PayloadTooLarge
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -7964,6 +9383,13 @@ func ParseCreateProcessInstanceResponse(rsp *http.Response) (*CreateProcessInsta
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -8018,6 +9444,13 @@ func ParseGetProcessInstanceResponse(rsp *http.Response) (*GetProcessInstanceRes
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -8080,6 +9513,13 @@ func ParseCancelProcessInstanceResponse(rsp *http.Response) (*CancelProcessInsta
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -8133,6 +9573,13 @@ func ParseGetChildProcessInstancesResponse(rsp *http.Response) (*GetChildProcess
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -8188,6 +9635,13 @@ func ParseGetProcessInstanceErrorSubscriptionsResponse(rsp *http.Response) (*Get
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -8241,6 +9695,13 @@ func ParseGetProcessInstanceMessageSubscriptionsResponse(rsp *http.Response) (*G
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -8296,6 +9757,13 @@ func ParseGetProcessInstanceTimerSubscriptionsResponse(rsp *http.Response) (*Get
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -8349,6 +9817,13 @@ func ParseGetHistoryResponse(rsp *http.Response) (*GetHistoryResponse, error) {
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -8404,6 +9879,13 @@ func ParseGetIncidentsResponse(rsp *http.Response) (*GetIncidentsResponse, error
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -8457,6 +9939,13 @@ func ParseGetProcessInstanceJobsResponse(rsp *http.Response) (*GetProcessInstanc
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -8518,6 +10007,13 @@ func ParseGetProcessInstanceElementStatisticsResponse(rsp *http.Response) (*GetP
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -8594,6 +10090,13 @@ func ParseUpdateProcessInstanceVariablesResponse(rsp *http.Response) (*UpdatePro
 		}
 		response.JSON502 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -8654,6 +10157,13 @@ func ParseDeleteProcessInstanceVariableResponse(rsp *http.Response) (*DeleteProc
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 

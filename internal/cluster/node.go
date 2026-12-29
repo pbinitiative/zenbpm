@@ -1,22 +1,24 @@
 package cluster
 
 import (
-	"bytes"
 	"context"
-	"crypto/md5"
+	"crypto/md5" // #nosec G501 -- MD5 is a content fingerprint for change detection, not a security primitive
+	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"net"
 	"slices"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/bwmarrin/snowflake"
 	"github.com/hashicorp/go-hclog"
+	"github.com/pbinitiative/zenbpm/internal/cluster/backup"
 	"github.com/pbinitiative/zenbpm/internal/cluster/client"
+	protoc "github.com/pbinitiative/zenbpm/internal/cluster/command/proto"
 	"github.com/pbinitiative/zenbpm/internal/cluster/controller"
 	"github.com/pbinitiative/zenbpm/internal/cluster/jobmanager"
 	"github.com/pbinitiative/zenbpm/internal/cluster/network"
@@ -28,16 +30,21 @@ import (
 	"github.com/pbinitiative/zenbpm/internal/cluster/types"
 	"github.com/pbinitiative/zenbpm/internal/cluster/zenerr"
 	"github.com/pbinitiative/zenbpm/internal/config"
+	"github.com/pbinitiative/zenbpm/internal/safego"
 	"github.com/pbinitiative/zenbpm/internal/sql"
-	"github.com/pbinitiative/zenbpm/pkg/bpmn/model/bpmn20"
+	"github.com/pbinitiative/zenbpm/pkg/bpmn"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
+	dmnmodel "github.com/pbinitiative/zenbpm/pkg/dmn/model/dmn"
 	"github.com/pbinitiative/zenbpm/pkg/ptr"
 	"github.com/pbinitiative/zenbpm/pkg/storage"
+	"github.com/pbinitiative/zenbpm/pkg/xmlutil"
 	"github.com/pbinitiative/zenbpm/pkg/zenflake"
 	"github.com/rqlite/rqlite/v10/cluster"
 	"github.com/rqlite/rqlite/v10/command"
 	"github.com/rqlite/rqlite/v10/tcp"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	gproto "google.golang.org/protobuf/proto"
 )
 
@@ -93,13 +100,20 @@ func StartZenNode(mainCtx context.Context, conf config.Config) (*ZenNode, error)
 		idGen:  idGen,
 	}
 
-	mux, muxLn, err := network.NewNodeMux(conf.Cluster.Addr)
+	// checked before anything is bound: a refused configuration must leave
+	// the address free for the corrected one
+	jobRetryLimits, err := controller.JobRetryLimits(conf.Jobs)
+	if err != nil {
+		return nil, fmt.Errorf("invalid jobs configuration: %w", err)
+	}
+
+	mux, muxLn, err := network.NewNodeMux(conf.Cluster.Addr, network.WithAdvertise(conf.Cluster.Adv))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create ZenNode mux on %s: %w", conf.Cluster.Addr, err)
 	}
 
 	node.muxLn = muxLn
-	node.controller, err = controller.NewController(mux, conf.Cluster)
+	node.controller, err = controller.NewController(mux, conf.Cluster, controller.WithJobRetryLimits(jobRetryLimits))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create node controller: %w", err)
 	}
@@ -124,11 +138,15 @@ func StartZenNode(mainCtx context.Context, conf config.Config) (*ZenNode, error)
 		return nil, fmt.Errorf("failed to start node controller: %w", err)
 	}
 
-	node.JobManager = jobmanager.New(mainCtx, node.store, node.client, node, node)
+	node.JobManager = jobmanager.New(mainCtx, node.store, node.client, node, node,
+		jobmanager.WithLockLimits(jobmanager.LockLimitsFromConfig(conf.JobManager)))
 	node.controller.AddClusterStateChangeHook(node.JobManager.OnClusterStateChange)
 
 	clusterSrvLn := network.NewZenBpmClusterListener(mux)
-	clusterSrv := server.New(clusterSrvLn, node.store, node.controller, node.JobManager)
+	clusterSrv := server.New(clusterSrvLn, node.store, node.controller, node.JobManager, node.client,
+		server.WithRestoreTimeouts(backup.RestoreTimeoutsFromConfig(conf.Cluster.Restore)),
+		server.WithRestoreLimits(backup.RestoreLimitsFromConfig(conf.Cluster.Restore)),
+		server.WithRestoreSpoolDir(conf.Cluster.Restore.SpoolDir))
 	if err = clusterSrv.Open(); err != nil {
 		return nil, fmt.Errorf("failed to open cluster GRPC server: %w", err)
 	}
@@ -144,7 +162,7 @@ func StartZenNode(mainCtx context.Context, conf config.Config) (*ZenNode, error)
 	if len(nodes) > 0 {
 		node.logger.Info("Preexisting configuration detected. Skipping bootstrap.")
 
-		err = node.store.WaitForAllApplied(120 * time.Second) // TODO: pull out to config
+		err = node.store.WaitForAllApplied(config.StartupApplyTimeout) // TODO: make configurable
 		if err != nil {
 			node.logger.Error("Failed to apply log until timeout was reached: %s", err)
 		}
@@ -182,7 +200,7 @@ func StartZenNode(mainCtx context.Context, conf config.Config) (*ZenNode, error)
 	if err != nil {
 		return nil, fmt.Errorf("timeout expired before leader information was received")
 	}
-	err = node.store.WaitForAllApplied(120 * time.Second) // TODO: pull out to config
+	err = node.store.WaitForAllApplied(config.StartupApplyTimeout) // TODO: make configurable
 	if err != nil {
 		node.logger.Error("Failed to apply log until timeout was reached: %s", err)
 	}
@@ -190,6 +208,15 @@ func StartZenNode(mainCtx context.Context, conf config.Config) (*ZenNode, error)
 	node.JobManager.Start()
 
 	return node, nil
+}
+
+// rejectIfRestoring blocks client-facing mutations while a cluster restore is
+// in progress.
+func (node *ZenNode) rejectIfRestoring() error {
+	if cs := node.store.ClusterState(); cs.RestoreInProgress() {
+		return zenerr.ClusterError(fmt.Errorf("cluster restore %s in progress (%s, phase %s); try again later", cs.Restore.ID, cs.Restore.Status, cs.Restore.Phase))
+	}
+	return nil
 }
 
 func (node *ZenNode) Stop() error {
@@ -229,7 +256,7 @@ func (node *ZenNode) IsAnyPartitionLeader(ctx context.Context) bool {
 	return node.controller.IsAnyPartitionLeader(ctx)
 }
 
-func (node *ZenNode) LeastStressedPartitionLeader(ctx context.Context) (proto.ZenServiceClient, error) {
+func (node *ZenNode) LeastStressedPartitionLeader(_ context.Context) (proto.ZenServiceClient, error) {
 	partition, err := node.store.ClusterState().LeastStressedPartition()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get least stressed partition leader: %w", err)
@@ -257,7 +284,7 @@ func (node *ZenNode) GetDmnResourceDefinitions(ctx context.Context, request *pro
 	// in order not to have up to 8 and more arguments line in getJobs. Unify the approach
 	db, err := node.GetReadOnlyDB(ctx)
 	if err != nil {
-		return proto.DmnResourceDefinitionsPage{}, zenerr.TechnicalError(fmt.Errorf("failed to get node DB: %w", err))
+		return proto.DmnResourceDefinitionsPage{}, fmt.Errorf("failed to get node DB: %w", err)
 	}
 	page := *request.Page
 	size := *request.Size
@@ -275,7 +302,7 @@ func (node *ZenNode) GetDmnResourceDefinitions(ctx context.Context, request *pro
 		Size:                    int64(size),
 	})
 	if err != nil {
-		return proto.DmnResourceDefinitionsPage{}, zenerr.TechnicalError(fmt.Errorf("failed to read dmn resource definitions from database: %w", err))
+		return proto.DmnResourceDefinitionsPage{}, partition.Failure(fmt.Errorf("failed to read dmn resource definitions from database: %w", err))
 	}
 	items := make([]*proto.DmnResourceDefinition, 0, len(definitions))
 	totalCount := 0
@@ -301,14 +328,14 @@ func (node *ZenNode) GetDmnResourceDefinitions(ctx context.Context, request *pro
 func (node *ZenNode) GetDmnResourceDefinition(ctx context.Context, key int64) (proto.DmnResourceDefinition, error) {
 	db, err := node.GetReadOnlyDB(ctx)
 	if err != nil {
-		return proto.DmnResourceDefinition{}, zenerr.TechnicalError(fmt.Errorf("failed to get node DB: %w", err))
+		return proto.DmnResourceDefinition{}, fmt.Errorf("failed to get node DB: %w", err)
 	}
 	def, err := db.Queries.FindDmnResourceDefinitionByKey(ctx, key)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return proto.DmnResourceDefinition{}, zenerr.NotFound(fmt.Errorf("dmn resource definition by key %d not found", key))
 		}
-		return proto.DmnResourceDefinition{}, zenerr.TechnicalError(fmt.Errorf("failed to read dmn resource definition by key: %d from database: %w", key, err))
+		return proto.DmnResourceDefinition{}, partition.Failure(fmt.Errorf("failed to read dmn resource definition by key: %d from database: %w", key, err))
 	}
 	return proto.DmnResourceDefinition{
 		Key:                     &def.Key,
@@ -320,9 +347,16 @@ func (node *ZenNode) GetDmnResourceDefinition(ctx context.Context, key int64) (p
 }
 
 func (node *ZenNode) DeployDmnResourceDefinitionToAllPartitions(ctx context.Context, data []byte) (int64, bool, error) {
+	if err := node.rejectIfRestoring(); err != nil {
+		return 0, false, err
+	}
 	key, err := node.getDmnResourceDefinitionKeyByBytes(ctx, data)
 	if err != nil {
-		return key, false, zenerr.TechnicalError(fmt.Errorf("failed to get dmn resource definition key by bytes: %w", err))
+		var zerr *zenerr.ZenError
+		if errors.As(err, &zerr) {
+			return key, false, zerr
+		}
+		return key, false, partition.Failure(fmt.Errorf("failed to get dmn resource definition key by bytes: %w", err))
 	}
 	if key != 0 {
 		return key, true, nil
@@ -332,12 +366,12 @@ func (node *ZenNode) DeployDmnResourceDefinitionToAllPartitions(ctx context.Cont
 	group, groupCtx := errgroup.WithContext(ctx)
 
 	for _, currentPartition := range clusterState.Partitions {
+		partitionId := currentPartition.Id
 
 		group.Go(func() error {
 			return node.deployDmnResourceDefinitionToPartition(
 				groupCtx,
-				clusterState,
-				currentPartition.LeaderId,
+				partitionId,
 				definitionKey.Int64(),
 				data,
 			)
@@ -351,7 +385,26 @@ func (node *ZenNode) DeployDmnResourceDefinitionToAllPartitions(ctx context.Cont
 	return definitionKey.Int64(), false, nil
 }
 
+// deployDmnResourceDefinitionToPartition deploys to the given partition's current
+// leader, retrying transient failures and re-resolving the leader each attempt
+// so the deploy follows leadership changes during cluster churn.
 func (node *ZenNode) deployDmnResourceDefinitionToPartition(
+	ctx context.Context,
+	partitionId uint32,
+	definitionKey int64,
+	data []byte,
+) error {
+	return node.retryDeploy(ctx, func() error {
+		clusterState := node.store.ClusterState()
+		leaderId := clusterState.Partitions[partitionId].LeaderId
+		if leaderId == "" {
+			return errTransientDeploy
+		}
+		return node.deployDmnResourceDefinitionToPartitionOnce(ctx, clusterState, leaderId, definitionKey, data)
+	})
+}
+
+func (node *ZenNode) deployDmnResourceDefinitionToPartitionOnce(
 	ctx context.Context,
 	clusterState state.Cluster,
 	partitionLeaderId string,
@@ -370,7 +423,7 @@ func (node *ZenNode) deployDmnResourceDefinitionToPartition(
 	})
 
 	if err != nil {
-		return zenerr.TechnicalError(fmt.Errorf("client call to deploy dmn resource definition failed: %w", err))
+		return callFailure(ctx, fmt.Errorf("client call to deploy dmn resource definition failed: %w", err))
 	}
 
 	if resp == nil {
@@ -385,22 +438,56 @@ func (node *ZenNode) deployDmnResourceDefinitionToPartition(
 }
 
 func (node *ZenNode) getDmnResourceDefinitionKeyByBytes(ctx context.Context, data []byte) (int64, error) {
+	// Parse and validate the payload before any reuse lookup so the latest-definition
+	// comparison (and any validation errors) apply to every deployment. Looking up by
+	// raw checksum first would let an older version be reused after a newer one was
+	// deployed with different content, silently skipping the required new version.
+	// It also comes before the database: a resource which is refused is a bad
+	// request whether or not a partition can serve at the moment.
+	var definition dmnmodel.TDefinitions
+	if err := xml.Unmarshal(data, &definition); err != nil {
+		return 0, zenerr.BadRequest(fmt.Errorf("failed to unmarshal DMN data: %w", err))
+	}
+	if definition.Id == "" {
+		return 0, zenerr.BadRequest(fmt.Errorf("DMN resource definition ID is empty"))
+	}
+
 	db, err := node.GetReadOnlyDB(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("failed to get database for dmn resource definition key lookup: %w", err)
 	}
-	md5sum := md5.Sum(data)
-	key, err := db.Queries.GetDmnResourceDefinitionKeyByChecksum(ctx, md5sum[:])
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("failed to find dmn resource definition by checksum: %w", err)
+
+	latest, err := db.Queries.FindLatestDmnResourceDefinitionById(ctx, definition.Id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("failed to find latest DMN resource definition by id %s: %w", definition.Id, err)
 	}
-	return key, nil
+
+	newChecksum := md5.Sum(data) // #nosec G401 -- MD5 is a content fingerprint for change detection, not a security primitive
+	sameContent, err := xmlutil.SameContent(
+		latest.DmnChecksum,
+		newChecksum[:],
+		[]byte(latest.DmnData),
+		data,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("failed to compare DMN content for resource %s: %w", definition.Id, err)
+	}
+	if sameContent {
+		return latest.Key, nil
+	}
+	return 0, nil
 }
 
 func (node *ZenNode) EvaluateDecision(ctx context.Context, bindingType string, decisionId string, versionTag string, variables map[string]any) (*proto.EvaluatedDRDResult, error) {
+	if err := node.rejectIfRestoring(); err != nil {
+		return nil, err
+	}
 	candidateNode, err := node.GetStatus().GetLeastStressedPartitionLeader()
 	if err != nil {
-		return nil, zenerr.ClusterError(fmt.Errorf("failed to get node to evaluate decision: %w", err))
+		return nil, routingFailure(fmt.Errorf("failed to get node to evaluate decision: %w", err))
 	}
 	client, err := node.client.For(candidateNode.Addr)
 	if err != nil {
@@ -417,7 +504,7 @@ func (node *ZenNode) EvaluateDecision(ctx context.Context, bindingType string, d
 		Variables:   vars,
 	})
 	if err != nil {
-		return nil, zenerr.ClusterError(fmt.Errorf("failed to evaluate decision %s: %w", decisionId, err))
+		return nil, callFailure(ctx, fmt.Errorf("failed to evaluate decision %s: %w", decisionId, err))
 	}
 	if resp.Error != nil {
 		return nil, zenerr.ToZenError(resp.Error, fmt.Errorf("failed to evaluate decision %s", decisionId))
@@ -426,127 +513,491 @@ func (node *ZenNode) EvaluateDecision(ctx context.Context, bindingType string, d
 }
 
 // DeployProcessDefinitionToAllPartitions deploys a BPMN process definition.
-// The alreadyExisted return is true when the latest version of the same BPMN
-// process definition has identical content; in that case the existing key is
-// returned and no new deployment is performed, so callers can treat this as
+// The cluster decides the definition key and numeric version once, through
+// the main raft log, before the definition fans out to every partition; the
+// partitions store exactly that allocation. The alreadyExisted return is true
+// when the latest version of the same BPMN process definition has identical
+// content; the existing key is returned then, so callers can treat this as
 // success (idempotent deploy).
 func (node *ZenNode) DeployProcessDefinitionToAllPartitions(ctx context.Context, data []byte, resourceName string) (int64, bool, error) {
+	if err := node.rejectIfRestoring(); err != nil {
+		return 0, false, err
+	}
+	return node.processDefinitionDeployer().Deploy(ctx, data, resourceName)
+}
 
-	processId, err := getProcessIdFromDefinition(data)
+func (node *ZenNode) processDefinitionDeployer() *processDefinitionDeployer {
+	return &processDefinitionDeployer{
+		observe:  node.observeProcessDefinition,
+		allocate: node.allocateProcessDefinition,
+		deploy:   node.deployProcessDefinitionToPartition,
+	}
+}
+
+// processDefinitionDeployer runs one BPMN deployment: it reads what the
+// partitions hold of the process, has the cluster allocate the (key, version)
+// once through the raft log and deploys that allocation to every partition.
+// The steps are injected so the orchestration can be exercised against fake
+// partitions.
+type processDefinitionDeployer struct {
+	// observe returns what the partitions hold of the process: its latest
+	// version, carrying the BPMN bytes, and every version carrying a version
+	// tag; none when they hold none. It also reports the restore operation
+	// the cluster state recorded at the time, which fences the allocation
+	// against a restore replacing the partitions after the observation.
+	observe func(ctx context.Context, processId string) (processObservation, error)
+	// allocate decides the cluster-wide identity of the deployment; existing
+	// reports that the latest allocation already had this content.
+	allocate func(ctx context.Context, req *protoc.ProcessDefinitionAllocation) (key int64, version int32, existing bool, err error)
+	// deploy stores the allocated definition on one partition.
+	deploy func(ctx context.Context, partitionId uint32, req *proto.DeployProcessDefinitionRequest) error
+}
+
+// processObservation is what the partitions hold of a process, together with
+// the restore generation of the cluster it was read from.
+type processObservation struct {
+	definitions           []observedProcessDefinition
+	partitionIDs          []uint32
+	subscriptionPartition uint32
+	// restoreID and restoreEpoch identify the restore operation the cluster
+	// state recorded when the partitions were read; empty and zero for a
+	// cluster that was never restored.
+	restoreID    string
+	restoreEpoch uint64
+}
+
+// observedProcessDefinition is a definition of a process as a partition holds
+// it; data is only carried by the latest version.
+type observedProcessDefinition struct {
+	processID  string
+	key        int64
+	version    int32
+	checksum   []byte
+	versionTag string
+	data       []byte
+	// archived is set where a partition holds the definition archived
+	archived bool
+	// archivedAt is the earliest moment of archival (unix millis) a partition
+	// holds the definition archived at, zero where none does
+	archivedAt int64
+}
+
+// latestObservedProcessDefinition returns the newest observed definition, nil
+// when there is none. Two partitions holding different definitions at the
+// same version (a history that diverged before allocations were replicated)
+// are told apart by key, like the allocation does.
+func latestObservedProcessDefinition(observed []observedProcessDefinition) *observedProcessDefinition {
+	var latest *observedProcessDefinition
+	for i := range observed {
+		candidate := &observed[i]
+		if latest == nil || candidate.version > latest.version || (candidate.version == latest.version && candidate.key > latest.key) {
+			latest = candidate
+		}
+	}
+	return latest
+}
+
+func (d *processDefinitionDeployer) Deploy(ctx context.Context, data []byte, resourceName string) (int64, bool, error) {
+	identity, err := bpmn.ParseProcessDefinitionIdentity(data)
 	if err != nil {
-		return 0, false, zenerr.BadRequest(fmt.Errorf("failed to get process definition id: %w", err))
+		return 0, false, refusedDeploymentError(err)
 	}
-	if processId == "" {
-		return 0, false, zenerr.BadRequest(fmt.Errorf("failed to get process definition id: %w", err))
+	if identity.ProcessId == "" {
+		return 0, false, zenerr.BadRequest(fmt.Errorf("failed to get process definition id: process id is empty"))
 	}
+	key, existing, err := d.deployOnce(ctx, identity, data, resourceName)
+	if err == nil || !zenerr.IsConflict(err) || errors.Is(err, bpmn.ErrProcessDefinitionArchived) {
+		return key, existing, err
+	}
+	// The partitions refused the allocation: a cluster restore replaced them
+	// between the observation and the fan-out, or the process was deleted
+	// after the allocation and the allocated definition with it. The request
+	// is still valid: observe and allocate again, against the restored
+	// partitions, or as a new version of the deleted process.
+	key, existing, err = d.deployOnce(ctx, identity, data, resourceName)
+	if err != nil && zenerr.IsConflict(err) && !errors.Is(err, bpmn.ErrProcessDefinitionArchived) {
+		return 0, false, zenerr.ClusterError(fmt.Errorf("the partitions were replaced by a cluster restore, or the process deleted, while process %s was being deployed; deploy again: %w", identity.ProcessId, err))
+	}
+	return key, existing, err
+}
 
-	existingDefinitionKey, err := node.GetDefinitionKeyByProcessId(ctx, processId, data)
+// refusedDeploymentError classifies the error of a resource which was refused
+// before anything was allocated. It is a bad request, unless the node could
+// not check the resource at all (bpmn.ErrTimerExpressionsNotChecked): that
+// says nothing about the resource, and the same request is accepted later.
+func refusedDeploymentError(err error) *zenerr.ZenError {
+	if errors.Is(err, bpmn.ErrTimerExpressionsNotChecked) {
+		return zenerr.Unavailable(fmt.Errorf("the process definition was not deployed, deploy it again later: %w", err))
+	}
+	return zenerr.BadRequest(fmt.Errorf("failed to get process definition id: %w", err))
+}
 
+// deployOnce runs one observation, allocation and fan-out. A fan-out refused
+// by a partition because a restore replaced the partitions since the
+// observation, or because the partition deleted the allocated definition since
+// the allocation, is reported as a zenerr.ConflictCode error, and so is a
+// deployment which would be an archived definition again
+// (bpmn.ErrProcessDefinitionArchived), which nothing is sent for.
+func (d *processDefinitionDeployer) deployOnce(ctx context.Context, identity bpmn.ProcessDefinitionIdentity, data []byte, resourceName string) (int64, bool, error) {
+	observation, err := d.observe(ctx, identity.ProcessId)
 	if err != nil {
-		return 0, false, zenerr.TechnicalError(fmt.Errorf("failed to get process definition key by bytes: %w", err))
+		return 0, false, err
 	}
-
-	if existingDefinitionKey != 0 {
-		return existingDefinitionKey, true, nil
+	observed := observation.definitions
+	checksum := identity.Checksum[:]
+	versionTag := identity.VersionTag
+	if latest := latestObservedProcessDefinition(observed); latest != nil {
+		// A partition already holding this content as the latest version means
+		// the deployment is a repeat (or a retry): it is deployed as that
+		// definition, which is idempotent where it exists and completes it
+		// where a previous attempt did not reach. Unlike the checksum
+		// comparison of the allocation, this also recognises a differently
+		// formatted copy of the same model.
+		sameContent, err := xmlutil.SameContent(latest.checksum, checksum, latest.data, data)
+		if err != nil {
+			return 0, false, zenerr.TechnicalError(fmt.Errorf("failed to compare BPMN content for process %s: %w", identity.ProcessId, err))
+		}
+		if sameContent && latest.archived {
+			// Refused before the allocation, which may not answer this
+			// definition: a deletion of the process cut short after the
+			// cluster forgot its versions leaves the definition archived on
+			// the partition, and the allocation, which no longer knows it,
+			// would deploy its content as a new version which is not archived.
+			return 0, false, archivedContentError(latest.key)
+		}
+		if sameContent {
+			data, checksum, versionTag = latest.data, latest.checksum, latest.versionTag
+		}
 	}
-
-	hash := fnv.New32a()
-	_, err = hash.Write([]byte(processId))
-	if err != nil {
-		return 0, false, zenerr.TechnicalError(fmt.Errorf("failed to hash process definition id: %w", err))
+	allocation := &protoc.ProcessDefinitionAllocation{
+		ProcessId:          &identity.ProcessId,
+		Checksum:           new(hex.EncodeToString(checksum)),
+		VersionTag:         &versionTag,
+		Observed:           make([]*protoc.ObservedProcessDefinition, 0, len(observed)),
+		RestoreOperationId: new(observation.restoreID),
+		RestoreEpoch:       new(observation.restoreEpoch),
+		TimestampMillis:    new(time.Now().UnixMilli()),
 	}
-
-	clusterState := node.store.ClusterState()
-	partitionIds := sortedPartitionIds(clusterState)
-
-	if len(partitionIds) == 0 {
-		return 0, false, zenerr.ClusterError(fmt.Errorf("no partitions available in cluster state"))
-	}
-
-	partitionIdx := int(hash.Sum32() % uint32(len(partitionIds)))
-	definitionKey := node.idGen.Generate()
-
-	// use that partitionIdx to create process definition subscriptions always only on that one partitionIdx
-	subscriptionPartitionId := partitionIds[partitionIdx]
-	group, groupCtx := errgroup.WithContext(ctx)
-	for _, partitionId := range partitionIds {
-		leaderId := clusterState.Partitions[partitionId].LeaderId
-		registerProcessDefinitionSubscriptions := subscriptionPartitionId == partitionId
-
-		group.Go(func() error {
-			return node.deployProcessDefinitionToPartition(
-				groupCtx,
-				clusterState,
-				leaderId,
-				definitionKey.Int64(),
-				data,
-				resourceName,
-				registerProcessDefinitionSubscriptions,
-			)
+	for _, definition := range observed {
+		allocation.Observed = append(allocation.Observed, &protoc.ObservedProcessDefinition{
+			Key:        new(definition.key),
+			Version:    new(definition.version),
+			Checksum:   new(hex.EncodeToString(definition.checksum)),
+			VersionTag: new(definition.versionTag),
 		})
 	}
 
-	if waitErr := group.Wait(); waitErr != nil {
-		return definitionKey.Int64(), false, waitErr
-	}
-	return definitionKey.Int64(), false, nil
-}
-
-func getProcessIdFromDefinition(data []byte) (string, error) {
-	var definitions bpmn20.TDefinitions
-	err := xml.Unmarshal(data, &definitions)
+	definitionKey, version, existing, err := d.allocate(ctx, allocation)
 	if err != nil {
-		return "", fmt.Errorf("failed to unmarshal xml data: %w", err)
+		return 0, false, err
 	}
-	return definitions.Process.Id, nil
-}
-
-func (node *ZenNode) GetDefinitionKeyByProcessId(ctx context.Context, processId string, newDefinitionData []byte) (int64, error) {
-	db, err := node.GetReadOnlyDB(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("failed to get database for definition key lookup: %w", err)
+	if existing && observedArchived(observed, definitionKey) {
+		// the deployment is the definition again, which stays archived
+		return 0, false, archivedContentError(definitionKey)
 	}
 
-	latestDefinition, err := db.Queries.FindLatestProcessDefinitionById(ctx, processId)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return 0, nil
+	// what the timer expressions of the start events evaluated to in the
+	// check above goes to the partition which creates their timers
+	startTimers := make([]*proto.ResolvedStartTimer, 0, len(identity.StartTimers))
+	for _, startTimer := range identity.StartTimers {
+		resolved := &proto.ResolvedStartTimer{ElementId: new(startTimer.ElementId)}
+		if startTimer.DueAt != nil {
+			resolved.DueAtMillis = new(startTimer.DueAt.UnixMilli())
+		} else {
+			resolved.Cycle = new(startTimer.Cycle)
 		}
-		return 0, fmt.Errorf("failed to find latest process definition by id %s: %w", processId, err)
+		startTimers = append(startTimers, resolved)
 	}
 
-	newDefinitionMD5Sum := md5.Sum(newDefinitionData)
-
-	if bytes.Equal(latestDefinition.BpmnChecksum, newDefinitionMD5Sum[:]) {
-		return latestDefinition.Key, nil
+	group, groupCtx := errgroup.WithContext(ctx)
+	for _, partitionId := range observation.partitionIDs {
+		group.Go(func() error {
+			return d.deploy(groupCtx, partitionId, &proto.DeployProcessDefinitionRequest{
+				PartitionId:        new(partitionId),
+				Key:                &definitionKey,
+				Version:            &version,
+				Data:               data,
+				ResourceName:       &resourceName,
+				RestoreOperationId: new(observation.restoreID),
+				RestoreEpoch:       new(observation.restoreEpoch),
+				// definition-level subscriptions live on exactly one partition;
+				// engine recovery and restore reconciliation use the same rule
+				RegisterProcessDefinitionSubscriptions: new(observation.subscriptionPartition == partitionId),
+				ResolvedStartTimers:                    startTimers,
+			})
+		})
 	}
-	return 0, nil
+	if waitErr := group.Wait(); waitErr != nil {
+		return definitionKey, existing, waitErr
+	}
+	return definitionKey, existing, nil
 }
 
-func (node *ZenNode) deployProcessDefinitionToPartition(
-	ctx context.Context,
-	clusterState state.Cluster,
-	partitionLeaderId string,
-	definitionKey int64,
-	data []byte,
-	resourceName string,
-	registerProcessDefinitionSubscriptions bool,
-) error {
+// archivedContentError refuses a deployment which would be the archived
+// definition with the key again.
+func archivedContentError(key int64) error {
+	return zenerr.Conflict(fmt.Errorf("process definition %d of this content is archived: change the content, and the version tag where it carries one, to deploy it as a new version, or, where a deletion of the process was cut short, delete the process again first: %w", key, bpmn.ErrProcessDefinitionArchived))
+}
 
+// observedArchived tells whether a partition holds the definition with the key
+// archived.
+func observedArchived(observed []observedProcessDefinition, key int64) bool {
+	for i := range observed {
+		if observed[i].key == key && observed[i].archived {
+			return true
+		}
+	}
+	return false
+}
+
+// observeProcessDefinition reads what the partitions hold of the process: on
+// every partition leader its latest version, with the BPMN bytes, and every
+// version carrying a version tag, merged across the partitions. The leaders
+// are read rather than a local replica so that the observation includes every
+// deployment a partition acknowledged: a replica behind its leader would
+// report an older version, and the allocation would move behind the
+// partition. A partition without a reachable leader fails the observation,
+// as it would fail the deployment.
+func (node *ZenNode) observeProcessDefinition(ctx context.Context, processId string) (processObservation, error) {
+	// the restore generation is read before the partitions: a restore that
+	// starts in between gates the allocation, one that completes in between changes the generation
+	clusterState := node.store.ClusterState()
+	observation := processObservation{restoreID: clusterState.Restore.ID, restoreEpoch: clusterState.Restore.Epoch}
+	// The partitions are those of the cluster state at this point; the
+	// deployment fans out to exactly them. The set only grows while the
+	// cluster forms (see config.Cluster.ValidateDesiredPartitions): adding a
+	// partition to a cluster that holds definitions would first have to copy
+	// them onto it, which no code does yet.
+	partitionIds, err := formedPartitionIds(clusterState)
+	if err != nil {
+		return processObservation{}, err
+	}
+	observation.partitionIDs = partitionIds
+	observation.subscriptionPartition = clusterState.DefinitionSubscriptionPartition(processId)
+	perPartition := make([][]observedProcessDefinition, len(partitionIds))
+	group, groupCtx := errgroup.WithContext(ctx)
+	for i, partitionId := range partitionIds {
+		group.Go(func() error {
+			// only the latest version and the tagged ones decide an allocation
+			observed, err := node.observeProcessDefinitionOnPartition(groupCtx, partitionId, processVersionsQuery{processID: processId})
+			perPartition[i] = observed
+			return err
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return processObservation{}, err
+	}
+	observation.definitions = mergeObservedProcessDefinitions(perPartition)
+	return observation, nil
+}
+
+// processVersionsQuery selects what observeProcessDefinitionOnPartition reads
+// of a process.
+type processVersionsQuery struct {
+	// processID selects the process by its id.
+	processID string
+	// definitionKey selects the process by the key of one of its definitions.
+	definitionKey int64
+	// allVersions reads every version, without the BPMN bytes. Otherwise the
+	// read is what a deployment decides by: the latest version with its BPMN
+	// bytes, and the versions carrying a version tag.
+	allVersions bool
+}
+
+// observeProcessDefinitionOnPartition reads the process on the current leader
+// of the partition, following leadership changes like a deployment does.
+func (node *ZenNode) observeProcessDefinitionOnPartition(ctx context.Context, partitionID uint32, query processVersionsQuery) ([]observedProcessDefinition, error) {
+	var observed []observedProcessDefinition
+	err := node.retryDeploy(ctx, func() error {
+		clusterState := node.store.ClusterState()
+		leaderID := clusterState.Partitions[partitionID].LeaderId
+		if leaderID == "" {
+			return fmt.Errorf("%w: partition %d has no leader", errTransientDeploy, partitionID)
+		}
+		client, err := node.client.For(clusterState.Nodes[leaderID].Addr)
+		if err != nil {
+			return zenerr.TechnicalError(fmt.Errorf("failed to get client: %w", err))
+		}
+		resp, err := client.GetProcessDefinitionVersions(ctx, &proto.GetProcessDefinitionVersionsRequest{
+			PartitionId:         new(partitionID),
+			ProcessId:           new(query.processID),
+			DefinitionKey:       new(query.definitionKey),
+			IncludeLatestData:   new(!query.allVersions),
+			LatestAndTaggedOnly: new(!query.allVersions),
+		})
+		if err != nil {
+			return callFailure(ctx, fmt.Errorf("client call to read the versions of a process definition on partition %d failed: %w", partitionID, err))
+		}
+		observed = observed[:0]
+		for _, version := range resp.GetVersions() {
+			observed = append(observed, observedProcessDefinition{
+				processID:  version.GetProcessId(),
+				key:        version.GetKey(),
+				version:    version.GetVersion(),
+				checksum:   version.GetChecksum(),
+				versionTag: version.GetVersionTag(),
+				data:       version.GetData(),
+				archived:   version.ArchivedAt != nil,
+				archivedAt: version.GetArchivedAt(),
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return observed, nil
+}
+
+// mergeObservedProcessDefinitions unites the observations of every partition
+// by definition key, keeping the BPMN bytes wherever a partition reported
+// them, and the archival wherever a partition holds the definition archived,
+// at the earliest moment a partition holds.
+func mergeObservedProcessDefinitions(perPartition [][]observedProcessDefinition) []observedProcessDefinition {
+	var merged []observedProcessDefinition
+	byKey := map[int64]int{}
+	for _, observed := range perPartition {
+		for _, definition := range observed {
+			if i, seen := byKey[definition.key]; seen {
+				if merged[i].data == nil {
+					merged[i].data = definition.data
+				}
+				merged[i].archived = merged[i].archived || definition.archived
+				if definition.archivedAt != 0 && (merged[i].archivedAt == 0 || definition.archivedAt < merged[i].archivedAt) {
+					merged[i].archivedAt = definition.archivedAt
+				}
+				continue
+			}
+			byKey[definition.key] = len(merged)
+			merged = append(merged, definition)
+		}
+	}
+	return merged
+}
+
+// allocateProcessDefinition has the cluster leader commit the allocation to
+// the main raft log; see applyProcessDefinitionAllocation.
+func (node *ZenNode) allocateProcessDefinition(ctx context.Context, req *protoc.ProcessDefinitionAllocation) (int64, int32, bool, error) {
+	resp, err := node.applyProcessDefinitionAllocation(ctx, req)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	return resp.GetKey(), resp.GetVersion(), resp.GetAlreadyExisted(), nil
+}
+
+// applyProcessDefinitionAllocation sends an allocation command to the cluster
+// leader. The leader is resolved for every attempt: while the cluster has no
+// leader, the node that answered lost leadership, or the outcome of the apply
+// is unknown, the command is retried. Sending it again is safe because the
+// FSM applies it idempotently.
+func (node *ZenNode) applyProcessDefinitionAllocation(ctx context.Context, req *protoc.ProcessDefinitionAllocation) (*proto.AllocateProcessDefinitionResponse, error) {
+	var resp *proto.AllocateProcessDefinitionResponse
+	err := node.retryDeploy(ctx, func() error {
+		leader, err := node.client.ClusterLeader()
+		if err != nil {
+			return fmt.Errorf("%w: cluster leader unknown: %w", errTransientDeploy, err)
+		}
+		r, err := leader.AllocateProcessDefinition(ctx, &proto.AllocateProcessDefinitionRequest{Allocation: req})
+		if err != nil {
+			return callFailure(ctx, fmt.Errorf("client call to allocate process definition failed: %w", err))
+		}
+		if r.GetError() != nil {
+			return zenerr.ToZenError(r.GetError(), fmt.Errorf("failed to allocate process definition %s", req.GetProcessId()))
+		}
+		resp = r
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+// transientDeployError reports whether a deploy error reflects a transient
+// condition during partition leadership churn — the routed leader's engine has
+// not started yet, or its rqlite store is briefly not open. The target node
+// reports those with zenerr.UnavailableCode; a gRPC transport failure with
+// codes.Unavailable (the leader went away mid-call) is retried the same way.
+// Such deploys are safe to retry against the current leader.
+func transientDeployError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errTransientDeploy) || zenerr.IsUnavailable(err) {
+		return true
+	}
+	return status.Code(err) == codes.Unavailable
+}
+
+// errTransientDeploy marks a deploy attempt that should be retried even though
+// no partition answered — e.g. the partition has no elected leader yet.
+var errTransientDeploy = errors.New("transient deploy condition")
+
+// deployRetryFor and deployRetryInterval bound the transient-failure retry
+// loop. They are variables so tests can shorten the window.
+var (
+	deployRetryFor      = 15 * time.Second
+	deployRetryInterval = 250 * time.Millisecond
+)
+
+// retryDeploy runs a deploy attempt, retrying transient failures (engine not yet
+// started / store not open / no leader) against a freshly resolved leader until
+// it succeeds, the context is cancelled, or the retry window elapses. The deploy
+// key is caller-assigned and deploys are idempotent on it, so retries are safe.
+func (node *ZenNode) retryDeploy(ctx context.Context, attempt func() error) error {
+	deadline := time.Now().Add(deployRetryFor)
+	timer := time.NewTimer(deployRetryInterval)
+	defer timer.Stop()
+	for {
+		err := attempt()
+		if err == nil {
+			return nil
+		}
+		if !transientDeployError(err) {
+			return err
+		}
+		if ctx.Err() != nil {
+			return zenerr.ClusterError(fmt.Errorf("deploy cancelled while retrying a transient failure: %w", errors.Join(ctx.Err(), err)))
+		}
+		if !time.Now().Before(deadline) {
+			if errors.Is(err, errTransientDeploy) {
+				return zenerr.Unavailable(fmt.Errorf("no leader available to deploy to within %s: %w", deployRetryFor, err))
+			}
+			return err
+		}
+		timer.Reset(deployRetryInterval)
+		select {
+		case <-ctx.Done():
+			return zenerr.ClusterError(fmt.Errorf("deploy cancelled while waiting to retry: %w", errors.Join(ctx.Err(), err)))
+		case <-timer.C:
+		}
+	}
+}
+
+// deployProcessDefinitionToPartition deploys to the given partition's current
+// leader, retrying transient failures and re-resolving the leader each attempt
+// so the deploy follows leadership changes during cluster churn.
+func (node *ZenNode) deployProcessDefinitionToPartition(ctx context.Context, partitionId uint32, req *proto.DeployProcessDefinitionRequest) error {
+	return node.retryDeploy(ctx, func() error {
+		clusterState := node.store.ClusterState()
+		leaderId := clusterState.Partitions[partitionId].LeaderId
+		if leaderId == "" {
+			return fmt.Errorf("%w: partition %d has no leader", errTransientDeploy, partitionId)
+		}
+		return node.deployProcessDefinitionToPartitionOnce(ctx, clusterState, leaderId, req)
+	})
+}
+
+func (node *ZenNode) deployProcessDefinitionToPartitionOnce(ctx context.Context, clusterState state.Cluster, partitionLeaderId string, req *proto.DeployProcessDefinitionRequest) error {
 	partitionLeader := clusterState.Nodes[partitionLeaderId]
 	zenNodeClient, err := node.client.For(partitionLeader.Addr)
 	if err != nil {
 		return zenerr.TechnicalError(fmt.Errorf("failed to get client: %w", err))
 	}
 
-	resp, err := zenNodeClient.DeployProcessDefinition(ctx, &proto.DeployProcessDefinitionRequest{
-		Key:                                    new(definitionKey),
-		Data:                                   data,
-		ResourceName:                           &resourceName,
-		RegisterProcessDefinitionSubscriptions: &registerProcessDefinitionSubscriptions,
-	})
+	resp, err := zenNodeClient.DeployProcessDefinition(ctx, req)
 	if err != nil {
-		return zenerr.TechnicalError(fmt.Errorf("client call to deploy process definition failed: %w", err))
+		return callFailure(ctx, fmt.Errorf("client call to deploy process definition failed: %w", err))
 	}
 
 	if resp == nil {
@@ -554,17 +1005,22 @@ func (node *ZenNode) deployProcessDefinitionToPartition(
 	}
 
 	if resp.Error != nil {
-		return zenerr.ToZenError(resp.Error, fmt.Errorf("client call to deploy process definition %s failed", resourceName))
+		return zenerr.ToZenError(resp.Error, fmt.Errorf("client call to deploy process definition %s failed", req.GetResourceName()))
 	}
 
 	return nil
 }
 
+// CompleteJob completes a job on the leader of its partition. A key naming a
+// partition the cluster does not have is not found (see keyRoutingFailure).
 func (node *ZenNode) CompleteJob(ctx context.Context, key int64, variables map[string]any) error {
+	if err := node.rejectIfRestoring(); err != nil {
+		return err
+	}
 	partition := zenflake.GetPartitionId(key)
 	client, err := node.client.PartitionLeader(partition)
 	if err != nil {
-		return zenerr.ClusterError(fmt.Errorf("failed to get client: %w", err))
+		return keyRoutingFailure("job", key, fmt.Errorf("failed to get client: %w", err))
 	}
 	vars, err := json.Marshal(variables)
 	if err != nil {
@@ -575,8 +1031,7 @@ func (node *ZenNode) CompleteJob(ctx context.Context, key int64, variables map[s
 		Variables: vars,
 	})
 	if err != nil {
-		e := fmt.Errorf("client call to complete job %d failed: %w", key, err)
-		return zenerr.TechnicalError(e)
+		return callFailure(ctx, fmt.Errorf("client call to complete job %d failed: %w", key, err))
 	}
 	if resp.Error != nil {
 		e := fmt.Errorf("client call to complete job %d failed", key)
@@ -585,18 +1040,68 @@ func (node *ZenNode) CompleteJob(ctx context.Context, key int64, variables map[s
 	return nil
 }
 
-func (node *ZenNode) AssignJob(ctx context.Context, key int64, assignee string) *zenerr.ZenError {
+// ExtendJobLock moves the lock deadline of a job delivered over the job stream
+// to clientID to now plus duration (zero: the lock duration of the
+// subscription), only the lock of that delivery when deliveryToken names one. A
+// lock which is not held or is held by another client answers a conflict, and
+// a key naming no job, whether its partition exists or not, is not found; the
+// job itself is untouched either way.
+func (node *ZenNode) ExtendJobLock(ctx context.Context, key int64, clientID string, duration time.Duration, deliveryToken *int64) (time.Time, error) {
+	if err := node.rejectIfRestoring(); err != nil {
+		return time.Time{}, err
+	}
 	partition := zenflake.GetPartitionId(key)
 	client, err := node.client.PartitionLeader(partition)
 	if err != nil {
-		return zenerr.ClusterError(fmt.Errorf("failed to get client: %w", err))
+		return time.Time{}, keyRoutingFailure("job", key, fmt.Errorf("failed to get client: %w", err))
+	}
+	resp, err := client.ExtendJobLock(ctx, &proto.ExtendJobLockRequest{
+		Key:            &key,
+		ClientId:       &clientID,
+		LockDurationMs: new(duration.Milliseconds()),
+		DeliveryToken:  deliveryToken,
+	})
+	if err != nil {
+		return time.Time{}, callFailure(ctx, fmt.Errorf("client call to extend lock of job %d failed: %w", key, err))
+	}
+	if resp.Error != nil {
+		return time.Time{}, zenerr.ToZenError(resp.Error, fmt.Errorf("client call to extend lock of job %d failed", key))
+	}
+	return time.UnixMilli(resp.GetLockUntil()), nil
+}
+
+// callFailure classifies a failed call to another node, whose ctx is the
+// call's. When the caller's own context ended, the caller is gone and the
+// cluster is not to blame: an internal error. A node which could not be
+// reached, or not in time, makes its partition unavailable for the moment,
+// whether the transport refused at once or the call ran into its deadline; the
+// node may have carried a mutation out all the same. Any other failure is one
+// nobody expected.
+func callFailure(ctx context.Context, err error) *zenerr.ZenError {
+	if ctx.Err() == nil && zenerr.IsOutOfReach(err) {
+		return zenerr.Unavailable(err)
+	}
+	return zenerr.TechnicalError(err)
+}
+
+// AssignJob assigns a job to assignee, an empty one clearing the assignment,
+// on the leader of its partition. A key naming a partition the cluster does
+// not have is not found (see keyRoutingFailure).
+func (node *ZenNode) AssignJob(ctx context.Context, key int64, assignee string) error {
+	if err := node.rejectIfRestoring(); err != nil {
+		return err
+	}
+	partition := zenflake.GetPartitionId(key)
+	client, err := node.client.PartitionLeader(partition)
+	if err != nil {
+		return keyRoutingFailure("job", key, fmt.Errorf("failed to get client: %w", err))
 	}
 	resp, err := client.AssignJobToAssignee(ctx, &proto.AssignJobToAssigneeRequest{
 		Key:      &key,
 		Assignee: &assignee,
 	})
 	if err != nil {
-		return zenerr.TechnicalError(fmt.Errorf("client call to assign job failed: %w", err))
+		return callFailure(ctx, fmt.Errorf("client call to assign job failed: %w", err))
 	}
 	if resp.Error != nil {
 		return zenerr.ToZenError(resp.Error, fmt.Errorf("client call to assign job failed"))
@@ -604,45 +1109,147 @@ func (node *ZenNode) AssignJob(ctx context.Context, key int64, assignee string) 
 	return nil
 }
 
-func (node *ZenNode) FailJob(ctx context.Context, key int64, errorCode string, variables map[string]any) error {
+// FailJob reports a job failure on the leader of the job's partition. A nil
+// errorCode spends one of the job's retries; retries and retryBackoff, when
+// given, say what remains and how long the job waits (see bpmn.Engine.JobFailByKey).
+// clientID names the job stream the job was delivered to, whose lock the
+// failure then releases; empty, a lock held on the job stands until it lapses.
+// deliveryToken, when given, names the delivery the failure belongs to, whose
+// lock it releases whoever reports it.
+func (node *ZenNode) FailJob(ctx context.Context, key int64, clientID string, message string, errorCode *string, variables map[string]any, retries *int32, retryBackoff *time.Duration, deliveryToken *int64) error {
+	if err := node.rejectIfRestoring(); err != nil {
+		return err
+	}
 	partition := zenflake.GetPartitionId(key)
 	client, err := node.client.PartitionLeader(partition)
-
 	if err != nil {
-		return zenerr.ClusterError(fmt.Errorf("failed to get client: %w", err))
+		return keyRoutingFailure("job", key, fmt.Errorf("failed to get client: %w", err))
 	}
 	vars, err := json.Marshal(variables)
-
 	if err != nil {
 		return zenerr.BadRequest(fmt.Errorf("failed marshal variables: %w", err))
 	}
 	resp, err := client.FailJob(ctx, &proto.FailJobRequest{
-		Key:       &key,
-		ErrorCode: &errorCode,
-		Variables: vars,
+		Key:            &key,
+		ClientId:       &clientID,
+		Message:        &message,
+		ErrorCode:      errorCode,
+		Variables:      vars,
+		Retries:        retries,
+		RetryBackoffMs: jobmanager.RetryBackoffToMillis(retryBackoff),
+		DeliveryToken:  deliveryToken,
 	})
-
 	if err != nil {
-		return zenerr.TechnicalError(fmt.Errorf("client call to fail job failed: %w", err))
+		return callFailure(ctx, fmt.Errorf("client call to fail job %d failed: %w", key, err))
 	}
 	if resp.Error != nil {
-		return zenerr.ToZenError(resp.Error, fmt.Errorf("client call to fail job failed"))
+		return zenerr.ToZenError(resp.Error, fmt.Errorf("client call to fail job %d failed", key))
 	}
-
 	return nil
 }
 
-func (node *ZenNode) ResolveIncident(ctx context.Context, key int64) error {
+// UpdateJobRetries sets the remaining retries of a job and when it is handed
+// out next (nil: at once) on the leader of the job's partition.
+func (node *ZenNode) UpdateJobRetries(ctx context.Context, key int64, retries int32, retryAt *time.Time) error {
+	if err := node.rejectIfRestoring(); err != nil {
+		return err
+	}
 	partition := zenflake.GetPartitionId(key)
 	client, err := node.client.PartitionLeader(partition)
 	if err != nil {
-		return zenerr.ClusterError(fmt.Errorf("failed to get client: %w", err))
+		return keyRoutingFailure("job", key, fmt.Errorf("failed to get client: %w", err))
 	}
-	resp, err := client.ResolveIncident(ctx, &proto.ResolveIncidentRequest{
-		IncidentKey: &key,
+	request := &proto.UpdateJobRetriesRequest{
+		Key:     &key,
+		Retries: &retries,
+	}
+	if retryAt != nil {
+		request.RetryAt = new(retryAt.UnixMilli())
+	}
+	resp, err := client.UpdateJobRetries(ctx, request)
+	if err != nil {
+		return callFailure(ctx, fmt.Errorf("client call to update retries of job %d failed: %w", key, err))
+	}
+	if resp.Error != nil {
+		return zenerr.ToZenError(resp.Error, fmt.Errorf("client call to update retries of job %d failed", key))
+	}
+	return nil
+}
+
+// GetJobFailures reads a page of the failures of a job, newest first, from a
+// follower of the job's partition.
+func (node *ZenNode) GetJobFailures(ctx context.Context, jobKey int64, page int32, size int32) (*proto.GetJobFailuresResponse, error) {
+	partitionID := zenflake.GetPartitionId(jobKey)
+	follower, err := node.store.ClusterState().GetPartitionFollower(partitionID)
+	if err != nil {
+		return nil, keyRoutingFailure("job", jobKey, fmt.Errorf("failed to get follower node to get failures of job %d: %w", jobKey, err))
+	}
+	client, err := node.client.For(follower.Addr)
+	if err != nil {
+		return nil, zenerr.TechnicalError(fmt.Errorf("failed to get client to get failures of job %d: %w", jobKey, err))
+	}
+	resp, err := client.GetJobFailures(ctx, &proto.GetJobFailuresRequest{
+		JobKey: &jobKey,
+		Page:   &page,
+		Size:   &size,
 	})
 	if err != nil {
-		return zenerr.TechnicalError(fmt.Errorf("client call to resolve incident failed: %w", err))
+		return nil, callFailure(ctx, fmt.Errorf("failed to get failures of job %d from partition %d: %w", jobKey, partitionID, err))
+	}
+	if resp.Error != nil {
+		return nil, zenerr.ToZenError(resp.Error, fmt.Errorf("failed to get failures of job %d from partition %d", jobKey, partitionID))
+	}
+	return resp, nil
+}
+
+// keyRoutingFailure classifies a failure to find the leader or a follower of
+// the partition a key of the kind of entity names, err saying what failed. A
+// key naming a partition the cluster does not have and is not going to form
+// (partition 0 is reserved for global resources) can never identify one, so
+// it is not found rather than a partition unavailable for the moment. Any
+// other failure is that of the routing, see routingFailure. Routing reports
+// the absent partition with zenerr.ErrPartitionAbsent, and only when it fails,
+// so the happy path pays nothing for the check.
+func keyRoutingFailure(kind string, key int64, err error) *zenerr.ZenError {
+	if errors.Is(err, zenerr.ErrPartitionAbsent) {
+		return zenerr.NotFound(fmt.Errorf("%s %d not found: its key names partition %d, which the cluster does not have", kind, key, zenflake.GetPartitionId(key)))
+	}
+	return routingFailure(err)
+}
+
+// routingFailure classifies a failure to find a node which serves a partition:
+// unavailable when the routing says no node does at the moment, as without a
+// leader or while the partition is still forming, and a cluster error, which
+// does not pass by itself, otherwise.
+func routingFailure(err error) *zenerr.ZenError {
+	if zenerr.IsUnavailable(err) {
+		return zenerr.Unavailable(err)
+	}
+	return zenerr.ClusterError(err)
+}
+
+// ResolveIncident resolves an incident on the leader of its partition. Retries
+// other than nil are given to the job the incident leaves waiting, together
+// with when it is handed out next (nil: at once), in the same transaction.
+func (node *ZenNode) ResolveIncident(ctx context.Context, key int64, retries *int32, retryAt *time.Time) error {
+	if err := node.rejectIfRestoring(); err != nil {
+		return err
+	}
+	partition := zenflake.GetPartitionId(key)
+	client, err := node.client.PartitionLeader(partition)
+	if err != nil {
+		return keyRoutingFailure("incident", key, fmt.Errorf("failed to get client: %w", err))
+	}
+	request := &proto.ResolveIncidentRequest{
+		IncidentKey: &key,
+		Retries:     retries,
+	}
+	if retryAt != nil {
+		request.RetryAt = new(retryAt.UnixMilli())
+	}
+	resp, err := client.ResolveIncident(ctx, request)
+	if err != nil {
+		return callFailure(ctx, fmt.Errorf("client call to resolve incident failed: %w", err))
 	}
 	if resp.Error != nil {
 		return zenerr.ToZenError(resp.Error, fmt.Errorf("client call to resolve incident failed"))
@@ -651,6 +1258,9 @@ func (node *ZenNode) ResolveIncident(ctx context.Context, key int64) error {
 }
 
 func (node *ZenNode) PublishMessage(ctx context.Context, name string, correlationKey *string, variables map[string]any) error {
+	if err := node.rejectIfRestoring(); err != nil {
+		return err
+	}
 	if correlationKey == nil {
 		return node.publishDefinitionMessageByName(ctx, name, variables)
 	}
@@ -659,9 +1269,9 @@ func (node *ZenNode) PublishMessage(ctx context.Context, name string, correlatio
 
 func (node *ZenNode) publishCorrelatedMessageByName(ctx context.Context, name string, correlationKey string, variables map[string]any) error {
 	partitionId := node.store.ClusterState().GetPartitionIdForMessageSubscriptionPointer(name, correlationKey)
-	partitionNode := node.controller.GetPartition(ctx, partitionId)
+	partitionNode := node.controller.InitializedPartition(ctx, partitionId)
 	if partitionNode == nil {
-		return zenerr.TechnicalError(fmt.Errorf("partition %d not found for correlation key %s", partitionId, correlationKey))
+		return zenerr.Unavailable(fmt.Errorf("partition %d not available for correlation key %s", partitionId, correlationKey))
 	}
 	msPointer, err := partitionNode.DB.FindActiveMessageSubscriptionPointer(
 		ctx,
@@ -679,11 +1289,11 @@ func (node *ZenNode) publishCorrelatedMessageByName(ctx context.Context, name st
 				if zerr, ok := errors.AsType[*zenerr.ZenError](err); ok && zerr.Code == zenerr.NotFoundCode {
 					return zenerr.NotFound(fmt.Errorf("no active message subscription found for name %q (and correlationKey %q)", name, correlationKey))
 				}
-				return zenerr.TechnicalError(fmt.Errorf("failed to find message subscription for name %q (and correlationKey %q): %w", name, correlationKey, err))
+				return fmt.Errorf("failed to publish message with name %q (and correlationKey %q): %w", name, correlationKey, err)
 			}
 			return nil
 		}
-		return zenerr.TechnicalError(fmt.Errorf("failed to find message subscription for name %q and correlationKey %q: %w", name, correlationKey, err))
+		return partition.Failure(fmt.Errorf("failed to find message subscription for name %q and correlationKey %q: %w", name, correlationKey, err))
 	}
 
 	return node.publishMessageBySubscriptionKey(ctx, msPointer.MessageSubscriptionKey, variables)
@@ -692,9 +1302,9 @@ func (node *ZenNode) publishCorrelatedMessageByName(ctx context.Context, name st
 func (node *ZenNode) publishDefinitionMessageByName(ctx context.Context, name string, variables map[string]any) error {
 	const definitionCorrelationKey = ""
 	partitionId := node.store.ClusterState().GetPartitionIdForMessageSubscriptionPointer(name, definitionCorrelationKey)
-	partitionNode := node.controller.GetPartition(ctx, partitionId)
+	partitionNode := node.controller.InitializedPartition(ctx, partitionId)
 	if partitionNode == nil {
-		return zenerr.TechnicalError(fmt.Errorf("partition %d not found for definition-level message %q", partitionId, name))
+		return zenerr.Unavailable(fmt.Errorf("partition %d not available for definition-level message %q", partitionId, name))
 	}
 
 	msPointer, err := partitionNode.DB.FindActiveMessageSubscriptionPointer(ctx, name, definitionCorrelationKey)
@@ -702,7 +1312,7 @@ func (node *ZenNode) publishDefinitionMessageByName(ctx context.Context, name st
 		if errors.Is(err, storage.ErrNotFound) {
 			return zenerr.NotFound(fmt.Errorf("no active definition-level message subscription found for name %q", name))
 		}
-		return zenerr.TechnicalError(fmt.Errorf("failed to find definition-level message subscription for name %q: %w", name, err))
+		return partition.Failure(fmt.Errorf("failed to find definition-level message subscription for name %q: %w", name, err))
 	}
 	return node.publishMessageBySubscriptionKey(ctx, msPointer.MessageSubscriptionKey, variables)
 }
@@ -711,7 +1321,7 @@ func (node *ZenNode) publishMessageBySubscriptionKey(ctx context.Context, messag
 	partitionId := zenflake.GetPartitionId(messageSubscriptionKey)
 	partitionClient, err := node.client.PartitionLeader(partitionId)
 	if err != nil {
-		return zenerr.ClusterError(fmt.Errorf("failed to get partition leader: %w", err))
+		return routingFailure(fmt.Errorf("failed to get partition leader: %w", err))
 	}
 
 	vars, err := json.Marshal(variables)
@@ -731,7 +1341,7 @@ func (node *ZenNode) publishMessageBySubscriptionKey(ctx context.Context, messag
 		HistoryTTL: historyTTL,
 	})
 	if err != nil {
-		return zenerr.ClusterError(fmt.Errorf("client call to publish message failed: %w", err))
+		return callFailure(ctx, fmt.Errorf("client call to publish message failed: %w", err))
 	}
 	if resp.Error != nil {
 		return zenerr.ToZenError(resp.Error, fmt.Errorf("client call to publish message failed"))
@@ -745,7 +1355,7 @@ func (node *ZenNode) GetProcessDefinitions(ctx context.Context, bpmnProcessId *s
 	// Get storage for the selected partition
 	db, err := node.GetReadOnlyDB(ctx)
 	if err != nil {
-		return proto.ProcessDefinitionsPage{}, zenerr.TechnicalError(fmt.Errorf("failed to get partition store: %w", err))
+		return proto.ProcessDefinitionsPage{}, fmt.Errorf("failed to get partition store: %w", err)
 	}
 
 	latest := 0
@@ -762,7 +1372,7 @@ func (node *ZenNode) GetProcessDefinitions(ctx context.Context, bpmnProcessId *s
 		Limit:               int64(size),
 	})
 	if err != nil {
-		return proto.ProcessDefinitionsPage{}, zenerr.TechnicalError(fmt.Errorf("failed to find process definitions: %w", err))
+		return proto.ProcessDefinitionsPage{}, partition.Failure(fmt.Errorf("failed to find process definitions: %w", err))
 	}
 
 	resp := make([]*proto.ProcessDefinition, 0, len(dbDefinitions))
@@ -776,6 +1386,8 @@ func (node *ZenNode) GetProcessDefinitions(ctx context.Context, bpmnProcessId *s
 			Version:     new(int32(def.Version)), // #nosec G115 -- definition versions are bounded well below MaxInt32
 			ProcessId:   &def.BpmnProcessID,
 			ProcessName: &def.BpmnProcessName,
+			VersionTag:  &def.VersionTag,
+			ArchivedAt:  archivedAtMillis(def.ArchivedAt.Valid, def.ArchivedAt.Int64),
 		})
 	}
 	return proto.ProcessDefinitionsPage{
@@ -788,20 +1400,22 @@ func (node *ZenNode) GetProcessDefinitions(ctx context.Context, bpmnProcessId *s
 func (node *ZenNode) GetLatestProcessDefinition(ctx context.Context, processId string) (proto.ProcessDefinition, error) {
 	db, err := node.GetReadOnlyDB(ctx)
 	if err != nil {
-		return proto.ProcessDefinition{}, zenerr.TechnicalError(fmt.Errorf("failed to get node db to get process definition: %w", err))
+		return proto.ProcessDefinition{}, fmt.Errorf("failed to get node db to get process definition: %w", err)
 	}
 	def, err := db.Queries.FindLatestProcessDefinitionById(ctx, processId)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return proto.ProcessDefinition{}, zenerr.NotFound(fmt.Errorf("process definition with id %s not found", processId))
 		}
-		return proto.ProcessDefinition{}, zenerr.TechnicalError(fmt.Errorf("failed to read process definition from database: %w", err))
+		return proto.ProcessDefinition{}, partition.Failure(fmt.Errorf("failed to read process definition from database: %w", err))
 	}
 	return proto.ProcessDefinition{
-		Key:        &def.Key,
-		Version:    new(int32(def.Version)), // #nosec G115 -- definition versions are bounded well below MaxInt32
-		ProcessId:  &def.BpmnProcessID,
-		Definition: []byte(def.BpmnData),
+		Key:         &def.Key,
+		Version:     new(int32(def.Version)), // #nosec G115 -- definition versions are bounded well below MaxInt32
+		ProcessId:   &def.BpmnProcessID,
+		Definition:  []byte(def.BpmnData),
+		ProcessName: &def.BpmnProcessName,
+		VersionTag:  &def.VersionTag,
 	}, nil
 }
 
@@ -809,27 +1423,98 @@ func (node *ZenNode) GetLatestProcessDefinition(ctx context.Context, processId s
 func (node *ZenNode) GetProcessDefinition(ctx context.Context, key int64) (proto.ProcessDefinition, error) {
 	db, err := node.GetReadOnlyDB(ctx)
 	if err != nil {
-		return proto.ProcessDefinition{}, zenerr.TechnicalError(fmt.Errorf("failed to get node db to get process definition: %w", err))
+		return proto.ProcessDefinition{}, fmt.Errorf("failed to get node db to get process definition: %w", err)
 	}
 	def, err := db.Queries.FindProcessDefinitionByKey(ctx, key)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return proto.ProcessDefinition{}, zenerr.NotFound(fmt.Errorf("process definition with key %d not found", key))
 		}
-		return proto.ProcessDefinition{}, zenerr.TechnicalError(fmt.Errorf("failed to read process definition from database: %w", err))
+		return proto.ProcessDefinition{}, partition.Failure(fmt.Errorf("failed to read process definition from database: %w", err))
 	}
 	return proto.ProcessDefinition{
-		Key:        &def.Key,
-		Version:    new(int32(def.Version)), // #nosec G115 -- definition versions are bounded well below MaxInt32
-		ProcessId:  &def.BpmnProcessID,
-		Definition: []byte(def.BpmnData),
+		Key:         &def.Key,
+		Version:     new(int32(def.Version)), // #nosec G115 -- definition versions are bounded well below MaxInt32
+		ProcessId:   &def.BpmnProcessID,
+		Definition:  []byte(def.BpmnData),
+		ProcessName: &def.BpmnProcessName,
+		VersionTag:  &def.VersionTag,
+		ArchivedAt:  archivedAtMillis(def.ArchivedAt.Valid, def.ArchivedAt.Int64),
 	}, nil
+}
+
+// archivedAtMillis is the archived_at of a process definition for the API:
+// unset while the definition is not archived.
+func archivedAtMillis(archived bool, millis int64) *int64 {
+	if !archived {
+		return nil
+	}
+	return &millis
+}
+
+// changeProcessDefinitionOnPartitions sends a change of the definition with
+// the key to the leader of every partition, following leadership changes like
+// a deployment does. A partition which answers that it does not hold the
+// definition has nothing to change.
+//
+// The change is not ordered against a deployment of the definition which is
+// still being sent to the partitions: a partition the deployment reaches only
+// afterwards stores the definition as it is deployed, not archived, or again
+// after a deletion. With one partition, the only count the cluster supports
+// yet (config.Cluster.ValidateDesiredPartitions), the deployment has reached
+// the partition the version was read from. Several partitions need the
+// archival and the deletion recorded where the deployment allocates the
+// version, in the allocation registry.
+func (node *ZenNode) changeProcessDefinitionOnPartitions(
+	ctx context.Context,
+	key int64,
+	call func(ctx context.Context, client proto.ZenServiceClient, partitionID uint32) (*proto.ErrorResult, error),
+) error {
+	if err := node.rejectIfRestoring(); err != nil {
+		return err
+	}
+	partitionIDs, err := formedPartitionIds(node.store.ClusterState())
+	if err != nil {
+		return err
+	}
+	group, groupCtx := errgroup.WithContext(ctx)
+	for _, partitionID := range partitionIDs {
+		group.Go(func() error {
+			return node.retryDeploy(groupCtx, func() error {
+				clusterState := node.store.ClusterState()
+				leaderID := clusterState.Partitions[partitionID].LeaderId
+				if leaderID == "" {
+					return fmt.Errorf("%w: partition %d has no leader", errTransientDeploy, partitionID)
+				}
+				client, err := node.client.For(clusterState.Nodes[leaderID].Addr)
+				if err != nil {
+					return zenerr.TechnicalError(fmt.Errorf("failed to get client: %w", err))
+				}
+				errorResult, err := call(groupCtx, client, partitionID)
+				if err != nil {
+					return callFailure(groupCtx, fmt.Errorf("client call to change process definition %d on partition %d failed: %w", key, partitionID, err))
+				}
+				if errorResult == nil {
+					return nil
+				}
+				zerr := zenerr.ToZenError(errorResult, fmt.Errorf("failed to change process definition %d on partition %d", key, partitionID))
+				if zerr.Code == zenerr.NotFoundCode {
+					return nil
+				}
+				return zerr
+			})
+		})
+	}
+	return group.Wait()
 }
 
 // GetProcessDefinitionElementStatistics will contact follower nodes and return process definition element statistics from all partitions
 func (node *ZenNode) GetProcessDefinitionElementStatistics(ctx context.Context, processDefinitionKey int64) ([]*proto.PartitionedElementStatistics, error) {
 	clusterState := node.store.ClusterState()
-	partitionIds := sortedPartitionIds(clusterState)
+	partitionIds, err := formedPartitionIds(clusterState)
+	if err != nil {
+		return nil, err
+	}
 
 	partitionResults := make([][]*proto.PartitionedElementStatistics, len(partitionIds))
 	group, groupCtx := errgroup.WithContext(ctx)
@@ -862,7 +1547,10 @@ func (node *ZenNode) GetProcessDefinitionElementStatistics(ctx context.Context, 
 // GetProcessInstanceElementStatistics will contact follower nodes and return process instance element statistics from all partitions
 func (node *ZenNode) GetProcessInstanceElementStatistics(ctx context.Context, processInstanceKey int64) ([]*proto.PartitionedElementStatistics, error) {
 	clusterState := node.store.ClusterState()
-	partitionIds := sortedPartitionIds(clusterState)
+	partitionIds, err := formedPartitionIds(clusterState)
+	if err != nil {
+		return nil, err
+	}
 
 	partitionResults := make([][]*proto.PartitionedElementStatistics, len(partitionIds))
 	group, groupCtx := errgroup.WithContext(ctx)
@@ -900,7 +1588,7 @@ func (node *ZenNode) getProcessDefinitionElementStatisticsForPartition(
 ) ([]*proto.PartitionedElementStatistics, error) {
 	follower, err := clusterState.GetPartitionFollower(partitionId)
 	if err != nil {
-		return nil, zenerr.ClusterError(fmt.Errorf("failed to read follower node to get element statistics from partition %d: %w", partitionId, err))
+		return nil, routingFailure(fmt.Errorf("failed to read follower node to get element statistics from partition %d: %w", partitionId, err))
 	}
 
 	zenNodeClient, err := node.client.For(follower.Addr)
@@ -914,7 +1602,7 @@ func (node *ZenNode) getProcessDefinitionElementStatisticsForPartition(
 	})
 
 	if err != nil {
-		return nil, zenerr.TechnicalError(fmt.Errorf("%w: %w", fmt.Errorf("failed to get element statistics from partition %d", partitionId), err))
+		return nil, callFailure(ctx, fmt.Errorf("failed to get element statistics from partition %d: %w", partitionId, err))
 	}
 
 	if resp == nil {
@@ -936,7 +1624,7 @@ func (node *ZenNode) getProcessInstanceElementStatisticsForPartition(
 ) ([]*proto.PartitionedElementStatistics, error) {
 	follower, err := clusterState.GetPartitionFollower(partitionId)
 	if err != nil {
-		return nil, zenerr.ClusterError(fmt.Errorf("failed to read follower node to get element statistics from partition %d: %w", partitionId, err))
+		return nil, routingFailure(fmt.Errorf("failed to read follower node to get element statistics from partition %d: %w", partitionId, err))
 	}
 
 	zenNodeClient, err := node.client.For(follower.Addr)
@@ -950,7 +1638,7 @@ func (node *ZenNode) getProcessInstanceElementStatisticsForPartition(
 	})
 
 	if err != nil {
-		return nil, zenerr.TechnicalError(fmt.Errorf("failed to get element statistics from partition %d: %w", partitionId, err))
+		return nil, callFailure(ctx, fmt.Errorf("failed to get element statistics from partition %d: %w", partitionId, err))
 	}
 
 	if resp == nil {
@@ -976,7 +1664,10 @@ func (node *ZenNode) GetProcessDefinitionStatistics(
 	sort *sql.Sort,
 ) ([]*proto.PartitionedProcessDefinitionStatistics, error) {
 	clusterState := node.store.ClusterState()
-	partitionIds := sortedPartitionIds(clusterState)
+	partitionIds, err := formedPartitionIds(clusterState)
+	if err != nil {
+		return nil, err
+	}
 
 	partitionResults := make([][]*proto.PartitionedProcessDefinitionStatistics, len(partitionIds))
 	group, groupCtx := errgroup.WithContext(ctx)
@@ -1026,9 +1717,7 @@ func (node *ZenNode) getProcessDefinitionStatisticsForPartition(
 ) ([]*proto.PartitionedProcessDefinitionStatistics, error) {
 	follower, err := clusterState.GetPartitionFollower(partitionId)
 	if err != nil {
-		return nil, zenerr.ClusterError(
-			fmt.Errorf("failed to read follower node to get process definition statistics: %w", err),
-		)
+		return nil, routingFailure(fmt.Errorf("failed to read follower node to get process definition statistics: %w", err))
 	}
 
 	zenNodeClient, err := node.client.For(follower.Addr)
@@ -1050,7 +1739,7 @@ func (node *ZenNode) getProcessDefinitionStatisticsForPartition(
 	})
 
 	if err != nil {
-		return nil, zenerr.TechnicalError(fmt.Errorf("failed to get definition statistics from partition %d: %w", partitionId, err))
+		return nil, callFailure(ctx, fmt.Errorf("failed to get definition statistics from partition %d: %w", partitionId, err))
 	}
 
 	if resp == nil {
@@ -1120,10 +1809,13 @@ func (node *ZenNode) CreateInstance(
 	variables map[string]any,
 	timeToLive *types.TTL,
 ) (*proto.CreateInstanceResponse, error) {
+	if err := node.rejectIfRestoring(); err != nil {
+		return nil, err
+	}
 	state := node.store.ClusterState()
 	candidateNode, err := state.GetLeastStressedPartitionLeader()
 	if err != nil {
-		return nil, zenerr.ClusterError(fmt.Errorf("failed to get node to create process instance: %w", err))
+		return nil, routingFailure(fmt.Errorf("failed to get node to create process instance: %w", err))
 	}
 	client, err := node.client.For(candidateNode.Addr)
 	if err != nil {
@@ -1163,7 +1855,7 @@ func (node *ZenNode) CreateInstance(
 		return nil, zenerr.TechnicalError(fmt.Errorf("failed to create process instance: processDefinitionKey and bpmnProcessId are both null"))
 	}
 	if err != nil {
-		return nil, zenerr.TechnicalError(fmt.Errorf("failed to create process instance %w", err))
+		return nil, callFailure(ctx, fmt.Errorf("failed to create process instance %w", err))
 	}
 	if resp.Error != nil {
 		return nil, zenerr.ToZenError(resp.Error, fmt.Errorf("failed to create process instance"))
@@ -1176,11 +1868,17 @@ func (node *ZenNode) UpdateProcessInstanceVariables(ctx context.Context, process
 	return err
 }
 
+// DeleteProcessInstanceVariable deletes a variable of a process instance on
+// the leader of its partition. A key naming a partition the cluster does not
+// have is not found (see keyRoutingFailure).
 func (node *ZenNode) DeleteProcessInstanceVariable(ctx context.Context, processInstanceKey int64, variable string) error {
+	if err := node.rejectIfRestoring(); err != nil {
+		return err
+	}
 	partition := zenflake.GetPartitionId(processInstanceKey)
 	client, err := node.client.PartitionLeader(partition)
 	if err != nil {
-		return zenerr.ClusterError(fmt.Errorf("failed to get client to delete process instance variable: %w", err))
+		return keyRoutingFailure("process instance", processInstanceKey, fmt.Errorf("failed to get client to delete process instance variable: %w", err))
 	}
 
 	resp, err := client.DeleteProcessInstanceVariable(ctx, &proto.DeleteProcessInstanceVariableRequest{
@@ -1188,7 +1886,7 @@ func (node *ZenNode) DeleteProcessInstanceVariable(ctx context.Context, processI
 		Variable:           &variable,
 	})
 	if err != nil {
-		return zenerr.TechnicalError(fmt.Errorf("failed to delete process instance variable %w", err))
+		return callFailure(ctx, fmt.Errorf("failed to delete process instance variable %w", err))
 	}
 	if resp.Error != nil {
 		return zenerr.ToZenError(resp.Error, fmt.Errorf("failed to delete process instance variable"))
@@ -1196,18 +1894,24 @@ func (node *ZenNode) DeleteProcessInstanceVariable(ctx context.Context, processI
 	return nil
 }
 
+// CancelProcessInstance cancels a process instance on the leader of its
+// partition. A key naming a partition the cluster does not have is not found
+// (see keyRoutingFailure).
 func (node *ZenNode) CancelProcessInstance(ctx context.Context, processInstanceKey int64) error {
+	if err := node.rejectIfRestoring(); err != nil {
+		return err
+	}
 	partition := zenflake.GetPartitionId(processInstanceKey)
 	client, err := node.client.PartitionLeader(partition)
 	if err != nil {
-		return zenerr.ClusterError(fmt.Errorf("failed to get client to cancel process instance: %d. %w", processInstanceKey, err))
+		return keyRoutingFailure("process instance", processInstanceKey, fmt.Errorf("failed to get client to cancel process instance: %d. %w", processInstanceKey, err))
 	}
 
 	resp, err := client.CancelProcessInstance(ctx, &proto.CancelProcessInstanceRequest{
 		ProcessInstanceKey: &processInstanceKey,
 	})
 	if err != nil {
-		return zenerr.TechnicalError(fmt.Errorf("failed to cancel process instance: %w", err))
+		return callFailure(ctx, fmt.Errorf("failed to cancel process instance: %w", err))
 	}
 	if resp.Error != nil {
 		return zenerr.ToZenError(resp.Error, fmt.Errorf("failed to cancel process instance: %s", resp.Error.GetMessage()))
@@ -1215,11 +1919,18 @@ func (node *ZenNode) CancelProcessInstance(ctx context.Context, processInstanceK
 	return nil
 }
 
+// ModifyProcessInstance terminates element instances of a process instance,
+// starts new ones at elements and sets variables, on the leader of its
+// partition. A key naming a partition the cluster does not have is not found
+// (see keyRoutingFailure).
 func (node *ZenNode) ModifyProcessInstance(ctx context.Context, processInstanceKey int64, elementInstanceIdsToTerminate []int64, elementIdsToStartInstance []string, variables map[string]any) (*proto.ProcessInstance, []*proto.ExecutionToken, error) {
+	if err := node.rejectIfRestoring(); err != nil {
+		return nil, nil, err
+	}
 	partition := zenflake.GetPartitionId(processInstanceKey)
 	client, err := node.client.PartitionLeader(partition)
 	if err != nil {
-		return nil, nil, zenerr.ClusterError(fmt.Errorf("failed to get client to modify process instance: %d. %w", processInstanceKey, err))
+		return nil, nil, keyRoutingFailure("process instance", processInstanceKey, fmt.Errorf("failed to get client to modify process instance: %d. %w", processInstanceKey, err))
 	}
 	vars, err := json.Marshal(variables)
 	if err != nil {
@@ -1234,7 +1945,7 @@ func (node *ZenNode) ModifyProcessInstance(ctx context.Context, processInstanceK
 	})
 	if err != nil {
 		e := fmt.Errorf("failed to modify process instance for processInstanceKey %d %w", processInstanceKey, err)
-		return nil, nil, zenerr.TechnicalError(e)
+		return nil, nil, callFailure(ctx, e)
 	}
 	if resp.Error != nil {
 		e := fmt.Errorf("failed to modify process instance for processInstanceKey %d", processInstanceKey)
@@ -1246,7 +1957,10 @@ func (node *ZenNode) ModifyProcessInstance(ctx context.Context, processInstanceK
 // GetJobs will contact follower nodes and return jobs in partitions they are following
 func (node *ZenNode) GetJobs(ctx context.Context, page int32, size int32, jobType *string, jobState *runtime.ActivityState, assignee *string, processInstanceKey *int64, sort *sql.Sort) ([]*proto.PartitionedJobs, error) {
 	clusterState := node.store.ClusterState()
-	partitionIds := sortedPartitionIds(clusterState)
+	partitionIds, err := formedPartitionIds(clusterState)
+	if err != nil {
+		return nil, err
+	}
 
 	partitionResults := make([][]*proto.PartitionedJobs, len(partitionIds))
 	group, groupCtx := errgroup.WithContext(ctx)
@@ -1296,9 +2010,7 @@ func (node *ZenNode) getJobsForPartition(
 
 	follower, err := clusterState.GetPartitionFollower(partitionId)
 	if err != nil {
-		return nil, zenerr.ClusterError(
-			fmt.Errorf("failed to get follower node for partition %d: %w", partitionId, err),
-		)
+		return nil, routingFailure(fmt.Errorf("failed to get follower node for partition %d: %w", partitionId, err))
 	}
 
 	zenNodeClient, err := node.client.For(follower.Addr)
@@ -1328,7 +2040,7 @@ func (node *ZenNode) getJobsForPartition(
 	})
 
 	if err != nil {
-		return nil, zenerr.TechnicalError(fmt.Errorf("failed to get jobs from partition %d: %w", partitionId, err))
+		return nil, callFailure(ctx, fmt.Errorf("failed to get jobs from partition %d: %w", partitionId, err))
 	}
 
 	if resp == nil {
@@ -1342,12 +2054,13 @@ func (node *ZenNode) getJobsForPartition(
 	return resp.Partitions, nil
 }
 
+// GetJob reads a job from a follower of its partition. A key naming a
+// partition the cluster does not have is not found (see keyRoutingFailure).
 func (node *ZenNode) GetJob(ctx context.Context, jobKey int64) (*proto.Job, error) {
-	state := node.store.ClusterState()
-	partitionId := zenflake.GetPartitionId(jobKey)
-	follower, err := state.GetPartitionFollower(partitionId)
+	partitionID := zenflake.GetPartitionId(jobKey)
+	follower, err := node.store.ClusterState().GetPartitionFollower(partitionID)
 	if err != nil {
-		return nil, zenerr.ClusterError(fmt.Errorf("failed to get follower node to get job: %w", err))
+		return nil, keyRoutingFailure("job", jobKey, fmt.Errorf("failed to get follower node to get job: %w", err))
 	}
 	client, err := node.client.For(follower.Addr)
 	if err != nil {
@@ -1357,11 +2070,11 @@ func (node *ZenNode) GetJob(ctx context.Context, jobKey int64) (*proto.Job, erro
 		JobKey: &jobKey,
 	})
 	if err != nil {
-		e := fmt.Errorf("failed to get job from partition %d %w", partitionId, err)
-		return nil, zenerr.TechnicalError(e)
+		e := fmt.Errorf("failed to get job from partition %d %w", partitionID, err)
+		return nil, callFailure(ctx, e)
 	}
 	if resp.Error != nil {
-		e := fmt.Errorf("failed to get job from partition %d", partitionId)
+		e := fmt.Errorf("failed to get job from partition %d", partitionID)
 		return nil, zenerr.ToZenError(resp.Error, e)
 	}
 	return resp.Job, nil
@@ -1373,7 +2086,10 @@ func (node *ZenNode) GetProcessInstances(
 	getProcessInstancesRequest *proto.GetProcessInstancesRequest,
 ) ([]*proto.PartitionedProcessInstances, error) {
 	clusterState := node.store.ClusterState()
-	partitionIds := sortedPartitionIds(clusterState)
+	partitionIds, err := formedPartitionIds(clusterState)
+	if err != nil {
+		return nil, err
+	}
 
 	partitionResults := make([][]*proto.PartitionedProcessInstances, len(partitionIds))
 	group, groupCtx := errgroup.WithContext(ctx)
@@ -1411,9 +2127,7 @@ func (node *ZenNode) getProcessInstancesForPartition(
 ) ([]*proto.PartitionedProcessInstances, error) {
 	follower, err := clusterState.GetPartitionFollower(partitionId)
 	if err != nil {
-		return nil, zenerr.ClusterError(
-			fmt.Errorf("failed to get follower node for partition %d: %w", partitionId, err),
-		)
+		return nil, routingFailure(fmt.Errorf("failed to get follower node for partition %d: %w", partitionId, err))
 	}
 
 	zenNodeClient, err := node.client.For(follower.Addr)
@@ -1428,9 +2142,7 @@ func (node *ZenNode) getProcessInstancesForPartition(
 
 	resp, err := zenNodeClient.GetProcessInstances(ctx, requestClone)
 	if err != nil {
-		return nil, zenerr.TechnicalError(
-			fmt.Errorf("failed to get process instances from partition %d: %w", partitionId, err),
-		)
+		return nil, callFailure(ctx, fmt.Errorf("failed to get process instances from partition %d: %w", partitionId, err))
 	}
 
 	if resp == nil {
@@ -1451,11 +2163,10 @@ func (node *ZenNode) getProcessInstancesForPartition(
 
 // GetProcessInstance will contact follower node of partition that contains process instance
 func (node *ZenNode) GetProcessInstance(ctx context.Context, processInstanceKey int64) (*proto.ProcessInstance, []*proto.ExecutionToken, error) {
-	state := node.store.ClusterState()
-	partitionId := zenflake.GetPartitionId(processInstanceKey)
-	follower, err := state.GetPartitionFollower(partitionId)
+	partitionID := zenflake.GetPartitionId(processInstanceKey)
+	follower, err := node.store.ClusterState().GetPartitionFollower(partitionID)
 	if err != nil {
-		return nil, nil, zenerr.ClusterError(fmt.Errorf("failed to get follower node to get process instance: %w", err))
+		return nil, nil, keyRoutingFailure("process instance", processInstanceKey, fmt.Errorf("failed to get follower node to get process instance: %w", err))
 	}
 	client, err := node.client.For(follower.Addr)
 	if err != nil {
@@ -1465,11 +2176,11 @@ func (node *ZenNode) GetProcessInstance(ctx context.Context, processInstanceKey 
 		ProcessInstanceKey: &processInstanceKey,
 	})
 	if err != nil {
-		e := fmt.Errorf("failed to get process instance from partition %d %w", partitionId, err)
-		return nil, nil, zenerr.TechnicalError(e)
+		e := fmt.Errorf("failed to get process instance from partition %d %w", partitionID, err)
+		return nil, nil, callFailure(ctx, e)
 	}
 	if resp.Error != nil {
-		e := fmt.Errorf("failed to get process instance from partition %d", partitionId)
+		e := fmt.Errorf("failed to get process instance from partition %d", partitionID)
 		return nil, nil, zenerr.ToZenError(resp.Error, e)
 	}
 
@@ -1486,10 +2197,15 @@ func (node *ZenNode) GetChildProcessInstances(
 	if request.ParentInstanceKey == nil {
 		return nil, zenerr.ClusterError(fmt.Errorf("parentInstanceKey is null"))
 	}
-	partitionId := zenflake.GetPartitionId(*request.ParentInstanceKey)
-	follower, err := state.GetPartitionFollower(partitionId)
+	partitionID := zenflake.GetPartitionId(*request.ParentInstanceKey)
+	follower, err := state.GetPartitionFollower(partitionID)
+	if errors.Is(err, zenerr.ErrPartitionAbsent) {
+		// the key names no process instance, which has no children: the
+		// same single empty partition an unknown key of an existing one gets
+		return append(result, &proto.PartitionedProcessInstances{PartitionId: &partitionID, TotalCount: new(int32(0))}), nil
+	}
 	if err != nil {
-		return nil, zenerr.ClusterError(fmt.Errorf("failed to get follower node to get child process instances: %w", err))
+		return nil, routingFailure(fmt.Errorf("failed to get follower node to get child process instances: %w", err))
 	}
 	client, err := node.client.For(follower.Addr)
 	if err != nil {
@@ -1497,16 +2213,14 @@ func (node *ZenNode) GetChildProcessInstances(
 	}
 
 	resp, err := client.GetChildProcessInstances(ctx, request)
-	if err != nil || resp.Error != nil {
-		e := fmt.Errorf("failed to get child process instances from partition %d", partitionId)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %w", e, err)
-		} else if resp.Error != nil {
-			return nil, fmt.Errorf("%w: %w", e, errors.New(resp.Error.GetMessage()))
-		}
+	if err != nil {
+		return nil, callFailure(ctx, fmt.Errorf("failed to get child process instances from partition %d: %w", partitionID, err))
+	}
+	if resp.Error != nil {
+		return nil, zenerr.ToZenError(resp.Error, fmt.Errorf("failed to get child process instances from partition %d", partitionID))
 	}
 	result = append(result, &proto.PartitionedProcessInstances{
-		PartitionId: &partitionId,
+		PartitionId: &partitionID,
 		Instances:   resp.Instances,
 		TotalCount:  resp.TotalCount,
 	})
@@ -1514,12 +2228,14 @@ func (node *ZenNode) GetChildProcessInstances(
 	return result, nil
 }
 
+// GetDecisionInstance reads a decision instance from a follower of its
+// partition. A key naming a partition the cluster does not have is not found
+// (see keyRoutingFailure).
 func (node *ZenNode) GetDecisionInstance(ctx context.Context, decisionInstanceKey int64) (*proto.DecisionInstance, error) {
-	state := node.store.ClusterState()
-	partitionId := zenflake.GetPartitionId(decisionInstanceKey)
-	follower, err := state.GetPartitionFollower(partitionId)
+	partitionID := zenflake.GetPartitionId(decisionInstanceKey)
+	follower, err := node.store.ClusterState().GetPartitionFollower(partitionID)
 	if err != nil {
-		return nil, zenerr.ClusterError(fmt.Errorf("failed to get follower node to get decision instance: %w", err))
+		return nil, keyRoutingFailure("decision instance", decisionInstanceKey, fmt.Errorf("failed to get follower node to get decision instance: %w", err))
 	}
 	client, err := node.client.For(follower.Addr)
 	if err != nil {
@@ -1529,10 +2245,10 @@ func (node *ZenNode) GetDecisionInstance(ctx context.Context, decisionInstanceKe
 		DecisionInstanceKey: &decisionInstanceKey,
 	})
 	if err != nil {
-		return nil, zenerr.TechnicalError(fmt.Errorf("failed to get decision instance from partition %d: %w", partitionId, err))
+		return nil, callFailure(ctx, fmt.Errorf("failed to get decision instance from partition %d: %w", partitionID, err))
 	}
 	if resp.Error != nil {
-		return nil, zenerr.ToZenError(resp.Error, fmt.Errorf("failed to get decision instance from partition %d", partitionId))
+		return nil, zenerr.ToZenError(resp.Error, fmt.Errorf("failed to get decision instance from partition %d", partitionID))
 	}
 	return resp.DecisionInstance, nil
 }
@@ -1544,7 +2260,10 @@ func (node *ZenNode) GetDecisionInstances(
 	getDecisionInstancesRequest *proto.GetDecisionInstancesRequest,
 ) ([]*proto.PartitionedDecisionInstances, error) {
 	clusterState := node.store.ClusterState()
-	partitionIds := sortedPartitionIds(clusterState)
+	partitionIds, err := formedPartitionIds(clusterState)
+	if err != nil {
+		return nil, err
+	}
 
 	partitionResults := make([][]*proto.PartitionedDecisionInstances, len(partitionIds))
 	group, groupCtx := errgroup.WithContext(ctx)
@@ -1583,9 +2302,7 @@ func (node *ZenNode) getDecisionInstancesForPartition(
 
 	follower, err := clusterState.GetPartitionFollower(partitionId)
 	if err != nil {
-		return nil, zenerr.ClusterError(
-			fmt.Errorf("failed to get follower node to get decision instances: %w", err),
-		)
+		return nil, routingFailure(fmt.Errorf("failed to get follower node to get decision instances: %w", err))
 	}
 
 	zenNodeClient, err := node.client.For(follower.Addr)
@@ -1601,9 +2318,7 @@ func (node *ZenNode) getDecisionInstancesForPartition(
 	resp, err := zenNodeClient.GetDecisionInstances(ctx, req)
 
 	if err != nil {
-		return nil, zenerr.TechnicalError(
-			fmt.Errorf("failed to get decision instances from partition %d: %w", partitionId, err),
-		)
+		return nil, callFailure(ctx, fmt.Errorf("failed to get decision instances from partition %d: %w", partitionId, err))
 	}
 
 	if resp == nil {
@@ -1625,10 +2340,14 @@ func (node *ZenNode) getDecisionInstancesForPartition(
 // GetProcessInstanceJobs will contact follower node of partition that contains process instance jobs
 func (node *ZenNode) GetProcessInstanceJobs(ctx context.Context, page int32, size int32, processInstanceKey int64) (*proto.GetProcessInstanceJobsResponse, error) {
 	state := node.store.ClusterState()
-	partitionId := zenflake.GetPartitionId(processInstanceKey)
-	follower, err := state.GetPartitionFollower(partitionId)
+	partitionID := zenflake.GetPartitionId(processInstanceKey)
+	follower, err := state.GetPartitionFollower(partitionID)
+	if errors.Is(err, zenerr.ErrPartitionAbsent) {
+		// the key names no process instance, which has nothing to list
+		return &proto.GetProcessInstanceJobsResponse{TotalCount: new(int32(0))}, nil
+	}
 	if err != nil {
-		return nil, zenerr.ClusterError(fmt.Errorf("failed to get follower node to get process instance jobs: %w", err))
+		return nil, routingFailure(fmt.Errorf("failed to get follower node to get process instance jobs: %w", err))
 	}
 	client, err := node.client.For(follower.Addr)
 	if err != nil {
@@ -1640,11 +2359,11 @@ func (node *ZenNode) GetProcessInstanceJobs(ctx context.Context, page int32, siz
 		Size:               &size,
 	})
 	if err != nil {
-		e := fmt.Errorf("failed to get process instance jobs from partition %d %w", partitionId, err)
-		return nil, zenerr.TechnicalError(e)
+		e := fmt.Errorf("failed to get process instance jobs from partition %d %w", partitionID, err)
+		return nil, callFailure(ctx, e)
 	}
 	if resp.Error != nil {
-		e := fmt.Errorf("failed to get process instance jobs from partition %d", partitionId)
+		e := fmt.Errorf("failed to get process instance jobs from partition %d", partitionID)
 		return nil, zenerr.ToZenError(resp.Error, e)
 	}
 	return resp, nil
@@ -1658,7 +2377,10 @@ func (node *ZenNode) GetProcessInstanceMessageSubscriptions(
 	state *int64,
 ) ([]*proto.PartitionedMessageSubscriptions, error) {
 	clusterState := node.store.ClusterState()
-	partitionIds := sortedPartitionIds(clusterState)
+	partitionIds, err := formedPartitionIds(clusterState)
+	if err != nil {
+		return nil, err
+	}
 
 	partitionResults := make([][]*proto.PartitionedMessageSubscriptions, len(partitionIds))
 	group, groupCtx := errgroup.WithContext(ctx)
@@ -1701,7 +2423,7 @@ func (node *ZenNode) getProcessInstanceMessageSubscriptionsForPartition(
 ) ([]*proto.PartitionedMessageSubscriptions, error) {
 	follower, err := clusterState.GetPartitionFollower(partitionId)
 	if err != nil {
-		return nil, zenerr.ClusterError(fmt.Errorf("failed to get follower node for partition %d: %w", partitionId, err))
+		return nil, routingFailure(fmt.Errorf("failed to get follower node for partition %d: %w", partitionId, err))
 	}
 
 	client, err := node.client.For(follower.Addr)
@@ -1722,7 +2444,7 @@ func (node *ZenNode) getProcessInstanceMessageSubscriptionsForPartition(
 	resp, err := client.GetProcessInstanceMessageSubscriptions(ctx, req)
 	if err != nil {
 		e := fmt.Errorf("failed to get message subscriptions from partition %d %w", partitionId, err)
-		return nil, zenerr.TechnicalError(e)
+		return nil, callFailure(ctx, e)
 	}
 	if resp == nil {
 		return nil, zenerr.TechnicalError(fmt.Errorf("failed to get message subscriptions from partition %d: response is nil", partitionId))
@@ -1737,10 +2459,14 @@ func (node *ZenNode) getProcessInstanceMessageSubscriptionsForPartition(
 // GetProcessInstanceTimerSubscriptions will contact follower node of partition that contains the process instance timer subscriptions
 func (node *ZenNode) GetProcessInstanceTimerSubscriptions(ctx context.Context, page int32, size int32, processInstanceKey int64, state *int64) (*proto.GetProcessInstanceTimerSubscriptionsResponse, error) {
 	clusterState := node.store.ClusterState()
-	partitionId := zenflake.GetPartitionId(processInstanceKey)
-	follower, err := clusterState.GetPartitionFollower(partitionId)
+	partitionID := zenflake.GetPartitionId(processInstanceKey)
+	follower, err := clusterState.GetPartitionFollower(partitionID)
+	if errors.Is(err, zenerr.ErrPartitionAbsent) {
+		// the key names no process instance, which has nothing to list
+		return &proto.GetProcessInstanceTimerSubscriptionsResponse{TotalCount: new(int32(0))}, nil
+	}
 	if err != nil {
-		return nil, zenerr.ClusterError(fmt.Errorf("failed to get follower node to get timer subscriptions: %w", err))
+		return nil, routingFailure(fmt.Errorf("failed to get follower node to get timer subscriptions: %w", err))
 	}
 	client, err := node.client.For(follower.Addr)
 	if err != nil {
@@ -1756,11 +2482,11 @@ func (node *ZenNode) GetProcessInstanceTimerSubscriptions(ctx context.Context, p
 	}
 	resp, err := client.GetProcessInstanceTimerSubscriptions(ctx, req)
 	if err != nil {
-		e := fmt.Errorf("failed to get timer subscriptions from partition %d %w", partitionId, err)
-		return nil, zenerr.TechnicalError(e)
+		e := fmt.Errorf("failed to get timer subscriptions from partition %d %w", partitionID, err)
+		return nil, callFailure(ctx, e)
 	}
 	if resp.Error != nil {
-		e := fmt.Errorf("failed to get timer subscriptions from partition %d", partitionId)
+		e := fmt.Errorf("failed to get timer subscriptions from partition %d", partitionID)
 		return nil, zenerr.ToZenError(resp.Error, e)
 	}
 	return resp, nil
@@ -1769,10 +2495,14 @@ func (node *ZenNode) GetProcessInstanceTimerSubscriptions(ctx context.Context, p
 // GetProcessInstanceErrorSubscriptions will contact follower node of partition that contains the process instance error subscriptions
 func (node *ZenNode) GetProcessInstanceErrorSubscriptions(ctx context.Context, page int32, size int32, processInstanceKey int64, state *int64) (*proto.GetProcessInstanceErrorSubscriptionsResponse, error) {
 	clusterState := node.store.ClusterState()
-	partitionId := zenflake.GetPartitionId(processInstanceKey)
-	follower, err := clusterState.GetPartitionFollower(partitionId)
+	partitionID := zenflake.GetPartitionId(processInstanceKey)
+	follower, err := clusterState.GetPartitionFollower(partitionID)
+	if errors.Is(err, zenerr.ErrPartitionAbsent) {
+		// the key names no process instance, which has nothing to list
+		return &proto.GetProcessInstanceErrorSubscriptionsResponse{TotalCount: new(int32(0))}, nil
+	}
 	if err != nil {
-		return nil, zenerr.ClusterError(fmt.Errorf("failed to get follower node to get error subscriptions: %w", err))
+		return nil, routingFailure(fmt.Errorf("failed to get follower node to get error subscriptions: %w", err))
 	}
 	client, err := node.client.For(follower.Addr)
 	if err != nil {
@@ -1788,11 +2518,11 @@ func (node *ZenNode) GetProcessInstanceErrorSubscriptions(ctx context.Context, p
 	}
 	resp, err := client.GetProcessInstanceErrorSubscriptions(ctx, req)
 	if err != nil {
-		e := fmt.Errorf("failed to get error subscriptions from partition %d %w", partitionId, err)
-		return nil, zenerr.TechnicalError(e)
+		e := fmt.Errorf("failed to get error subscriptions from partition %d %w", partitionID, err)
+		return nil, callFailure(ctx, e)
 	}
 	if resp.Error != nil {
-		e := fmt.Errorf("failed to get error subscriptions from partition %d", partitionId)
+		e := fmt.Errorf("failed to get error subscriptions from partition %d", partitionID)
 		return nil, zenerr.ToZenError(resp.Error, e)
 	}
 	return resp, nil
@@ -1801,10 +2531,14 @@ func (node *ZenNode) GetProcessInstanceErrorSubscriptions(ctx context.Context, p
 // GetFlowElementHistory will contact follower node of partition that contains process instance
 func (node *ZenNode) GetFlowElementHistory(ctx context.Context, page int32, size int32, processInstanceKey int64, sort *sql.Sort) (*proto.GetFlowElementHistoryResponse, error) {
 	state := node.store.ClusterState()
-	partitionId := zenflake.GetPartitionId(processInstanceKey)
-	follower, err := state.GetPartitionFollower(partitionId)
+	partitionID := zenflake.GetPartitionId(processInstanceKey)
+	follower, err := state.GetPartitionFollower(partitionID)
+	if errors.Is(err, zenerr.ErrPartitionAbsent) {
+		// the key names no process instance, which has nothing to list
+		return &proto.GetFlowElementHistoryResponse{TotalCount: new(int32(0))}, nil
+	}
 	if err != nil {
-		return nil, zenerr.ClusterError(fmt.Errorf("failed to get follower node to get flow element history: %w", err))
+		return nil, routingFailure(fmt.Errorf("failed to get follower node to get flow element history: %w", err))
 	}
 	client, err := node.client.For(follower.Addr)
 	if err != nil {
@@ -1821,11 +2555,11 @@ func (node *ZenNode) GetFlowElementHistory(ctx context.Context, page int32, size
 	}
 	resp, err := client.GetFlowElementHistory(ctx, req)
 	if err != nil {
-		e := fmt.Errorf("failed to get process instance flow element history from partition %d %w", partitionId, err)
-		return nil, zenerr.TechnicalError(e)
+		e := fmt.Errorf("failed to get process instance flow element history from partition %d %w", partitionID, err)
+		return nil, callFailure(ctx, e)
 	}
 	if resp.Error != nil {
-		e := fmt.Errorf("failed to get process instance flow element history from partition %d", partitionId)
+		e := fmt.Errorf("failed to get process instance flow element history from partition %d", partitionID)
 		return nil, zenerr.ToZenError(resp.Error, e)
 	}
 	return resp, nil
@@ -1834,10 +2568,14 @@ func (node *ZenNode) GetFlowElementHistory(ctx context.Context, page int32, size
 // GetIncidents will contact follower node of partition that contains process instance
 func (node *ZenNode) GetIncidents(ctx context.Context, page int32, size int32, processInstanceKey int64, state *string) (*proto.GetIncidentsResponse, error) {
 	clusterState := node.store.ClusterState()
-	partitionId := zenflake.GetPartitionId(processInstanceKey)
-	follower, err := clusterState.GetPartitionFollower(partitionId)
+	partitionID := zenflake.GetPartitionId(processInstanceKey)
+	follower, err := clusterState.GetPartitionFollower(partitionID)
+	if errors.Is(err, zenerr.ErrPartitionAbsent) {
+		// the key names no process instance, which has nothing to list
+		return &proto.GetIncidentsResponse{TotalCount: new(int32(0))}, nil
+	}
 	if err != nil {
-		return nil, zenerr.ClusterError(fmt.Errorf("failed to get follower node to get incidents: %w", err))
+		return nil, routingFailure(fmt.Errorf("failed to get follower node to get incidents: %w", err))
 	}
 	client, err := node.client.For(follower.Addr)
 	if err != nil {
@@ -1855,11 +2593,11 @@ func (node *ZenNode) GetIncidents(ctx context.Context, page int32, size int32, p
 
 	resp, err := client.GetIncidents(ctx, req)
 	if err != nil {
-		e := fmt.Errorf("failed to get incidents from partition %d %w", partitionId, err)
-		return nil, zenerr.TechnicalError(e)
+		e := fmt.Errorf("failed to get incidents from partition %d %w", partitionID, err)
+		return nil, callFailure(ctx, e)
 	}
 	if resp.Error != nil {
-		e := fmt.Errorf("failed to get incidents from partition %d", partitionId)
+		e := fmt.Errorf("failed to get incidents from partition %d", partitionID)
 		return nil, zenerr.ToZenError(resp.Error, e)
 	}
 	return resp, nil
@@ -1909,10 +2647,13 @@ func nodeReadinessReasons(cs state.Cluster, nodeID string) []string {
 }
 
 func (node *ZenNode) StartProcessInstanceOnElements(ctx context.Context, processDefinitionKey int64, startingElementIds []string, variables map[string]any) (*proto.ProcessInstance, error) {
+	if err := node.rejectIfRestoring(); err != nil {
+		return nil, err
+	}
 	state := node.store.ClusterState()
 	candidateNode, err := state.GetLeastStressedPartitionLeader()
 	if err != nil {
-		return nil, zenerr.ClusterError(fmt.Errorf("failed to get node to start process instance on elements: %w", err))
+		return nil, routingFailure(fmt.Errorf("failed to get node to start process instance on elements: %w", err))
 	}
 	client, err := node.client.For(candidateNode.Addr)
 	if err != nil {
@@ -1928,7 +2669,7 @@ func (node *ZenNode) StartProcessInstanceOnElements(ctx context.Context, process
 		Variables:          vars,
 	})
 	if err != nil {
-		return nil, zenerr.TechnicalError(fmt.Errorf("failed to start process instance on elements: %w", err))
+		return nil, callFailure(ctx, fmt.Errorf("failed to start process instance on elements: %w", err))
 	}
 	if resp.Error != nil {
 		return nil, zenerr.ToZenError(resp.Error, fmt.Errorf("failed to start process instance on elements"))
@@ -1951,6 +2692,7 @@ func (node *ZenNode) LoadJobsToDistribute(jobTypes []string, idsToSkip []int64, 
 		jobs, err := db.Queries.GetWaitingJobs(node.ctx, sql.GetWaitingJobsParams{
 			KeySkip: idsToSkip,
 			Type:    jobTypes,
+			Now:     time.Now().UnixMilli(),
 			Limit:   limit,
 		})
 		if err != nil {
@@ -1958,6 +2700,102 @@ func (node *ZenNode) LoadJobsToDistribute(jobTypes []string, idsToSkip []int64, 
 		}
 		return jobs, nil
 	})
+}
+
+// deliveryWriteTimeout bounds a write of the job manager's distribution loop.
+// The loop waits for it, and every change of the jobs it hands out waits for
+// the loop, so a write which hangs, as when the partition lost its quorum while
+// this node still takes itself for the leader, must end.
+const deliveryWriteTimeout = 10 * time.Second
+
+// RecordDeliveries records a delivery of every job, one write per partition
+// this node leads, the writes running at once, and returns the jobs whose
+// delivery was recorded, each carrying the token of its delivery. A partition
+// which is not led here any more, or whose write fails, records none of its
+// jobs; the error names it, and the jobs of the other partitions are returned
+// all the same.
+func (node *ZenNode) RecordDeliveries(jobs []sql.Job) ([]sql.Job, error) {
+	writes, notLed := node.deliveriesByLedPartition(jobs)
+	recorded, err := writePartitionsAtOnce("record-job-deliveries", writes, func(write partitionDeliveries) ([]sql.Job, error) {
+		writeCtx, cancel := context.WithTimeout(node.ctx, deliveryWriteTimeout)
+		defer cancel()
+		return write.db.RecordJobDeliveries(writeCtx, write.jobs)
+	})
+	return recorded, errors.Join(err, notLedPartitionsError("record the delivery of", notLed))
+}
+
+// WithdrawDeliveries takes back the tokens of deliveries the job manager
+// recorded but never sent, each job carrying the token of its delivery, in one
+// write per partition this node leads, the writes running at once. The jobs of
+// a partition which is not led here any more, or whose write fails, keep their
+// tokens; the error names the partition.
+func (node *ZenNode) WithdrawDeliveries(ctx context.Context, jobs []sql.Job) error {
+	writes, notLed := node.deliveriesByLedPartition(jobs)
+	_, err := writePartitionsAtOnce("withdraw-job-deliveries", writes, func(write partitionDeliveries) ([]sql.Job, error) {
+		writeCtx, cancel := context.WithTimeout(ctx, deliveryWriteTimeout)
+		defer cancel()
+		return write.db.WithdrawJobDeliveries(writeCtx, write.jobs)
+	})
+	return errors.Join(err, notLedPartitionsError("withdraw the delivery of", notLed))
+}
+
+// partitionDeliveries are the jobs of one partition whose deliveries are to be
+// written, and the database of the partition.
+type partitionDeliveries struct {
+	db   *partition.DB
+	jobs []sql.Job
+}
+
+// deliveriesByLedPartition groups the jobs by the partition they belong to:
+// those of a partition this node leads into a write each, the others by
+// partition, as nothing can be written for them here.
+func (node *ZenNode) deliveriesByLedPartition(jobs []sql.Job) (writes []partitionDeliveries, notLed map[uint32][]sql.Job) {
+	notLed = make(map[uint32][]sql.Job)
+	for _, job := range jobs {
+		partitionID := zenflake.GetPartitionId(job.Key)
+		notLed[partitionID] = append(notLed[partitionID], job)
+	}
+	for _, db := range node.controller.AllPartitionLeaderDBs(node.ctx) {
+		partitionJobs, ok := notLed[db.Partition]
+		if !ok {
+			continue
+		}
+		delete(notLed, db.Partition)
+		writes = append(writes, partitionDeliveries{db: db, jobs: partitionJobs})
+	}
+	return writes, notLed
+}
+
+// notLedPartitionsError names the partitions this node does not lead whose
+// jobs a write of deliveries was asked to do what for, or is nil.
+func notLedPartitionsError(what string, notLed map[uint32][]sql.Job) error {
+	errs := make([]error, 0, len(notLed))
+	for partitionID, partitionJobs := range notLed {
+		errs = append(errs, fmt.Errorf("cannot %s %d jobs on partition %d: %w", what, len(partitionJobs), partitionID, jobmanager.NodeIsNotALeader))
+	}
+	return errors.Join(errs...)
+}
+
+// writePartitionsAtOnce runs the write of every partition at the same time,
+// so that a partition whose write waits out its timeout holds up the round by
+// that timeout once, not once per partition, and gathers the jobs the writes
+// returned, in the order of the partitions, and the errors of those which
+// failed. A write which panics fails like one which returns an error; name
+// tells it apart in the panic's report.
+func writePartitionsAtOnce[P any](name string, partitions []P, write func(P) ([]sql.Job, error)) ([]sql.Job, error) {
+	writtenByPartition := make([][]sql.Job, len(partitions))
+	errs := make([]error, len(partitions))
+	var writes sync.WaitGroup
+	for i, target := range partitions {
+		writes.Go(func() {
+			errs[i] = safego.Run(name, safego.DefaultLogger, func() (err error) {
+				writtenByPartition[i], err = write(target)
+				return err
+			})
+		})
+	}
+	writes.Wait()
+	return slices.Concat(writtenByPartition...), errors.Join(errs...)
 }
 
 func loadJobsWithGlobalLimit(sourceCount int, count int64, load func(index int, limit int64) ([]sql.Job, error)) ([]sql.Job, error) {
@@ -1988,10 +2826,13 @@ func loadJobsWithGlobalLimit(sourceCount int, count int64, load func(index int, 
 }
 
 func (node *ZenNode) JobCompleteByKey(ctx context.Context, jobKey int64, variables map[string]any) error {
+	if err := node.rejectIfRestoring(); err != nil {
+		return err
+	}
 	partitionId := zenflake.GetPartitionId(jobKey)
 	engine := node.controller.PartitionEngine(ctx, partitionId)
 	if engine == nil {
-		return fmt.Errorf("engine to complete job was not found on the node")
+		return fmt.Errorf("cannot complete job %d on partition %d: %w", jobKey, partitionId, jobmanager.NodeIsNotALeader)
 	}
 	err := engine.JobCompleteByKey(ctx, jobKey, variables)
 	if err != nil {
@@ -2001,6 +2842,9 @@ func (node *ZenNode) JobCompleteByKey(ctx context.Context, jobKey int64, variabl
 }
 
 func (node *ZenNode) JobAssignByKey(ctx context.Context, jobKey int64, assignee *string) error {
+	if err := node.rejectIfRestoring(); err != nil {
+		return err
+	}
 	partitionId := zenflake.GetPartitionId(jobKey)
 	engine := node.controller.PartitionEngine(ctx, partitionId)
 	if engine == nil {
@@ -2009,24 +2853,47 @@ func (node *ZenNode) JobAssignByKey(ctx context.Context, jobKey int64, assignee 
 	return engine.JobAssignByKey(ctx, jobKey, assignee)
 }
 
-func (node *ZenNode) JobFailByKey(ctx context.Context, jobKey int64, message string, errorCode *string, variables map[string]any) error {
+func (node *ZenNode) JobFailByKey(ctx context.Context, jobKey int64, message string, errorCode *string, variables map[string]any, retries *int32, retryBackoff *time.Duration, deliveryToken *int64) error {
+	if err := node.rejectIfRestoring(); err != nil {
+		return err
+	}
 	partitionId := zenflake.GetPartitionId(jobKey)
 	engine := node.controller.PartitionEngine(ctx, partitionId)
 	if engine == nil {
-		return fmt.Errorf("engine to fail job was not found on the node")
+		return fmt.Errorf("cannot fail job %d on partition %d: %w", jobKey, partitionId, jobmanager.NodeIsNotALeader)
 	}
-	err := engine.JobFailByKey(ctx, jobKey, message, errorCode, variables)
+	err := engine.JobFailByKey(ctx, jobKey, message, errorCode, variables, retries, retryBackoff, deliveryToken)
 	if err != nil {
 		return err
 	}
 	return nil
 }
 
-func sortedPartitionIds(clusterState state.Cluster) []uint32 {
+// JobUpdateRetriesByKey sets the retries of a job on the engine of its
+// partition, which this node leads.
+func (node *ZenNode) JobUpdateRetriesByKey(ctx context.Context, jobKey int64, retries int32, retryAt *time.Time) error {
+	if err := node.rejectIfRestoring(); err != nil {
+		return err
+	}
+	partitionID := zenflake.GetPartitionId(jobKey)
+	engine := node.controller.PartitionEngine(ctx, partitionID)
+	if engine == nil {
+		return fmt.Errorf("cannot update retries of job %d on partition %d: %w", jobKey, partitionID, jobmanager.NodeIsNotALeader)
+	}
+	return engine.UpdateJobRetries(ctx, jobKey, retries, retryAt)
+}
+
+// formedPartitionIds returns the sorted ids of the partitions the cluster
+// formed. Without any, there is nothing to answer from yet, which is
+// zenerr.Unavailable rather than an empty answer.
+func formedPartitionIds(clusterState state.Cluster) ([]uint32, error) {
+	if len(clusterState.Partitions) == 0 {
+		return nil, zenerr.Unavailable(fmt.Errorf("the cluster has not formed any partition yet"))
+	}
 	partitionIds := make([]uint32, 0, len(clusterState.Partitions))
 	for partitionId := range clusterState.Partitions {
 		partitionIds = append(partitionIds, partitionId)
 	}
 	slices.Sort(partitionIds)
-	return partitionIds
+	return partitionIds, nil
 }

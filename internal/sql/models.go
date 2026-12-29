@@ -38,6 +38,15 @@ type DmnResourceDefinition struct {
 	DmnDefinitionName       string `json:"dmn_definition_name"`
 }
 
+type ElementScope struct {
+	Key                int64  `json:"key"`
+	ProcessInstanceKey int64  `json:"process_instance_key"`
+	Phase              int64  `json:"phase"`
+	ListenerIndex      int64  `json:"listener_index"`
+	InputVariables     string `json:"input_variables"`
+	LocalVariables     string `json:"local_variables"`
+}
+
 type ErrorSubscription struct {
 	Key                  int64          `json:"key"`
 	ElementInstanceKey   int64          `json:"element_instance_key"`
@@ -80,20 +89,46 @@ type Incident struct {
 	CreatedAt          int64         `json:"created_at"`
 	ResolvedAt         sql.NullInt64 `json:"resolved_at"`
 	ExecutionToken     int64         `json:"execution_token"`
+	IncidentType       string        `json:"incident_type"`
+	JobKey             sql.NullInt64 `json:"job_key"`
 }
 
 type Job struct {
-	Key                int64          `json:"key"`
-	ElementInstanceKey int64          `json:"element_instance_key"`
-	ElementID          string         `json:"element_id"`
-	ProcessInstanceKey int64          `json:"process_instance_key"`
-	Type               string         `json:"type"`
-	State              int64          `json:"state"`
-	CreatedAt          int64          `json:"created_at"`
-	InputVariables     string         `json:"input_variables"`
-	ExecutionToken     int64          `json:"execution_token"`
-	Assignee           sql.NullString `json:"assignee"`
-	OutputVariables    sql.NullString `json:"output_variables"`
+	Key                  int64          `json:"key"`
+	ElementInstanceKey   int64          `json:"element_instance_key"`
+	ElementID            string         `json:"element_id"`
+	ProcessInstanceKey   int64          `json:"process_instance_key"`
+	Type                 string         `json:"type"`
+	State                int64          `json:"state"`
+	CreatedAt            int64          `json:"created_at"`
+	InputVariables       string         `json:"input_variables"`
+	ExecutionToken       int64          `json:"execution_token"`
+	Assignee             sql.NullString `json:"assignee"`
+	OutputVariables      sql.NullString `json:"output_variables"`
+	ElementType          string         `json:"element_type"`
+	Headers              string         `json:"headers"`
+	Retries              int64          `json:"retries"`
+	Attempts             int64          `json:"attempts"`
+	RetryAt              sql.NullInt64  `json:"retry_at"`
+	LastFailureMessage   sql.NullString `json:"last_failure_message"`
+	RetryBackoff         sql.NullString `json:"retry_backoff"`
+	RetriesSetByOperator int64          `json:"retries_set_by_operator"`
+	DeliveryToken        int64          `json:"delivery_token"`
+	FailedDeliveryToken  int64          `json:"failed_delivery_token"`
+	Kind                 int64          `json:"kind"`
+	ListenerEventType    sql.NullString `json:"listener_event_type"`
+}
+
+type JobFailure struct {
+	Key                int64         `json:"key"`
+	JobKey             int64         `json:"job_key"`
+	ProcessInstanceKey int64         `json:"process_instance_key"`
+	Attempt            int64         `json:"attempt"`
+	FailedAt           int64         `json:"failed_at"`
+	RetryAt            sql.NullInt64 `json:"retry_at"`
+	Message            string        `json:"message"`
+	IncidentKey        sql.NullInt64 `json:"incident_key"`
+	DeliveryToken      sql.NullInt64 `json:"delivery_token"`
 }
 
 type MessageSubscription struct {
@@ -124,12 +159,19 @@ type Migration struct {
 }
 
 type ProcessDefinition struct {
-	Key             int64  `json:"key"`
-	Version         int64  `json:"version"`
-	BpmnProcessID   string `json:"bpmn_process_id"`
-	BpmnData        string `json:"bpmn_data"`
-	BpmnChecksum    []byte `json:"bpmn_checksum"`
-	BpmnProcessName string `json:"bpmn_process_name"`
+	Key             int64         `json:"key"`
+	Version         int64         `json:"version"`
+	BpmnProcessID   string        `json:"bpmn_process_id"`
+	BpmnData        string        `json:"bpmn_data"`
+	BpmnChecksum    []byte        `json:"bpmn_checksum"`
+	BpmnProcessName string        `json:"bpmn_process_name"`
+	VersionTag      string        `json:"version_tag"`
+	ArchivedAt      sql.NullInt64 `json:"archived_at"`
+}
+
+type ProcessDefinitionDeletion struct {
+	Key       int64 `json:"key"`
+	DeletedAt int64 `json:"deleted_at"`
 }
 
 type ProcessInstance struct {
@@ -146,16 +188,19 @@ type ProcessInstance struct {
 	HistoryTtlSec                         sql.NullInt64  `json:"history_ttl_sec"`
 	HistoryDeleteSec                      sql.NullInt64  `json:"history_delete_sec"`
 	StartElementID                        sql.NullString `json:"start_element_id"`
+	NestingDepth                          int64          `json:"nesting_depth"`
+	FlowNodeCount                         int64          `json:"flow_node_count"`
 }
 
 type Timer struct {
-	Key                  int64         `json:"key"`
-	ElementInstanceKey   sql.NullInt64 `json:"element_instance_key"`
-	ElementID            string        `json:"element_id"`
-	ProcessDefinitionKey int64         `json:"process_definition_key"`
-	ProcessInstanceKey   sql.NullInt64 `json:"process_instance_key"`
-	State                int64         `json:"state"`
-	CreatedAt            int64         `json:"created_at"`
-	DueAt                int64         `json:"due_at"`
-	ExecutionToken       sql.NullInt64 `json:"execution_token"`
+	Key                  int64          `json:"key"`
+	ElementInstanceKey   sql.NullInt64  `json:"element_instance_key"`
+	ElementID            string         `json:"element_id"`
+	ProcessDefinitionKey int64          `json:"process_definition_key"`
+	ProcessInstanceKey   sql.NullInt64  `json:"process_instance_key"`
+	State                int64          `json:"state"`
+	CreatedAt            int64          `json:"created_at"`
+	DueAt                int64          `json:"due_at"`
+	ExecutionToken       sql.NullInt64  `json:"execution_token"`
+	ResolvedCycle        sql.NullString `json:"resolved_cycle"`
 }

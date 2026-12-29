@@ -1,6 +1,7 @@
 package bpmn
 
 import (
+	"maps"
 	"time"
 
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
@@ -17,9 +18,11 @@ type activatedJob struct {
 	processDefinitionVersion int32
 	processDefinitionKey     int64
 	elementId                string
+	listenerEventType        string
 	createdAt                time.Time
 	localVariables           map[string]interface{}
 	outputVariables          map[string]interface{}
+	headers                  map[string]string
 }
 
 // ActivatedJob represents an abstraction for the activated job
@@ -43,6 +46,11 @@ type ActivatedJob interface {
 	// ElementId Get element id of the job
 	ElementId() string
 
+	// ListenerEventType returns the event type of the execution listener
+	// whose job this is ("start", "end"), and "" for the job of an element:
+	// both carry the id of the element.
+	ListenerEventType() string
+
 	// Variable from the process instance's variable context
 	Variable(key string) interface{}
 
@@ -52,6 +60,10 @@ type ActivatedJob interface {
 	GetLocalVariables() map[string]interface{}
 
 	GetOutputVariables() map[string]interface{}
+
+	// Headers returns the static key/value pairs configured on the BPMN element
+	// via the taskHeaders extension. Nil when the element defines none.
+	Headers() map[string]string
 
 	// InstanceKey get instance key from ProcessInfo
 	InstanceKey() int64
@@ -81,6 +93,11 @@ func (aj *activatedJob) InstanceKey() int64 {
 // ElementId implements ActivatedJob
 func (aj *activatedJob) ElementId() string {
 	return aj.elementId
+}
+
+// ListenerEventType implements ActivatedJob
+func (aj *activatedJob) ListenerEventType() string {
+	return aj.listenerEventType
 }
 
 // Key implements ActivatedJob
@@ -124,6 +141,11 @@ func (aj *activatedJob) GetLocalVariables() map[string]interface{} {
 
 func (aj *activatedJob) GetOutputVariables() map[string]interface{} {
 	return aj.outputVariables
+}
+
+// Headers implements ActivatedJob
+func (aj *activatedJob) Headers() map[string]string {
+	return maps.Clone(aj.headers)
 }
 
 // Fail implements ActivatedJob

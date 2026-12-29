@@ -1,9 +1,12 @@
 package inmemory
 
 import (
+	"cmp"
+	"container/heap"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand"
 	"slices"
 	"sort"
@@ -29,8 +32,18 @@ type Storage struct {
 	Jobs                   map[int64]bpmnruntime.Job
 	ExecutionTokens        map[int64]bpmnruntime.ExecutionToken
 	FlowElementInstance    map[int64]bpmnruntime.FlowElementInstance
-	Incidents              map[int64]bpmnruntime.Incident
-	ErrorSubscriptions     map[int64]bpmnruntime.ErrorSubscription
+	// FlowNodeCounts tracks the total number of flow node executions within a process
+	// instance, keyed by process instance key. Used by the engine to prevent infinite
+	// sequence-flow loops.
+	FlowNodeCounts     map[int64]int64
+	Incidents          map[int64]bpmnruntime.Incident
+	ErrorSubscriptions map[int64]bpmnruntime.ErrorSubscription
+	JobFailures        map[int64]bpmnruntime.JobFailure
+	// ElementScopes is keyed by element instance key.
+	ElementScopes map[int64]bpmnruntime.ElementScope
+	// ProcessDefinitionDeletions holds the keys of the deleted process
+	// definitions (see storage.ProcessDefinitionDeleter).
+	ProcessDefinitionDeletions map[int64]struct{}
 }
 
 func (mem *Storage) GenerateId() int64 {
@@ -63,8 +76,13 @@ func NewStorage() *Storage {
 		Jobs:                   make(map[int64]bpmnruntime.Job),
 		ExecutionTokens:        make(map[int64]bpmnruntime.ExecutionToken),
 		FlowElementInstance:    make(map[int64]bpmnruntime.FlowElementInstance),
+		FlowNodeCounts:         make(map[int64]int64),
 		Incidents:              make(map[int64]bpmnruntime.Incident),
 		ErrorSubscriptions:     make(map[int64]bpmnruntime.ErrorSubscription),
+		JobFailures:            make(map[int64]bpmnruntime.JobFailure),
+		ElementScopes:          make(map[int64]bpmnruntime.ElementScope),
+
+		ProcessDefinitionDeletions: make(map[int64]struct{}),
 	}
 }
 
@@ -72,42 +90,22 @@ func (mem *Storage) Copy() *Storage {
 	mem.mu.RLock()
 	defer mem.mu.RUnlock()
 	c := NewStorage()
-	for k, v := range mem.DmnResourceDefinitions {
-		c.DmnResourceDefinitions[k] = v
-	}
-	for k, v := range mem.DecisionDefinitions {
-		c.DecisionDefinitions[k] = v
-	}
-	for k, v := range mem.DecisionInstances {
-		c.DecisionInstances[k] = v
-	}
-	for k, v := range mem.ProcessInstances {
-		c.ProcessInstances[k] = v
-	}
-	for k, v := range mem.ProcessDefinitions {
-		c.ProcessDefinitions[k] = v
-	}
-	for k, v := range mem.MessageSubscriptions {
-		c.MessageSubscriptions[k] = v
-	}
-	for k, v := range mem.Timers {
-		c.Timers[k] = v
-	}
-	for k, v := range mem.Jobs {
-		c.Jobs[k] = v
-	}
-	for k, v := range mem.ExecutionTokens {
-		c.ExecutionTokens[k] = v
-	}
-	for k, v := range mem.FlowElementInstance {
-		c.FlowElementInstance[k] = v
-	}
-	for k, v := range mem.Incidents {
-		c.Incidents[k] = v
-	}
-	for k, v := range mem.ErrorSubscriptions {
-		c.ErrorSubscriptions[k] = v
-	}
+	maps.Copy(c.DmnResourceDefinitions, mem.DmnResourceDefinitions)
+	maps.Copy(c.DecisionDefinitions, mem.DecisionDefinitions)
+	maps.Copy(c.DecisionInstances, mem.DecisionInstances)
+	maps.Copy(c.ProcessInstances, mem.ProcessInstances)
+	maps.Copy(c.ProcessDefinitions, mem.ProcessDefinitions)
+	maps.Copy(c.MessageSubscriptions, mem.MessageSubscriptions)
+	maps.Copy(c.Timers, mem.Timers)
+	maps.Copy(c.Jobs, mem.Jobs)
+	maps.Copy(c.ExecutionTokens, mem.ExecutionTokens)
+	maps.Copy(c.FlowElementInstance, mem.FlowElementInstance)
+	maps.Copy(c.FlowNodeCounts, mem.FlowNodeCounts)
+	maps.Copy(c.Incidents, mem.Incidents)
+	maps.Copy(c.JobFailures, mem.JobFailures)
+	maps.Copy(c.ElementScopes, mem.ElementScopes)
+	maps.Copy(c.ErrorSubscriptions, mem.ErrorSubscriptions)
+	maps.Copy(c.ProcessDefinitionDeletions, mem.ProcessDefinitionDeletions)
 	return c
 }
 
@@ -115,9 +113,10 @@ var _ storage.Storage = &Storage{}
 
 func (mem *Storage) NewBatch() storage.Batch {
 	return &StorageBatch{
-		db:               mem,
-		stmtToRun:        make([]func() error, 0, 10),
-		postFlushActions: make([]func(), 0, 5),
+		db:                      mem,
+		stmtToRun:               make([]func() error, 0, 10),
+		postFlushActions:        make([]func(), 0, 5),
+		flowNodeCountOperations: make([]func() error, 0, 5),
 	}
 }
 
@@ -132,8 +131,9 @@ func (mem *Storage) GetLatestDecisionDefinitionById(_ context.Context, decisionI
 			res = append(res, dec)
 		}
 	}
+	// newest version first, like the SQL "ORDER BY version DESC" lookups
 	slices.SortFunc(res, func(a, b dmnruntime.DecisionDefinition) int {
-		return int(a.Version - b.Version)
+		return int(b.Version - a.Version)
 	})
 
 	if len(res) > 0 {
@@ -163,8 +163,9 @@ func (mem *Storage) GetLatestDecisionDefinitionByIdAndVersionTag(_ context.Conte
 			res = append(res, dec)
 		}
 	}
+	// newest version first, like the SQL "ORDER BY version DESC" lookups
 	slices.SortFunc(res, func(a, b dmnruntime.DecisionDefinition) int {
-		return int(a.Version - b.Version)
+		return int(b.Version - a.Version)
 	})
 
 	if len(res) > 0 {
@@ -182,8 +183,9 @@ func (mem *Storage) GetLatestDecisionDefinitionByIdAndDmnResourceDefinitionId(_ 
 			res = append(res, dec)
 		}
 	}
+	// newest version first, like the SQL "ORDER BY version DESC" lookups
 	slices.SortFunc(res, func(a, b dmnruntime.DecisionDefinition) int {
-		return int(a.Version - b.Version)
+		return int(b.Version - a.Version)
 	})
 
 	if len(res) > 0 {
@@ -257,8 +259,9 @@ func (mem *Storage) FindLatestDmnResourceDefinitionById(_ context.Context, dmnRe
 		}
 		res = append(res, def)
 	}
+	// newest version first, like the SQL "ORDER BY version DESC" lookup
 	slices.SortFunc(res, func(a, b dmnruntime.DmnResourceDefinition) int {
-		return int(a.Version - b.Version)
+		return int(b.Version - a.Version)
 	})
 
 	if len(res) > 0 {
@@ -302,7 +305,7 @@ func (mem *Storage) FindLatestProcessDefinitionById(_ context.Context, processDe
 	var res bpmnruntime.ProcessDefinition
 	found := false
 	for _, def := range mem.ProcessDefinitions {
-		if def.BpmnProcessId != processDefinitionId {
+		if def.BpmnProcessId != processDefinitionId || def.ArchivedAt != nil {
 			continue
 		}
 		if res.Version != 0 && def.Version < res.Version {
@@ -359,8 +362,61 @@ var _ storage.ProcessDefinitionStorageWriter = &Storage{}
 func (mem *Storage) SaveProcessDefinition(_ context.Context, definition bpmnruntime.ProcessDefinition) error {
 	mem.mu.Lock()
 	defer mem.mu.Unlock()
+	if _, deleted := mem.ProcessDefinitionDeletions[definition.Key]; deleted {
+		return fmt.Errorf("process definition %d is not stored: %w", definition.Key, storage.ErrProcessDefinitionDeleted)
+	}
+	for key, existing := range mem.ProcessDefinitions {
+		if key == definition.Key {
+			continue
+		}
+		if existing.BpmnProcessId == definition.BpmnProcessId && existing.Version == definition.Version {
+			return fmt.Errorf("process definition with id %q and version %d already exists: %w", definition.BpmnProcessId, definition.Version, storage.ErrUniqueConstraint)
+		}
+		if definition.VersionTag != "" && existing.BpmnProcessId == definition.BpmnProcessId && existing.VersionTag == definition.VersionTag {
+			return fmt.Errorf("process definition with id %q and version tag %q already exists: %w", definition.BpmnProcessId, definition.VersionTag, storage.ErrUniqueConstraint)
+		}
+	}
 	mem.ProcessDefinitions[definition.Key] = definition
 	return nil
+}
+
+func (mem *Storage) ForgetProcessDefinitionDeletion(_ context.Context, processDefinitionKey int64) error {
+	mem.mu.Lock()
+	defer mem.mu.Unlock()
+	delete(mem.ProcessDefinitionDeletions, processDefinitionKey)
+	return nil
+}
+
+func (mem *Storage) UpdateProcessDefinitionArchivedAt(_ context.Context, processDefinitionKey int64, archivedAt *time.Time) error {
+	mem.mu.Lock()
+	defer mem.mu.Unlock()
+	definition, ok := mem.ProcessDefinitions[processDefinitionKey]
+	if !ok {
+		return storage.ErrNotFound
+	}
+	definition.ArchivedAt = archivedAt
+	mem.ProcessDefinitions[processDefinitionKey] = definition
+	return nil
+}
+
+func (mem *Storage) FindLatestProcessDefinitionByIDAndVersionTag(_ context.Context, processDefinitionID string, versionTag string) (bpmnruntime.ProcessDefinition, error) {
+	mem.mu.RLock()
+	defer mem.mu.RUnlock()
+	var res bpmnruntime.ProcessDefinition
+	found := false
+	for _, def := range mem.ProcessDefinitions {
+		if def.BpmnProcessId != processDefinitionID || def.VersionTag != versionTag {
+			continue
+		}
+		if !found || def.Version > res.Version || (def.Version == res.Version && def.Key > res.Key) {
+			res = def
+			found = true
+		}
+	}
+	if !found {
+		return bpmnruntime.ProcessDefinition{}, storage.ErrNotFound
+	}
+	return res, nil
 }
 
 var _ storage.ProcessInstanceStorageReader = &Storage{}
@@ -408,6 +464,7 @@ func (mem *Storage) RefreshProcessInstance(_ context.Context, processInstance bp
 		multiInstanceInstance.ProcessInstance().VariableHolder = dbInstance.ProcessInstance().VariableHolder
 		multiInstanceInstance.ParentProcessExecutionToken = parentToken
 	}
+	processInstance.ProcessInstance().FlowNodeCount = mem.FlowNodeCounts[processInstance.ProcessInstance().Key]
 	return nil
 }
 
@@ -482,6 +539,59 @@ func (mem *Storage) FindActiveProcessInstancesByDefinitionKeyAndStartElementId(_
 		}
 	}
 	return res, nil
+}
+
+func (mem *Storage) FindCancellableRootProcessInstanceKeys(_ context.Context, processDefinitionKey int64, afterKey int64, limit int) ([]int64, error) {
+	mem.mu.RLock()
+	defer mem.mu.RUnlock()
+	keys := make([]int64, 0)
+	for key, processInstance := range mem.ProcessInstances {
+		piData := processInstance.ProcessInstance()
+		if key <= afterKey || piData.Definition == nil || piData.Definition.Key != processDefinitionKey {
+			continue
+		}
+		if processInstance.Type() != bpmnruntime.ProcessTypeDefault {
+			continue
+		}
+		switch piData.GetState() {
+		case bpmnruntime.ActivityStateActive, bpmnruntime.ActivityStateFailed, bpmnruntime.ActivityStateReady:
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	if len(keys) > limit {
+		keys = keys[:limit]
+	}
+	return keys, nil
+}
+
+var _ storage.ProcessDefinitionDeleter = &Storage{}
+
+func (mem *Storage) DeleteProcessDefinition(_ context.Context, processDefinitionKey int64) (bool, error) {
+	mem.mu.Lock()
+	defer mem.mu.Unlock()
+	for _, processInstance := range mem.ProcessInstances {
+		if definition := processInstance.ProcessInstance().Definition; definition != nil && definition.Key == processDefinitionKey {
+			return false, nil
+		}
+	}
+	delete(mem.ProcessDefinitions, processDefinitionKey)
+	maps.DeleteFunc(mem.Timers, func(_ int64, v bpmnruntime.Timer) bool { return v.ProcessDefinitionKey == processDefinitionKey })
+	maps.DeleteFunc(mem.MessageSubscriptions, func(_ int64, v bpmnruntime.MessageSubscription) bool {
+		return v.MessageSubscription().ProcessDefinitionKey == processDefinitionKey
+	})
+	maps.DeleteFunc(mem.ErrorSubscriptions, func(_ int64, v bpmnruntime.ErrorSubscription) bool {
+		return v.ProcessDefinitionKey == processDefinitionKey
+	})
+	mem.ProcessDefinitionDeletions[processDefinitionKey] = struct{}{}
+	return true, nil
+}
+
+func (mem *Storage) IsProcessDefinitionDeleted(_ context.Context, processDefinitionKey int64) (bool, error) {
+	mem.mu.RLock()
+	defer mem.mu.RUnlock()
+	_, deleted := mem.ProcessDefinitionDeletions[processDefinitionKey]
+	return deleted, nil
 }
 
 var _ storage.ProcessInstanceStorageWriter = &Storage{}
@@ -637,14 +747,45 @@ var _ storage.JobStorageReader = &Storage{}
 func (mem *Storage) FindActiveJobsByType(_ context.Context, jobType string) ([]bpmnruntime.Job, error) {
 	mem.mu.RLock()
 	defer mem.mu.RUnlock()
+	now := time.Now()
 	res := make([]bpmnruntime.Job, 0)
 	for _, job := range mem.Jobs {
-		if job.Type != jobType || job.State != bpmnruntime.ActivityStateActive {
+		if job.Type != jobType || job.State != bpmnruntime.ActivityStateActive || job.IsWaitingOutBackoff(now) {
 			continue
 		}
 		res = append(res, job)
 	}
 	return res, nil
+}
+
+func (mem *Storage) FindJobFailures(_ context.Context, jobKey int64) ([]bpmnruntime.JobFailure, error) {
+	mem.mu.RLock()
+	defer mem.mu.RUnlock()
+	res := make([]bpmnruntime.JobFailure, 0)
+	for _, failure := range mem.JobFailures {
+		if failure.JobKey == jobKey {
+			res = append(res, failure)
+		}
+	}
+	sort.Slice(res, func(i, j int) bool {
+		if res[i].FailedAt.Equal(res[j].FailedAt) {
+			// like the SQL storage: by key, the order the failures were recorded in
+			return res[i].Key > res[j].Key
+		}
+		return res[i].FailedAt.After(res[j].FailedAt)
+	})
+	return res, nil
+}
+
+func (mem *Storage) HasJobFailureOfDelivery(_ context.Context, jobKey int64, deliveryToken int64) (bool, error) {
+	mem.mu.RLock()
+	defer mem.mu.RUnlock()
+	for _, failure := range mem.JobFailures {
+		if failure.JobKey == jobKey && failure.DeliveryToken != nil && *failure.DeliveryToken == deliveryToken {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (mem *Storage) FindJobByJobKey(_ context.Context, jobKey int64) (bpmnruntime.Job, error) {
@@ -695,10 +836,43 @@ func (mem *Storage) FindPendingProcessInstanceJobs(_ context.Context, processIns
 
 var _ storage.JobStorageWriter = &Storage{}
 
+// SaveJob stores the job. The delivery token of a job stored before stays: only
+// a delivery raises it, see RecordJobDelivery. What the job belongs to stays
+// as well: it is written when the job is created, and never changed.
 func (mem *Storage) SaveJob(_ context.Context, job bpmnruntime.Job) error {
 	mem.mu.Lock()
 	defer mem.mu.Unlock()
+	if stored, ok := mem.Jobs[job.GetKey()]; ok {
+		job.DeliveryToken = stored.DeliveryToken
+		job.Kind = stored.Kind
+		job.ListenerEventType = stored.ListenerEventType
+	}
 	mem.Jobs[job.GetKey()] = job
+	return nil
+}
+
+// RecordJobDelivery hands the job out as the job manager of a cluster does: it
+// raises the job's delivery token and returns the token of this delivery. A
+// job which no longer waits for a worker is not handed out.
+func (mem *Storage) RecordJobDelivery(jobKey int64) (int64, error) {
+	mem.mu.Lock()
+	defer mem.mu.Unlock()
+	job, ok := mem.Jobs[jobKey]
+	if !ok {
+		return 0, fmt.Errorf("job %d: %w", jobKey, storage.ErrNotFound)
+	}
+	if job.State != bpmnruntime.ActivityStateActive {
+		return 0, fmt.Errorf("job %d in state %s is not handed out", jobKey, job.State)
+	}
+	job.DeliveryToken++
+	mem.Jobs[jobKey] = job
+	return job.DeliveryToken, nil
+}
+
+func (mem *Storage) SaveJobFailure(_ context.Context, failure bpmnruntime.JobFailure) error {
+	mem.mu.Lock()
+	defer mem.mu.Unlock()
+	mem.JobFailures[failure.Key] = failure
 	return nil
 }
 
@@ -990,6 +1164,129 @@ func (mem *Storage) GetRunningTokens(_ context.Context) ([]bpmnruntime.Execution
 	return activeTokens, nil
 }
 
+func (mem *Storage) FindRunningTokensAfter(ctx context.Context, afterTokenKey int64, limit int64) ([]bpmnruntime.ExecutionToken, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	mem.mu.RLock()
+	defer mem.mu.RUnlock()
+	activeTokens := make(tokenMaxHeap, 0)
+	for _, token := range mem.ExecutionTokens {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if token.State == bpmnruntime.TokenStateRunning && token.Key > afterTokenKey && mem.hasRecoverableInstance(token.ProcessInstanceKey) {
+			activeTokens.add(token, limit)
+		}
+	}
+	slices.SortFunc(activeTokens, func(a, b bpmnruntime.ExecutionToken) int {
+		return cmp.Compare(a.Key, b.Key)
+	})
+	return activeTokens, nil
+}
+
+func (mem *Storage) FindRecoverableRunningTokens(
+	ctx context.Context,
+	afterTokenKey int64,
+	runningBefore time.Time,
+	limit int64,
+) ([]bpmnruntime.ExecutionToken, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	mem.mu.RLock()
+	defer mem.mu.RUnlock()
+
+	cutoffMillis := runningBefore.UnixMilli()
+	candidates := make(map[int64]bpmnruntime.ExecutionToken)
+	for _, token := range mem.ExecutionTokens {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if token.State == bpmnruntime.TokenStateRunning && token.Key > afterTokenKey && mem.hasRecoverableInstance(token.ProcessInstanceKey) {
+			candidates[token.Key] = token
+		}
+	}
+	if len(candidates) == 0 {
+		return []bpmnruntime.ExecutionToken{}, nil
+	}
+	latestActivity := make(map[int64]int64, len(candidates))
+	for _, history := range mem.FlowElementInstance {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if _, wanted := candidates[history.ExecutionTokenKey]; !wanted {
+			continue
+		}
+		historyMillis := history.CreatedAt.UnixMilli()
+		if history.CompletedAt != nil {
+			historyMillis = history.CompletedAt.UnixMilli()
+		}
+		if previous, exists := latestActivity[history.ExecutionTokenKey]; !exists || historyMillis > previous {
+			latestActivity[history.ExecutionTokenKey] = historyMillis
+		}
+	}
+	tokens := make(tokenMaxHeap, 0)
+	for _, token := range candidates {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		runningSinceMillis := token.CreatedAt.UnixMilli()
+		if historyMillis, exists := latestActivity[token.Key]; exists && historyMillis > runningSinceMillis {
+			runningSinceMillis = historyMillis
+		}
+		if runningSinceMillis < cutoffMillis {
+			tokens.add(token, limit)
+		}
+	}
+	slices.SortFunc(tokens, func(a, b bpmnruntime.ExecutionToken) int {
+		return cmp.Compare(a.Key, b.Key)
+	})
+	return tokens, nil
+}
+
+// The SQL scans only tokens belonging to Active or Ready instances. Keep the
+// in-memory implementation's page contents consistent with that filter.
+func (mem *Storage) hasRecoverableInstance(processInstanceKey int64) bool {
+	instance, exists := mem.ProcessInstances[processInstanceKey]
+	if !exists {
+		return false
+	}
+	state := instance.ProcessInstance().State
+	return state == bpmnruntime.ActivityStateActive || state == bpmnruntime.ActivityStateReady
+}
+
+// tokenMaxHeap keeps only the lowest keys needed for a page while scanning maps.
+type tokenMaxHeap []bpmnruntime.ExecutionToken
+
+func (tokens tokenMaxHeap) Len() int           { return len(tokens) }
+func (tokens tokenMaxHeap) Less(i, j int) bool { return tokens[i].Key > tokens[j].Key }
+func (tokens tokenMaxHeap) Swap(i, j int)      { tokens[i], tokens[j] = tokens[j], tokens[i] }
+func (tokens *tokenMaxHeap) Push(value any) {
+	*tokens = append(*tokens, value.(bpmnruntime.ExecutionToken))
+}
+func (tokens *tokenMaxHeap) Pop() any {
+	last := len(*tokens) - 1
+	value := (*tokens)[last]
+	*tokens = (*tokens)[:last]
+	return value
+}
+
+func (tokens *tokenMaxHeap) add(token bpmnruntime.ExecutionToken, limit int64) {
+	if limit == 0 {
+		return
+	}
+	if limit > 0 && int64(len(*tokens)) >= limit {
+		if token.Key >= (*tokens)[0].Key {
+			return
+		}
+		(*tokens)[0] = token
+		heap.Fix(tokens, 0)
+		return
+	}
+	heap.Push(tokens, token)
+}
+
 var _ storage.TokenStorageWriter = &Storage{}
 
 // SaveToken implements storage.Storage.
@@ -1101,6 +1398,36 @@ func (mem *Storage) CompleteFlowElementInstance(_ context.Context, key int64, co
 	return nil
 }
 
+var _ storage.FlowNodeCounterReader = &Storage{}
+
+func (mem *Storage) GetFlowNodeCount(_ context.Context, processInstanceKey int64) (int64, error) {
+	mem.mu.RLock()
+	defer mem.mu.RUnlock()
+	return mem.FlowNodeCounts[processInstanceKey], nil
+}
+
+var _ storage.FlowNodeCounterWriter = &Storage{}
+
+func (mem *Storage) IncrementFlowNodeCount(_ context.Context, processInstanceKey int64) error {
+	mem.mu.Lock()
+	defer mem.mu.Unlock()
+	if _, exists := mem.ProcessInstances[processInstanceKey]; !exists {
+		return nil
+	}
+	mem.FlowNodeCounts[processInstanceKey]++
+	return nil
+}
+
+func (mem *Storage) ResetProcessInstanceFlowNodeCount(_ context.Context, processInstanceKey int64) error {
+	mem.mu.Lock()
+	defer mem.mu.Unlock()
+	// Mirror the SQL backend: UPDATE is a no-op when the process-instance row is absent.
+	if _, exists := mem.ProcessInstances[processInstanceKey]; exists {
+		mem.FlowNodeCounts[processInstanceKey] = 0
+	}
+	return nil
+}
+
 func (mem *Storage) SaveIncident(_ context.Context, incident bpmnruntime.Incident) error {
 	mem.mu.Lock()
 	defer mem.mu.Unlock()
@@ -1152,10 +1479,11 @@ func (mem *Storage) FindProcessInstanceErrorSubscriptions(_ context.Context, pro
 }
 
 type StorageBatch struct {
-	db               *Storage
-	stmtToRun        []func() error
-	postFlushActions []func()
-	preFlushActions  []func() error
+	db                      *Storage
+	stmtToRun               []func() error
+	postFlushActions        []func()
+	preFlushActions         []func() error
+	flowNodeCountOperations []func() error
 }
 
 var _ storage.Batch = &StorageBatch{}
@@ -1177,6 +1505,11 @@ func (b *StorageBatch) Flush(_ context.Context) error {
 			joinErr = errors.Join(joinErr, err)
 		}
 	}
+	for _, operation := range b.flowNodeCountOperations {
+		if err := operation(); err != nil {
+			joinErr = errors.Join(joinErr, err)
+		}
+	}
 	if joinErr != nil {
 		b.db = dbCopy
 		return joinErr
@@ -1185,6 +1518,7 @@ func (b *StorageBatch) Flush(_ context.Context) error {
 		action()
 	}
 	b.stmtToRun = make([]func() error, 0)
+	b.flowNodeCountOperations = make([]func() error, 0)
 	return nil
 }
 
@@ -1193,6 +1527,38 @@ var _ storage.ProcessDefinitionStorageWriter = &StorageBatch{}
 func (b *StorageBatch) SaveProcessDefinition(ctx context.Context, definition bpmnruntime.ProcessDefinition) error {
 	b.stmtToRun = append(b.stmtToRun, func() error {
 		return b.db.SaveProcessDefinition(ctx, definition)
+	})
+	return nil
+}
+
+func (b *StorageBatch) ForgetProcessDefinitionDeletion(ctx context.Context, processDefinitionKey int64) error {
+	b.stmtToRun = append(b.stmtToRun, func() error {
+		return b.db.ForgetProcessDefinitionDeletion(ctx, processDefinitionKey)
+	})
+	return nil
+}
+
+func (b *StorageBatch) UpdateProcessDefinitionArchivedAt(ctx context.Context, processDefinitionKey int64, archivedAt *time.Time) error {
+	b.stmtToRun = append(b.stmtToRun, func() error {
+		return b.db.UpdateProcessDefinitionArchivedAt(ctx, processDefinitionKey, archivedAt)
+	})
+	return nil
+}
+
+var _ storage.DmnResourceDefinitionStorageWriter = &StorageBatch{}
+
+func (b *StorageBatch) SaveDmnResourceDefinition(ctx context.Context, definition dmnruntime.DmnResourceDefinition) error {
+	b.stmtToRun = append(b.stmtToRun, func() error {
+		return b.db.SaveDmnResourceDefinition(ctx, definition)
+	})
+	return nil
+}
+
+var _ storage.DecisionDefinitionStorageWriter = &StorageBatch{}
+
+func (b *StorageBatch) SaveDecisionDefinition(ctx context.Context, decision dmnruntime.DecisionDefinition) error {
+	b.stmtToRun = append(b.stmtToRun, func() error {
+		return b.db.SaveDecisionDefinition(ctx, decision)
 	})
 	return nil
 }
@@ -1227,6 +1593,13 @@ var _ storage.JobStorageWriter = &StorageBatch{}
 func (b *StorageBatch) SaveJob(ctx context.Context, job bpmnruntime.Job) error {
 	b.stmtToRun = append(b.stmtToRun, func() error {
 		return b.db.SaveJob(ctx, job)
+	})
+	return nil
+}
+
+func (b *StorageBatch) SaveJobFailure(ctx context.Context, failure bpmnruntime.JobFailure) error {
+	b.stmtToRun = append(b.stmtToRun, func() error {
+		return b.db.SaveJobFailure(ctx, failure)
 	})
 	return nil
 }
@@ -1277,6 +1650,37 @@ func (b *StorageBatch) CompleteFlowElementInstance(ctx context.Context, key int6
 	return nil
 }
 
+func (b *StorageBatch) IncrementFlowNodeCount(ctx context.Context, processInstanceKey int64) error {
+	b.flowNodeCountOperations = append(b.flowNodeCountOperations, func() error {
+		return b.db.IncrementFlowNodeCount(ctx, processInstanceKey)
+	})
+	return nil
+}
+
+func (b *StorageBatch) ResetProcessInstanceFlowNodeCount(ctx context.Context, processInstanceKey int64) error {
+	b.flowNodeCountOperations = append(b.flowNodeCountOperations, func() error {
+		return b.db.ResetProcessInstanceFlowNodeCount(ctx, processInstanceKey)
+	})
+	return nil
+}
+
+func (b *StorageBatch) SaveElementScope(ctx context.Context, scope bpmnruntime.ElementScope) error {
+	// the batch writes the scope as it is now, whatever its caller does to
+	// it before the flush
+	scope = copyOfElementScope(scope)
+	b.stmtToRun = append(b.stmtToRun, func() error {
+		return b.db.SaveElementScope(ctx, scope)
+	})
+	return nil
+}
+
+func (b *StorageBatch) DeleteElementScope(ctx context.Context, elementInstanceKey int64) error {
+	b.stmtToRun = append(b.stmtToRun, func() error {
+		return b.db.DeleteElementScope(ctx, elementInstanceKey)
+	})
+	return nil
+}
+
 func (b *StorageBatch) SaveIncident(ctx context.Context, incident bpmnruntime.Incident) error {
 	b.stmtToRun = append(b.stmtToRun, func() error {
 		return b.db.SaveIncident(ctx, incident)
@@ -1289,4 +1693,75 @@ func (b *StorageBatch) SaveErrorSubscription(ctx context.Context, subscription b
 		return b.db.SaveErrorSubscription(ctx, subscription)
 	})
 	return nil
+}
+
+var _ storage.ElementScopeStorageReader = &Storage{}
+
+func (mem *Storage) FindElementScope(_ context.Context, elementInstanceKey int64) (bpmnruntime.ElementScope, error) {
+	mem.mu.RLock()
+	defer mem.mu.RUnlock()
+	scope, ok := mem.ElementScopes[elementInstanceKey]
+	if !ok {
+		return bpmnruntime.ElementScope{}, storage.ErrNotFound
+	}
+	return copyOfElementScope(scope), nil
+}
+
+var _ storage.ElementScopeStorageWriter = &Storage{}
+
+func (mem *Storage) SaveElementScope(_ context.Context, scope bpmnruntime.ElementScope) error {
+	mem.mu.Lock()
+	defer mem.mu.Unlock()
+	mem.ElementScopes[scope.ElementInstanceKey] = copyOfElementScope(scope)
+	return nil
+}
+
+func (mem *Storage) DeleteElementScope(_ context.Context, elementInstanceKey int64) error {
+	mem.mu.Lock()
+	defer mem.mu.Unlock()
+	delete(mem.ElementScopes, elementInstanceKey)
+	return nil
+}
+
+// copyOfElementScope answers the scope with variables of its own, in maps
+// which are never nil, as a scope written to and read from a database has
+// them: the engine writes into the maps of a scope it read, and what a caller
+// does to a variable it saved or read must not change the stored scope.
+func copyOfElementScope(scope bpmnruntime.ElementScope) bpmnruntime.ElementScope {
+	scope.InputVariables = copyOfVariables(scope.InputVariables)
+	scope.LocalVariables = copyOfVariables(scope.LocalVariables)
+	return scope
+}
+
+// copyOfVariables answers the variables in a map of its own, never nil, with
+// a copy of every map and list among their values.
+func copyOfVariables(variables map[string]any) map[string]any {
+	copied := make(map[string]any, len(variables))
+	for name, value := range variables {
+		copied[name] = copyOfVariableValue(value)
+	}
+	return copied
+}
+
+// copyOfVariableValue answers a copy of a map or a list in the shape JSON
+// gives a variable, with a copy of what it holds, and any other value as it is.
+func copyOfVariableValue(value any) any {
+	switch value := value.(type) {
+	case map[string]any:
+		if value == nil {
+			return value
+		}
+		return copyOfVariables(value)
+	case []any:
+		if value == nil {
+			return value
+		}
+		copied := make([]any, len(value))
+		for i, item := range value {
+			copied[i] = copyOfVariableValue(item)
+		}
+		return copied
+	default:
+		return value
+	}
 }

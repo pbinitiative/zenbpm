@@ -1,3 +1,7 @@
+---
+description: "How to run errcheck on ZenBPM's Go code to find unchecked errors, read its HTML and SARIF reports, and find the results in GitHub code scanning."
+---
+
 # Errcheck Scans
 
 ## Run Locally

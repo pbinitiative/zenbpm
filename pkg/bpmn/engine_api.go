@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"strconv"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/model/bpmn20"
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
 	otelPkg "github.com/pbinitiative/zenbpm/pkg/otel"
+	"github.com/pbinitiative/zenbpm/pkg/storage"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
@@ -20,8 +22,8 @@ import (
 // Start will start the process engine instance.ProcessInstance().
 // Engine will start to pull process instances with execution tokens that need to be processed
 func (engine *Engine) Start(ctx context.Context) error {
-	if engine.timerManager != nil {
-		engine.timerManager.stop()
+	if err := engine.context.Err(); err != nil {
+		return err
 	}
 	pollTimerDelay := engine.pollTimerDelay
 	if pollTimerDelay == 0 {
@@ -38,37 +40,37 @@ func (engine *Engine) Start(ctx context.Context) error {
 			}
 		}
 	}
-	engine.timerManager = newTimerManager(engine.ProcessTimer, engine.persistence.FindTimersTo, pollTimerDelay)
-	engine.timerManager.start()
-	tokens, err := engine.persistence.GetRunningTokens(engine.context)
-	if err != nil {
-		return fmt.Errorf("failed to load running tokens: %w", err)
+
+	reconciliationInterval, reconciliationGracePeriod, reconciliationBatchSize := engine.reconciliationSettings()
+	if engine.disablePeriodicReconciliation {
+		reconciliationInterval = 0
 	}
-	type instanceToStart struct {
-		instance runtime.ProcessInstance
-		tokens   []runtime.ExecutionToken
+	reconciliationManager := newReconciliationManager(engine, reconciliationInterval, reconciliationGracePeriod, reconciliationBatchSize)
+	timerManager := newTimerManager(engine.ProcessTimer, engine.persistence.FindTimersTo, pollTimerDelay)
+
+	engine.lifecycle.managerMu.Lock()
+	if currentTimerManager := engine.lifecycle.timerManager.Load(); currentTimerManager != nil {
+		currentTimerManager.stop()
 	}
-	instancesToStart := make(map[int64]instanceToStart)
-	for _, token := range tokens {
-		if val, ok := instancesToStart[token.ProcessInstanceKey]; ok {
-			val.tokens = append(val.tokens, token)
-			instancesToStart[token.ProcessInstanceKey] = val
-		} else {
-			instance, err := engine.persistence.FindProcessInstanceByKey(engine.context, token.ProcessInstanceKey)
-			if err != nil {
-				return fmt.Errorf("failed to load instance %d for token %d: %w", token.ProcessInstanceKey, token.Key, err)
-			}
-			instancesToStart[token.ProcessInstanceKey] = instanceToStart{
-				instance: instance,
-				tokens:   []runtime.ExecutionToken{token},
-			}
+	previousReconciliationManager := engine.swapReconciliationManager(reconciliationManager)
+	if previousReconciliationManager != nil {
+		previousReconciliationManager.stop()
+	}
+	reconciliationManager.start()
+	timerManager.start()
+	engine.lifecycle.timerManager.Store(timerManager)
+	engine.lifecycle.managerMu.Unlock()
+
+	if err := engine.reconcileRunningTokensAtStartup(engine.context); err != nil {
+		engine.lifecycle.managerMu.Lock()
+		if engine.lifecycle.timerManager.CompareAndSwap(timerManager, nil) {
+			timerManager.stop()
 		}
-	}
-	for _, instance := range instancesToStart {
-		err := engine.RunProcessInstance(engine.context, instance.instance, instance.tokens)
-		if err != nil {
-			engine.logger.Error(fmt.Sprintf("failed to run process instance %d: %s", instance.instance.ProcessInstance().Key, err.Error()))
+		if activeReconciliationManager := engine.detachReconciliationManager(reconciliationManager); activeReconciliationManager != nil {
+			activeReconciliationManager.stop()
 		}
+		engine.lifecycle.managerMu.Unlock()
+		return err
 	}
 
 	if err := engine.recoverInstantiatingReceiveTaskSubscriptions(engine.context); err != nil {
@@ -88,7 +90,7 @@ func (engine *Engine) recoverInstantiatingReceiveTaskSubscriptions(ctx context.C
 
 	latestByProcessId := make(map[string]runtime.ProcessDefinition)
 	for _, def := range definitions {
-		if len(findInstantiatingReceiveTasks(&def.Definitions.Process)) == 0 {
+		if def.ArchivedAt != nil || len(findInstantiatingReceiveTasks(&def.Definitions.Process)) == 0 {
 			continue
 		}
 		if existing, ok := latestByProcessId[def.BpmnProcessId]; !ok || def.Version > existing.Version {
@@ -122,16 +124,220 @@ func (engine *Engine) recoverInstantiatingReceiveTaskSubscriptions(ctx context.C
 	return errors.Join(errs...)
 }
 
+// Stop shuts the engine down: it stops the timer manager, cancels the engine context and releases engine-owned
+// resources (the embedded DMN engine and the FEEL and JavaScript script pools created by the engine itself).
+// Runtimes injected through EngineWithStorageAndFeel or EngineWithJs remain owned by the caller and are left running.
+// Calling Stop multiple times is safe.
 func (engine *Engine) Stop() {
-	engine.timerManager.stop()
+	engine.lifecycle.managerMu.Lock()
+	defer engine.lifecycle.managerMu.Unlock()
+
+	// Manager shutdown and context cancellation are deliberately handled outside stopOnce. They are idempotent
+	// and must act on the current shared lifecycle: a value copy of the Engine may be stopped while another copy
+	// runs, and a failed Start may already have detached its managers. Start refuses to run after Stop.
+	if timerManager := engine.lifecycle.timerManager.Swap(nil); timerManager != nil {
+		timerManager.stop()
+	}
+	if reconciliationManager := engine.swapReconciliationManager(nil); reconciliationManager != nil {
+		reconciliationManager.stop()
+	}
 	engine.contextCancel()
+	// Owned script pools are released exactly once, even when Stop is called repeatedly or concurrently.
+	engine.stopOnce.Do(func() {
+		if engine.dmnEngine != nil {
+			// The DMN engine never owns the shared FEEL runtime, so this only releases DMN-owned resources (if any).
+			engine.dmnEngine.Stop()
+		}
+		engine.stopOwnedFeelRuntime()
+		engine.stopOwnedJsRuntime()
+	})
 }
 
 // RunProcessInstance will run the process instance with supplied tokens.
 // As a first thing it will try to acquire a lock on the process instance key to prevent parallel runs of the same process instance by multiple goroutines.
 // Lock will be released once the RunProcessInstance function finishes the processing.
 // Processing is finished when all the tokens are consumed (TokenStateCompleted, TokenStateCanceled) or they reached waiting (TokenStateWaiting) state
+// Once tokens are durable, caller cancellation must not strand them. Execution therefore preserves
+// caller values but follows the engine lifecycle for cancellation.
+// Supplied tokens must be persisted before this call; their state is reloaded after acquiring the
+// process-instance lock so a snapshot handled by an earlier lock owner cannot execute twice.
 func (engine *Engine) RunProcessInstance(ctx context.Context, instance runtime.ProcessInstance, executionTokens []runtime.ExecutionToken) (retErr error) {
+	continuationCtx, cancelContinuation := engine.continuationContext(ctx)
+	defer cancelContinuation()
+
+	outcome := &runProcessInstanceOutcome{}
+	retErr = engine.runProcessInstance(continuationCtx, instance, executionTokens, outcome)
+	engine.wakeReconciliationAfterContinuationFailure(instance.ProcessInstance().Key, outcome, retErr)
+	return retErr
+}
+
+type runProcessInstanceOutcome struct {
+	persistedIncident    bool
+	technicalFailure     bool
+	resumedRunningTokens bool
+}
+
+type technicalFailureError struct {
+	err error
+}
+
+func (e *technicalFailureError) Error() string { return e.err.Error() }
+func (e *technicalFailureError) Unwrap() error { return e.err }
+
+func markTechnicalFailure(err error) error {
+	if err == nil {
+		return nil
+	}
+	var technicalErr *technicalFailureError
+	if errors.As(err, &technicalErr) {
+		return err
+	}
+	return &technicalFailureError{err: err}
+}
+
+func isTechnicalFailure(err error) bool {
+	var technicalErr *technicalFailureError
+	return errors.As(err, &technicalErr)
+}
+
+func validateExternalTriggerInstanceState(instance runtime.ProcessInstance, trigger string) error {
+	state := instance.ProcessInstance().State
+	if state == runtime.ActivityStateActive || state == runtime.ActivityStateReady {
+		return nil
+	}
+	return newEngineErrorf("cannot %s: process instance %d is in state %s, resolve the instance's incidents first",
+		trigger, instance.ProcessInstance().Key, state)
+}
+
+func (o *runProcessInstanceOutcome) recordIncident(err error) {
+	if o == nil {
+		return
+	}
+	if err != nil {
+		o.technicalFailure = true
+		return
+	}
+	o.persistedIncident = true
+}
+
+func (o *runProcessInstanceOutcome) recordTechnicalFailure() {
+	if o != nil {
+		o.technicalFailure = true
+	}
+}
+
+func (o *runProcessInstanceOutcome) isPersistedIncidentOnly() bool {
+	return o != nil && o.persistedIncident && !o.technicalFailure
+}
+
+func (o *runProcessInstanceOutcome) isPersistedFlowNodeCountReplacement(incidentType runtime.IncidentType) bool {
+	return incidentType == runtime.IncidentTypeMaxProcessInstanceFlowNodeCountExceeded && o.isPersistedIncidentOnly()
+}
+
+func (engine *Engine) runProcessInstance(ctx context.Context, instance runtime.ProcessInstance, executionTokens []runtime.ExecutionToken, outcome *runProcessInstanceOutcome) (retErr error) {
+	instanceKey := instance.ProcessInstance().Key
+	engine.runningInstances.lockInstance(instanceKey)
+	defer engine.runningInstances.unlockInstance(instanceKey)
+
+	runningTokens, err := engine.reloadSuppliedRunningTokens(ctx, instanceKey, executionTokens)
+	if err != nil {
+		outcome.recordTechnicalFailure()
+		return fmt.Errorf("failed to reload execution tokens for process instance %d: %w", instanceKey, err)
+	}
+	if len(runningTokens) == 0 {
+		return nil
+	}
+	// The supplied instance may predate another lock owner. Recovery paths load
+	// the instance under this lock and can skip this extra persistence read.
+	if err := engine.persistence.RefreshProcessInstance(ctx, instance); err != nil {
+		outcome.recordTechnicalFailure()
+		return fmt.Errorf("failed to refresh process instance %d: %w", instanceKey, err)
+	}
+	cancelled, err := engine.cancelReadyInstanceOfArchivedDefinitionLocked(ctx, instance)
+	if err != nil {
+		outcome.recordTechnicalFailure()
+		return err
+	}
+	if cancelled {
+		return nil
+	}
+
+	return engine.runProcessInstanceLocked(ctx, instance, runningTokens, outcome)
+}
+
+// reloadSuppliedRunningTokens replaces caller snapshots with their persisted state while the
+// process-instance lock is held. A token handled by an earlier lock owner is no longer Running and
+// must not be executed again. Iterating over suppliedTokens preserves the caller's execution order.
+func (engine *Engine) reloadSuppliedRunningTokens(
+	ctx context.Context,
+	processInstanceKey int64,
+	suppliedTokens []runtime.ExecutionToken,
+) ([]runtime.ExecutionToken, error) {
+	requestedKeys := make(map[int64]struct{}, len(suppliedTokens))
+	for _, token := range suppliedTokens {
+		if token.State != runtime.TokenStateRunning {
+			continue
+		}
+		if token.ProcessInstanceKey != processInstanceKey {
+			return nil, fmt.Errorf("token %d belongs to process instance %d, expected %d", token.Key, token.ProcessInstanceKey, processInstanceKey)
+		}
+		requestedKeys[token.Key] = struct{}{}
+	}
+	if len(requestedKeys) == 0 {
+		return nil, nil
+	}
+
+	activeTokens, err := engine.persistence.GetActiveTokensForProcessInstance(ctx, processInstanceKey)
+	if err != nil {
+		return nil, err
+	}
+	persistedByKey := make(map[int64]runtime.ExecutionToken, len(requestedKeys))
+	for _, token := range activeTokens {
+		if token.State != runtime.TokenStateRunning {
+			continue
+		}
+		if _, requested := requestedKeys[token.Key]; requested {
+			persistedByKey[token.Key] = token
+		}
+	}
+	for key := range requestedKeys {
+		if _, found := persistedByKey[key]; found {
+			continue
+		}
+		persistedToken, err := engine.persistence.GetTokenByKey(ctx, key)
+		if errors.Is(err, storage.ErrNotFound) {
+			engine.logger.Warn("supplied Running token was not persisted before RunProcessInstance", "token", key, "processInstance", processInstanceKey)
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to reload supplied token %d: %w", key, err)
+		}
+		if persistedToken.ProcessInstanceKey != processInstanceKey {
+			return nil, fmt.Errorf("persisted token %d belongs to process instance %d, expected %d", key, persistedToken.ProcessInstanceKey, processInstanceKey)
+		}
+		if persistedToken.State == runtime.TokenStateRunning {
+			persistedByKey[key] = persistedToken
+		}
+	}
+
+	runningTokens := make([]runtime.ExecutionToken, 0, len(persistedByKey))
+	seen := make(map[int64]struct{}, len(persistedByKey))
+	for _, suppliedToken := range suppliedTokens {
+		persistedToken, exists := persistedByKey[suppliedToken.Key]
+		if !exists {
+			continue
+		}
+		if _, duplicate := seen[persistedToken.Key]; duplicate {
+			continue
+		}
+		seen[persistedToken.Key] = struct{}{}
+		runningTokens = append(runningTokens, persistedToken)
+	}
+	return runningTokens, nil
+}
+
+// runProcessInstanceLocked executes tokens while the caller holds the process-instance lock.
+func (engine *Engine) runProcessInstanceLocked(ctx context.Context, instance runtime.ProcessInstance, executionTokens []runtime.ExecutionToken, outcome *runProcessInstanceOutcome) (retErr error) {
 	engine.metrics.ProcessesRunning.Add(ctx, 1, metric.WithAttributes(
 		attribute.String("bpmn_process_id", instance.ProcessInstance().Definition.BpmnProcessId),
 	))
@@ -140,14 +346,7 @@ func (engine *Engine) RunProcessInstance(ctx context.Context, instance runtime.P
 			attribute.String("bpmn_process_id", instance.ProcessInstance().Definition.BpmnProcessId),
 		))
 	}()
-	engine.runningInstances.lockInstance(instance.ProcessInstance().Key)
-	defer engine.runningInstances.unlockInstance(instance.ProcessInstance().Key)
 
-	//refresh
-	err := engine.persistence.RefreshProcessInstance(ctx, instance)
-	if err != nil {
-		return fmt.Errorf("failed to refresh process instance %d: %w", instance.ProcessInstance().Key, err)
-	}
 	switch instance.ProcessInstance().State {
 	case runtime.ActivityStateTerminated:
 		return newEngineErrorf("process instance %d is terminated", instance.ProcessInstance().Key)
@@ -182,8 +381,9 @@ func (engine *Engine) RunProcessInstance(ctx context.Context, instance runtime.P
 	))
 
 	instance.ProcessInstance().State = runtime.ActivityStateActive
-	err = engine.persistence.SaveProcessInstance(ctx, instance)
+	err := engine.persistence.SaveProcessInstance(ctx, instance)
 	if err != nil {
+		outcome.recordTechnicalFailure()
 		return errors.Join(newEngineErrorf("failed to save process instance %d status update", instance.ProcessInstance().Key), err)
 	}
 	defer func() {
@@ -195,10 +395,14 @@ func (engine *Engine) RunProcessInstance(ctx context.Context, instance runtime.P
 	}()
 
 	// *** MAIN LOOP ***
+	// runFlowNodeCount caches the instance's total flow node execution counter for the duration
+	// of this run; see validateAndIncrementFlowNodeCount.
+	runFlowNodeCount := &flowNodeRunCount{}
 mainLoop:
 	for len(runningExecutionTokens) > 0 {
 		batch, err := engine.NewEngineBatchClean()
 		if err != nil {
+			outcome.recordTechnicalFailure()
 			return fmt.Errorf("failed to create engine batch: %w", err)
 		}
 		currentToken := runningExecutionTokens[0]
@@ -213,10 +417,15 @@ mainLoop:
 		))
 
 		activity, err := engine.getExecutionTokenActivity(ctx, instance, currentToken)
+		if err == nil {
+			err = engine.findScopeTheTokenWaitedIn(ctx, instance, activity, currentToken)
+		}
 		if err != nil {
 			runErr = errors.Join(runErr, err)
+			outcome.recordTechnicalFailure()
 			engine.logger.Warn("failed to process token", "token", currentToken.Key, "processInstance", instance.ProcessInstance().Key, "err", err)
-			incidentError := batch.writeAndFlushTokenIncident(ctx, currentToken, instance, err)
+			incidentError := batch.writeAndFlushTokenIncidentWithCounterInvalidation(ctx, currentToken, instance, err, runFlowNodeCount)
+			outcome.recordIncident(incidentError)
 			if incidentError != nil {
 				err = errors.Join(err, incidentError)
 				runErr = errors.Join(runErr, incidentError)
@@ -225,11 +434,46 @@ mainLoop:
 			continue
 		}
 
-		updatedTokens, err := engine.processFlowNode(ctx, &batch, instance, activity, currentToken)
+		// the guard counts the elements a token enters: a token which goes on in
+		// an element it waited in was counted when it entered
+		entersElement := activity.scope == nil
+		if err := engine.validateAndIncrementFlowNodeCount(ctx, &batch, instance, currentToken, runFlowNodeCount, entersElement); err != nil {
+			runErr = errors.Join(runErr, err)
+			if !errors.Is(err, ErrMaxProcessInstanceFlowNodeCountExceeded) {
+				outcome.recordTechnicalFailure()
+			}
+			engine.logger.Warn("flow node count guard tripped, recording incident", "token", currentToken.Key, "processInstance", instance.ProcessInstance().Key, "err", err)
+			incidentError := batch.writeAndFlushTokenIncidentWithCounterInvalidation(ctx, currentToken, instance, err, runFlowNodeCount)
+			outcome.recordIncident(incidentError)
+			if incidentError != nil {
+				err = errors.Join(err, incidentError)
+				runErr = errors.Join(runErr, incidentError)
+			}
+			endErrorSpan(tokenSpan, err)
+			break mainLoop
+		}
+
+		executionInstance := instance
+		if startEvent, ok := activity.Element().(*bpmn20.TStartEvent); ok && len(startEvent.GetOutputMapping()) > 0 && !isMessageStartEvent(startEvent) {
+			if defaultInstance, ok := instance.(*runtime.DefaultProcessInstance); ok {
+				mappedInstance := *defaultInstance
+				mappedInstance.VariableHolder = runtime.NewVariableHolder(nil, maps.Clone(defaultInstance.VariableHolder.LocalVariables()))
+				executionInstance = &mappedInstance
+				batch.AddPostFlushAction(ctx, func() {
+					defaultInstance.VariableHolder = mappedInstance.VariableHolder
+				})
+			}
+		}
+
+		updatedTokens, err := engine.processFlowNode(ctx, &batch, executionInstance, activity, currentToken)
 		if err != nil {
 			runErr = errors.Join(runErr, err)
+			if isTechnicalFailure(err) {
+				outcome.recordTechnicalFailure()
+			}
 			engine.logger.Warn("failed to process token", "token", currentToken.Key, "processInstance", instance.ProcessInstance().Key, "err", err)
-			incidentError := batch.writeAndFlushTokenIncident(ctx, currentToken, instance, err)
+			incidentError := batch.writeAndFlushTokenIncidentWithCounterInvalidation(ctx, currentToken, instance, err, runFlowNodeCount)
+			outcome.recordIncident(incidentError)
 			if incidentError != nil {
 				err = errors.Join(err, incidentError)
 				runErr = errors.Join(runErr, incidentError)
@@ -239,27 +483,25 @@ mainLoop:
 		}
 
 		if saveErr := batch.saveTokens(ctx, updatedTokens); saveErr != nil {
+			outcome.recordTechnicalFailure()
 			saveErr = fmt.Errorf("failed to save updated tokens for process instance %d: %w", instance.ProcessInstance().Key, saveErr)
 			runErr = errors.Join(runErr, saveErr)
 			engine.logger.Warn("failed to save updated tokens", "processInstance", instance.ProcessInstance().Key, "err", saveErr)
 			endErrorSpan(tokenSpan, saveErr)
 			return errors.Join(newEngineErrorf("failed to run process instance %d", instance.ProcessInstance().Key), runErr)
 		}
-		for _, tok := range updatedTokens {
-			if tok.State == runtime.TokenStateRunning {
-				runningExecutionTokens = append(runningExecutionTokens, tok)
-			}
-		}
-
 		// if we encounter any error we switch the instance to failed state
 		if runErr != nil {
 			instance.ProcessInstance().State = runtime.ActivityStateFailed
+			executionInstance.ProcessInstance().State = runtime.ActivityStateFailed
 		}
-		err = batch.SaveProcessInstance(ctx, instance)
+		err = batch.SaveProcessInstance(ctx, executionInstance)
 		if err != nil {
+			outcome.recordTechnicalFailure()
 			runErr = errors.Join(runErr, err)
 			engine.logger.Warn("failed to save process instance after processing token", "token", currentToken.Key, "processInstance", instance.ProcessInstance().Key, "err", err)
-			incidentError := batch.writeAndFlushTokenIncident(ctx, currentToken, instance, err)
+			incidentError := batch.writeAndFlushTokenIncidentWithCounterInvalidation(ctx, currentToken, instance, err, runFlowNodeCount)
+			outcome.recordIncident(incidentError)
 			if incidentError != nil {
 				err = errors.Join(err, incidentError)
 				runErr = errors.Join(runErr, incidentError)
@@ -273,8 +515,10 @@ mainLoop:
 				err := engine.handleParentProcessContinuation(ctx, &batch, instance, activity.Element())
 				if err != nil {
 					runErr = errors.Join(runErr, err)
+					outcome.recordTechnicalFailure()
 					engine.logger.Warn("failed to handle parent process continuation", "token", currentToken.Key, "processInstance", instance.ProcessInstance().Key, "err", err)
-					incidentError := batch.writeAndFlushTokenIncident(ctx, currentToken, instance, err)
+					incidentError := batch.writeAndFlushTokenIncidentWithCounterInvalidation(ctx, currentToken, instance, err, runFlowNodeCount)
+					outcome.recordIncident(incidentError)
 					if incidentError != nil {
 						err = errors.Join(err, incidentError)
 						runErr = errors.Join(runErr, incidentError)
@@ -285,9 +529,11 @@ mainLoop:
 			}
 			err = batch.Flush(ctx)
 			if err != nil {
+				outcome.recordTechnicalFailure()
 				runErr = errors.Join(runErr, err)
 				engine.logger.Warn("failed to flush after processing parent process continuation", "token", currentToken.Key, "processInstance", instance.ProcessInstance().Key, "err", err)
-				incidentError := batch.writeAndFlushTokenIncident(ctx, currentToken, instance, err)
+				incidentError := batch.writeAndFlushTokenIncidentWithCounterInvalidation(ctx, currentToken, instance, err, runFlowNodeCount)
+				outcome.recordIncident(incidentError)
 				if incidentError != nil {
 					err = errors.Join(err, incidentError)
 					runErr = errors.Join(runErr, incidentError)
@@ -295,21 +541,30 @@ mainLoop:
 				endErrorSpan(tokenSpan, err)
 				break mainLoop
 			}
+			instance.ProcessInstance().FlowNodeCount = runFlowNodeCount.count
 			tokenSpan.End()
 			break mainLoop
 		}
 
 		err = batch.Flush(ctx)
 		if err != nil {
+			outcome.recordTechnicalFailure()
 			runErr = errors.Join(runErr, err)
 			engine.logger.Warn("failed to flush after processing token", "token", currentToken.Key, "processInstance", instance.ProcessInstance().Key, "err", err)
-			incidentError := batch.writeAndFlushTokenIncident(ctx, currentToken, instance, err)
+			incidentError := batch.writeAndFlushTokenIncidentWithCounterInvalidation(ctx, currentToken, instance, err, runFlowNodeCount)
+			outcome.recordIncident(incidentError)
 			if incidentError != nil {
 				err = errors.Join(err, incidentError)
 				runErr = errors.Join(runErr, incidentError)
 			}
 			endErrorSpan(tokenSpan, err)
 			continue
+		}
+		instance.ProcessInstance().FlowNodeCount = runFlowNodeCount.count
+		for _, tok := range updatedTokens {
+			if tok.State == runtime.TokenStateRunning {
+				runningExecutionTokens = append(runningExecutionTokens, tok)
+			}
 		}
 		tokenSpan.End()
 	} // end of main loop
@@ -355,14 +610,18 @@ func endErrorSpan(tokenSpan trace.Span, err error) {
 }
 
 // CreateInstanceById creates a new instance for a process with given process ID and uses latest version (if available)
-// Might return BpmnEngineError, when no process with given ID was found
+// Might return BpmnEngineError, when no process with given ID was found, and ErrProcessDefinitionArchived when every
+// version of it is archived
 func (engine *Engine) CreateInstanceById(ctx context.Context, processId string, variableContext map[string]interface{}) (runtime.ProcessInstance, error) {
-	processDefinition, err := engine.persistence.FindLatestProcessDefinitionById(ctx, processId)
+	processDefinition, err := engine.findLatestProcessDefinitionToStart(ctx, processId)
+	if errors.Is(err, ErrProcessDefinitionArchived) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, errors.Join(newEngineErrorf("no process definition with id=%s was found (prior loaded into the engine)", processId), err)
 	}
 
-	instance, err := engine.CreateInstance(ctx, &processDefinition, variableContext)
+	instance, err := engine.createAndRunInstance(ctx, processDefinition.Key, variableContext)
 	if err != nil {
 		return instance, errors.Join(newEngineErrorf("failed to create process instance: %s", processId), err)
 	}
@@ -371,14 +630,10 @@ func (engine *Engine) CreateInstanceById(ctx context.Context, processId string, 
 }
 
 // CreateInstanceByKey creates a new instance for a process with given process definition key and runs it
-// Might return BpmnEngineError, when no process with given ID was found
+// Might return BpmnEngineError, when no process with given ID was found, and ErrProcessDefinitionArchived
+// when the definition is archived
 func (engine *Engine) CreateInstanceByKey(ctx context.Context, definitionKey int64, variableContext map[string]interface{}) (runtime.ProcessInstance, error) {
-	processDefinition, err := engine.persistence.FindProcessDefinitionByKey(ctx, definitionKey)
-	if err != nil {
-		return nil, errors.Join(newEngineErrorf("no process definition with key %d was found (prior loaded into the engine)", definitionKey), err)
-	}
-
-	instance, err := engine.CreateInstance(ctx, &processDefinition, variableContext)
+	instance, err := engine.createAndRunInstance(ctx, definitionKey, variableContext)
 	if err != nil {
 		return instance, errors.Join(newEngineErrorf("failed to create process instance with definition key: %d", definitionKey), err)
 	}
@@ -387,38 +642,89 @@ func (engine *Engine) CreateInstanceByKey(ctx context.Context, definitionKey int
 }
 
 // CreateInstance creates and runs the new process instance for a given process definition
-// Might return BpmnEngineError, if process key was not found
+// Might return BpmnEngineError, if process key was not found. The stored definition with
+// the key of process is started, and decides whether it is archived
+// (ErrProcessDefinitionArchived), not the copy passed in, which may have been read before
+// its archival.
 func (engine *Engine) CreateInstance(ctx context.Context, process *runtime.ProcessDefinition, variableContext map[string]interface{}) (runtime.ProcessInstance, error) {
-	// Process definitions with an instantiating receive task (instantiate="true") cannot be started
-	// manually if they do not also expose a plain start event: a new instance is only created when the
-	// receive task's message is published. Mixed models with a plain start event remain manually startable.
-	if receiveTasks := findInstantiatingReceiveTasks(&process.Definitions.Process); len(receiveTasks) > 0 && !hasPlainStartEvent(&process.Definitions.Process) {
-		return nil, newEngineErrorf("process definition %d (%s) cannot be started manually because it has an instantiating receive task %q; publish its message instead",
-			process.Key, process.BpmnProcessId, receiveTasks[0].GetId())
-	}
+	return engine.createAndRunInstance(ctx, process.Key, variableContext)
+}
 
+// createAndRunInstance admits a new instance of the stored definition with the key
+// (admitInstance), at its plain start events, and runs it.
+func (engine *Engine) createAndRunInstance(ctx context.Context, definitionKey int64, variableContext map[string]interface{}) (runtime.ProcessInstance, error) {
+	var instance runtime.ProcessInstance
+	var executionTokens []runtime.ExecutionToken
+	err := engine.admitInstance(ctx, definitionKey, func(batch storage.Batch, process *runtime.ProcessDefinition) error {
+		// Process definitions with an instantiating receive task (instantiate="true") cannot be started
+		// manually if they do not also expose a plain start event: a new instance is only created when the
+		// receive task's message is published. Mixed models with a plain start event remain manually startable.
+		if receiveTasks := findInstantiatingReceiveTasks(&process.Definitions.Process); len(receiveTasks) > 0 && !hasPlainStartEvent(&process.Definitions.Process) {
+			return newEngineErrorf("process definition %d (%s) cannot be started manually because it has an instantiating receive task %q; publish its message instead",
+				process.Key, process.BpmnProcessId, receiveTasks[0].GetId())
+		}
+		var err error
+		instance, executionTokens, err = engine.createInstance(ctx, batch, process, runtime.NewVariableHolder(nil, variableContext), &runtime.DefaultProcessInstance{})
+		if err != nil {
+			return fmt.Errorf("failed to start process instance: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return engine.runAdmittedInstance(ctx, instance, executionTokens)
+}
+
+// admitInstance saves a new process instance of the stored definition with the
+// key, which save writes into the batch it is given. The definition is refused
+// with ErrProcessDefinitionArchived where it is archived.
+//
+// It holds archivalMu for reading from the check of the definition until the
+// instance is saved, so that the instance is either saved before an archival
+// writes its mark, and is cancelled by the archival, or finds the definition
+// archived. The instance is run after it is admitted (runAdmittedInstance).
+func (engine *Engine) admitInstance(ctx context.Context, definitionKey int64, save func(batch storage.Batch, definition *runtime.ProcessDefinition) error) error {
+	engine.archivalMu.RLock()
+	defer engine.archivalMu.RUnlock()
+	definition, err := engine.persistence.FindProcessDefinitionByKey(ctx, definitionKey)
+	if err != nil {
+		return errors.Join(newEngineErrorf("no process definition with key %d was found (prior loaded into the engine)", definitionKey), err)
+	}
+	if definition.ArchivedAt != nil {
+		return archivedProcessDefinitionError(definition)
+	}
 	batch := engine.persistence.NewBatch()
-	instance, executionTokens, err := engine.createInstance(
-		ctx,
-		batch,
-		process,
-		runtime.NewVariableHolder(nil, variableContext),
-		&runtime.DefaultProcessInstance{},
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to start process instance: %w", err)
+	if err := save(batch, &definition); err != nil {
+		return err
 	}
-	err = batch.Flush(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to start process instance: %w", err)
+	if err := batch.Flush(ctx); err != nil {
+		return fmt.Errorf("failed to start process instance: %w", err)
 	}
+	return nil
+}
 
+// runAdmittedInstance runs a new instance which admitInstance saved. Where its
+// definition was archived after the instance was admitted, the instance is
+// cancelled instead of run, by the archival or by the run itself
+// (cancelReadyInstanceOfArchivedDefinitionLocked), and its start is reported
+// as the start of an instance which was cancelled.
+//
+// The instance is returned in the state it is stored in. An instance which
+// is still Ready after the run did not run here: another lock owner, as the
+// archival which cancelled it, handled it first, and it is read again.
+func (engine *Engine) runAdmittedInstance(ctx context.Context, instance runtime.ProcessInstance, executionTokens []runtime.ExecutionToken) (runtime.ProcessInstance, error) {
 	engine.metrics.ProcessesStarted.Add(ctx, 1, metric.WithAttributes(
 		attribute.String("bpmn_process_id", instance.ProcessInstance().Definition.BpmnProcessId),
 	))
-	err = engine.RunProcessInstance(ctx, instance, executionTokens)
-	if err != nil {
+	if err := engine.RunProcessInstance(ctx, instance, executionTokens); err != nil {
 		return instance, fmt.Errorf("failed to run process instance %d: %w", instance.ProcessInstance().Key, err)
+	}
+	if instance.ProcessInstance().State == runtime.ActivityStateReady {
+		if err := engine.persistence.RefreshProcessInstance(ctx, instance); err != nil {
+			// the instance started all the same
+			engine.logger.Warn("failed to read the state of a started instance which another lock owner handled first", "processInstance", instance.ProcessInstance().Key, "err", err)
+		}
 	}
 	return instance, nil
 }
@@ -427,47 +733,43 @@ func (engine *Engine) GetActiveTokensForProcessInstance(ctx context.Context, pro
 	return engine.persistence.GetActiveTokensForProcessInstance(ctx, processInstanceKey)
 }
 
+// CreateInstanceWithStartingElements creates and runs a new process instance of the stored definition
+// with the key, which starts at the elements with startingElementIds. Might return BpmnEngineError, if
+// the key was not found, and ErrProcessDefinitionArchived when the definition is archived.
 func (engine *Engine) CreateInstanceWithStartingElements(ctx context.Context, processDefinitionKey int64, startingElementIds []string, variableContext map[string]interface{}, parentToken *runtime.ExecutionToken) (runtime.ProcessInstance, error) {
-	processDefinition, err := engine.persistence.FindProcessDefinitionByKey(ctx, processDefinitionKey)
+	var instance runtime.ProcessInstance
+	var executionTokens []runtime.ExecutionToken
+	err := engine.admitInstance(ctx, processDefinitionKey, func(batch storage.Batch, processDefinition *runtime.ProcessDefinition) error {
+		startingFlowNodes, err := findStartingFlowNodes(processDefinition, startingElementIds)
+		if err != nil {
+			return err
+		}
+		instance, executionTokens, err = engine.createInstanceWithStartingElements(ctx, batch, processDefinition, startingFlowNodes, runtime.NewVariableHolder(nil, variableContext), &runtime.DefaultProcessInstance{})
+		if err != nil {
+			return fmt.Errorf("failed to create instance on elements: %w", err)
+		}
+		if err := engine.createEventSubProcessSubscriptions(ctx, batch, instance, &processDefinition.Definitions.Process.TFlowElementsContainer); err != nil {
+			return fmt.Errorf("failed to create event subprocess subscriptions for process instance %d: %w", instance.ProcessInstance().Key, err)
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, errors.Join(newEngineErrorf("no process definition with key %d was found (prior loaded into the engine)", processDefinitionKey), err)
+		return nil, err
 	}
+	return engine.runAdmittedInstance(ctx, instance, executionTokens)
+}
 
-	startingFlowNodes := make([]bpmn20.FlowNode, 0, len(startingElementIds))
-	for _, startingFlowNodeId := range startingElementIds {
-		startNode := processDefinition.Definitions.Process.GetFlowNodeById(startingFlowNodeId)
+// findStartingFlowNodes returns the flow nodes of the definition with the ids, in their order.
+func findStartingFlowNodes(processDefinition *runtime.ProcessDefinition, startingElementIDs []string) ([]bpmn20.FlowNode, error) {
+	startingFlowNodes := make([]bpmn20.FlowNode, 0, len(startingElementIDs))
+	for _, startingFlowNodeID := range startingElementIDs {
+		startNode := processDefinition.Definitions.Process.GetFlowNodeById(startingFlowNodeID)
 		if startNode == nil {
-			return nil, fmt.Errorf("could not find starting flow node with id %s in process definition %d", startingFlowNodeId, processDefinition.Key)
+			return nil, fmt.Errorf("could not find starting flow node with id %s in process definition %d", startingFlowNodeID, processDefinition.Key)
 		}
 		startingFlowNodes = append(startingFlowNodes, startNode)
 	}
-
-	batch := engine.persistence.NewBatch()
-
-	instance, executionTokens, err := engine.createInstanceWithStartingElements(ctx, batch, &processDefinition, startingFlowNodes, runtime.NewVariableHolder(nil, variableContext), &runtime.DefaultProcessInstance{})
-	if err != nil {
-		return nil, fmt.Errorf("failed to create instance on elements: %w", err)
-	}
-
-	if err := engine.createEventSubProcessSubscriptions(ctx, batch, instance, &processDefinition.Definitions.Process.TFlowElementsContainer); err != nil {
-		return nil, fmt.Errorf("failed to create event subprocess subscriptions for process instance %d: %w", instance.ProcessInstance().Key, err)
-	}
-
-	err = batch.Flush(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to start process instance: %w", err)
-	}
-
-	engine.metrics.ProcessesStarted.Add(ctx, 1, metric.WithAttributes(
-		attribute.String("bpmn_process_id", instance.ProcessInstance().Definition.BpmnProcessId),
-	))
-
-	err = engine.RunProcessInstance(ctx, instance, executionTokens)
-	if err != nil {
-		return instance, fmt.Errorf("failed to run process instance %d: %w", instance.ProcessInstance().Key, err)
-	}
-
-	return instance, nil
+	return startingFlowNodes, nil
 }
 
 func (engine *Engine) CancelInstanceByKey(ctx context.Context, instanceKey int64) (retError error) {
@@ -480,7 +782,10 @@ func (engine *Engine) CancelInstanceByKey(ctx context.Context, instanceKey int64
 		// Cancel all child process instances
 		return fmt.Errorf("cannot cancel process instance %d, it is not a root process", instance.ProcessInstance().Key)
 	}
-	if instance.ProcessInstance().GetState() != runtime.ActivityStateActive && instance.ProcessInstance().GetState() != runtime.ActivityStateFailed {
+	// a ready instance has started, but has not run yet
+	switch instance.ProcessInstance().GetState() {
+	case runtime.ActivityStateActive, runtime.ActivityStateFailed, runtime.ActivityStateReady:
+	default:
 		return fmt.Errorf("cannot cancel process instance %d, it is not in correct state, expected=%v, actual=%v. %w",
 			instance.ProcessInstance().Key, runtime.ActivityStateActive, instance.ProcessInstance().State, InvalidStateError)
 	}
@@ -539,7 +844,7 @@ func (engine *Engine) ModifyInstance(ctx context.Context, processInstanceKey int
 
 	var activeTokensLeft []runtime.ExecutionToken
 	if len(elementInstanceIdsToTerminate) > 0 {
-		activeTokensLeft, err = engine.terminateExecutionTokens(ctx, &batch, elementInstanceIdsToTerminate, processInstanceKey)
+		activeTokensLeft, err = engine.terminateExecutionTokens(ctx, &batch, elementInstanceIdsToTerminate, processInstance)
 		if err != nil {
 			createSpan.RecordError(err)
 			createSpan.SetStatus(codes.Error, err.Error())

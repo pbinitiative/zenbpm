@@ -1,9 +1,15 @@
 package bpmn
 
 import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/pbinitiative/zenbpm/pkg/bpmn/runtime"
+	"github.com/pbinitiative/zenbpm/pkg/storage"
 	"github.com/pbinitiative/zenbpm/pkg/storage/inmemory"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -14,6 +20,265 @@ const (
 	varEngineValidationAttempts = "engineValidationAttempts"
 	varHasReachedMaxAttempts    = "hasReachedMaxAttempts"
 )
+
+func TestAJobCarriesTheMappedInputsAndItsElementsHistoryTheVariablesBeforeThem(t *testing.T) {
+	store := inmemory.NewStorage()
+	engine := NewEngine(EngineWithStorage(store))
+	process, err := engine.LoadFromFile(t.Context(), "./test-cases/incident-job-input-refresh.bpmn")
+	require.NoError(t, err)
+
+	instance, err := engine.CreateInstanceByKey(t.Context(), process.Key, map[string]any{"sourceValue": "original"})
+	require.NoError(t, err)
+
+	jobs, err := store.FindPendingProcessInstanceJobs(t.Context(), instance.ProcessInstance().Key)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, map[string]any{"sourceValue": "original", "workerValue": "original"}, jobs[0].InputVariables)
+	history, err := store.GetFlowElementInstanceByKey(t.Context(), jobs[0].ElementInstanceKey)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"sourceValue": "original"}, history.InputVariables,
+		"the history row shows what the element was entered with, not what its input mappings made of it")
+	assert.Nil(t, history.CompletedAt)
+}
+
+func TestJobCompleteReturnsErrorSubscriptionTechnicalFailureRepresentedByIncident(t *testing.T) {
+	injectedErr := errors.New("injected error subscription save failure")
+	store := &failingContinuationStorage{Storage: inmemory.NewStorage(), err: injectedErr}
+	engine := NewEngine(EngineWithStorage(store))
+	require.NoError(t, engine.Start(t.Context()))
+	t.Cleanup(engine.Stop)
+
+	process, err := engine.LoadFromFile(t.Context(), "./test-cases/technical-failure-error-subscription.bpmn")
+	require.NoError(t, err)
+	instance, err := engine.CreateInstanceByKey(t.Context(), process.Key, nil)
+	require.NoError(t, err)
+	jobs, err := store.FindPendingProcessInstanceJobs(t.Context(), instance.ProcessInstance().Key)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	require.Equal(t, "first-task", jobs[0].ElementId)
+
+	store.failSaveErrorSubscription.Store(true)
+	err = engine.JobCompleteByKey(t.Context(), jobs[0].Key, nil)
+	require.ErrorIs(t, err, injectedErr)
+	assert.ErrorContains(t, err, "failed to continue process instance")
+
+	incidents, err := store.FindIncidentsByProcessInstanceKey(t.Context(), instance.ProcessInstance().Key)
+	require.NoError(t, err)
+	require.Len(t, incidents, 1)
+	assert.Contains(t, incidents[0].Message, injectedErr.Error())
+}
+
+func TestJobCompleteReturnsParentRefreshTechnicalFailureRepresentedByIncident(t *testing.T) {
+	injectedErr := errors.New("injected parent refresh failure")
+	store := &failingContinuationStorage{Storage: inmemory.NewStorage(), err: injectedErr}
+	engine := NewEngine(EngineWithStorage(store))
+	require.NoError(t, engine.Start(t.Context()))
+	t.Cleanup(engine.Stop)
+
+	_, err := engine.LoadFromFile(t.Context(), "./test-cases/simple_task.bpmn")
+	require.NoError(t, err)
+	process, err := engine.LoadFromFile(t.Context(), "./test-cases/call-activity/call-activity-simple.bpmn")
+	require.NoError(t, err)
+	parent, err := engine.CreateInstanceByKey(t.Context(), process.Key, nil)
+	require.NoError(t, err)
+
+	var childKey int64
+	require.Eventually(t, func() bool {
+		key, found := store.firstCallActivityChildKey()
+		childKey = key
+		return found
+	}, time.Second, 10*time.Millisecond)
+	var job runtime.Job
+	require.Eventually(t, func() bool {
+		jobs, findErr := store.FindPendingProcessInstanceJobs(t.Context(), childKey)
+		if findErr != nil || len(jobs) != 1 {
+			return false
+		}
+		job = jobs[0]
+		return true
+	}, time.Second, 10*time.Millisecond)
+
+	store.failRefreshProcessInstanceKey.Store(parent.ProcessInstance().Key)
+	err = engine.JobCompleteByKey(t.Context(), job.Key, nil)
+	require.ErrorIs(t, err, injectedErr)
+	assert.ErrorContains(t, err, "failed to continue process instance")
+
+	incidents, err := store.FindIncidentsByProcessInstanceKey(t.Context(), childKey)
+	require.NoError(t, err)
+	require.Len(t, incidents, 1)
+	assert.Contains(t, incidents[0].Message, injectedErr.Error())
+}
+
+func TestJobCompleteTreatsPersistedFlowNodeCountIncidentAsDomainOutcome(t *testing.T) {
+	store := inmemory.NewStorage()
+	engine := NewEngine(
+		EngineWithStorage(store),
+		EngineWithMaxProcessInstanceFlowNodeCount(2),
+	)
+	require.NoError(t, engine.Start(t.Context()))
+	t.Cleanup(engine.Stop)
+
+	process, err := engine.LoadFromFile(t.Context(), "./test-cases/service-task-input-output.bpmn")
+	require.NoError(t, err)
+	instance, err := engine.CreateInstanceByKey(t.Context(), process.Key, nil)
+	require.NoError(t, err)
+
+	jobs, err := store.FindPendingProcessInstanceJobs(t.Context(), instance.ProcessInstance().Key)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	require.Equal(t, "service-task-1", jobs[0].ElementId)
+
+	require.NoError(t, engine.JobCompleteByKey(t.Context(), jobs[0].Key, jobs[0].InputVariables))
+
+	incidents, err := store.FindIncidentsByProcessInstanceKey(t.Context(), instance.ProcessInstance().Key)
+	require.NoError(t, err)
+	require.Len(t, incidents, 1)
+	assert.Equal(t, runtime.IncidentTypeMaxProcessInstanceFlowNodeCountExceeded, incidents[0].Type)
+}
+
+func TestJobCompleteReturnsPostCommitTechnicalContinuationFailure(t *testing.T) {
+	injectedErr := errors.New("injected continuation save failure")
+	store := &failingContinuationStorage{
+		Storage: inmemory.NewStorage(),
+		err:     injectedErr,
+	}
+	engine := NewEngine(EngineWithStorage(store))
+	require.NoError(t, engine.Start(t.Context()))
+	t.Cleanup(engine.Stop)
+
+	process, err := engine.LoadFromFile(t.Context(), "./test-cases/service-task-input-output.bpmn")
+	require.NoError(t, err)
+	instance, err := engine.CreateInstanceByKey(t.Context(), process.Key, nil)
+	require.NoError(t, err)
+	jobs, err := store.FindPendingProcessInstanceJobs(t.Context(), instance.ProcessInstance().Key)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+
+	store.failSave = true
+	err = engine.JobCompleteByKey(t.Context(), jobs[0].Key, jobs[0].InputVariables)
+	require.ErrorIs(t, err, injectedErr)
+	assert.ErrorContains(t, err, "failed to continue process instance")
+
+	persistedJob, err := store.FindJobByJobKey(t.Context(), jobs[0].Key)
+	require.NoError(t, err)
+	assert.Equal(t, runtime.ActivityStateCompleted, persistedJob.State,
+		"the job transaction was committed before continuation failed")
+	incidents, err := store.FindIncidentsByProcessInstanceKey(t.Context(), instance.ProcessInstance().Key)
+	require.NoError(t, err)
+	assert.Empty(t, incidents, "the initial continuation save failure cannot be represented as an incident")
+}
+
+func TestJobCompleteReturnsIncidentPersistenceFailure(t *testing.T) {
+	injectedErr := errors.New("injected incident flush failure")
+	store := &failingContinuationStorage{
+		Storage: inmemory.NewStorage(),
+		err:     injectedErr,
+	}
+	engine := NewEngine(
+		EngineWithStorage(store),
+		EngineWithMaxProcessInstanceFlowNodeCount(2),
+	)
+	require.NoError(t, engine.Start(t.Context()))
+	t.Cleanup(engine.Stop)
+
+	process, err := engine.LoadFromFile(t.Context(), "./test-cases/service-task-input-output.bpmn")
+	require.NoError(t, err)
+	instance, err := engine.CreateInstanceByKey(t.Context(), process.Key, nil)
+	require.NoError(t, err)
+	jobs, err := store.FindPendingProcessInstanceJobs(t.Context(), instance.ProcessInstance().Key)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+
+	store.failIncidentFlush = true
+	err = engine.JobCompleteByKey(t.Context(), jobs[0].Key, jobs[0].InputVariables)
+	require.ErrorIs(t, err, injectedErr)
+	assert.ErrorContains(t, err, "failed to continue process instance")
+
+	persistedJob, err := store.FindJobByJobKey(t.Context(), jobs[0].Key)
+	require.NoError(t, err)
+	assert.Equal(t, runtime.ActivityStateCompleted, persistedJob.State)
+	incidents, err := store.FindIncidentsByProcessInstanceKey(t.Context(), instance.ProcessInstance().Key)
+	require.NoError(t, err)
+	assert.Empty(t, incidents, "a failed incident batch must not be reported as a durable domain outcome")
+}
+
+func TestJobCompleteReturnsTechnicalFlowElementFailureRepresentedByIncident(t *testing.T) {
+	injectedErr := errors.New("injected flow element save failure")
+	store := &failingContinuationStorage{Storage: inmemory.NewStorage(), err: injectedErr}
+	engine := NewEngine(EngineWithStorage(store))
+	require.NoError(t, engine.Start(t.Context()))
+	t.Cleanup(engine.Stop)
+
+	process, err := engine.LoadFromFile(t.Context(), "./test-cases/service-task-input-output.bpmn")
+	require.NoError(t, err)
+	instance, err := engine.CreateInstanceByKey(t.Context(), process.Key, nil)
+	require.NoError(t, err)
+	jobs, err := store.FindPendingProcessInstanceJobs(t.Context(), instance.ProcessInstance().Key)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+
+	store.failSaveFlowElement = true
+	store.saveFlowElementsBeforeFailure = 1
+	err = engine.JobCompleteByKey(t.Context(), jobs[0].Key, jobs[0].InputVariables)
+	require.ErrorIs(t, err, injectedErr)
+	assert.ErrorContains(t, err, "failed to continue process instance")
+
+	incidents, err := store.FindIncidentsByProcessInstanceKey(t.Context(), instance.ProcessInstance().Key)
+	require.NoError(t, err)
+	require.Len(t, incidents, 1)
+	assert.Contains(t, incidents[0].Message, injectedErr.Error())
+}
+
+func TestJobCompleteReturnsFlowNodeCounterTechnicalFailure(t *testing.T) {
+	tests := []struct {
+		name       string
+		setFailure func(*failingContinuationStorage)
+	}{
+		{
+			name: "increment",
+			setFailure: func(store *failingContinuationStorage) {
+				store.failFlowNodeCountIncrement = true
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			injectedErr := errors.New("injected flow node counter failure")
+			store := &failingContinuationStorage{
+				Storage: inmemory.NewStorage(),
+				err:     injectedErr,
+			}
+			engine := NewEngine(
+				EngineWithStorage(store),
+				EngineWithMaxProcessInstanceFlowNodeCount(100),
+			)
+			require.NoError(t, engine.Start(t.Context()))
+			t.Cleanup(engine.Stop)
+
+			process, err := engine.LoadFromFile(t.Context(), "./test-cases/service-task-input-output.bpmn")
+			require.NoError(t, err)
+			instance, err := engine.CreateInstanceByKey(t.Context(), process.Key, nil)
+			require.NoError(t, err)
+			jobs, err := store.FindPendingProcessInstanceJobs(t.Context(), instance.ProcessInstance().Key)
+			require.NoError(t, err)
+			require.Len(t, jobs, 1)
+
+			tt.setFailure(store)
+			err = engine.JobCompleteByKey(t.Context(), jobs[0].Key, jobs[0].InputVariables)
+			require.ErrorIs(t, err, injectedErr)
+			assert.ErrorContains(t, err, "failed to continue process instance")
+
+			persistedJob, err := store.FindJobByJobKey(t.Context(), jobs[0].Key)
+			require.NoError(t, err)
+			assert.Equal(t, runtime.ActivityStateCompleted, persistedJob.State,
+				"the job transaction was committed before continuation failed")
+			incidents, err := store.FindIncidentsByProcessInstanceKey(t.Context(), instance.ProcessInstance().Key)
+			require.NoError(t, err)
+			assert.Len(t, incidents, 1, "the technical continuation failure should remain durably recorded")
+		})
+	}
+}
 
 func increaseCounterHandler(job ActivatedJob) {
 	counter := job.Variable(varCounter)
@@ -292,6 +557,54 @@ func TestJobFailsOnInvalidOutputMapping(t *testing.T) {
 	assert.Equal(t, 1, len(incidents))
 }
 
+func TestJobCompletionFailingOnItsOutputMappingNamesTheCause(t *testing.T) {
+	store := inmemory.NewStorage()
+	engine := NewEngine(EngineWithStorage(store))
+	require.NoError(t, engine.Start(t.Context()))
+	t.Cleanup(engine.Stop)
+	process, err := engine.LoadFromFile(t.Context(), "./test-cases/service-task-invalid-output.bpmn")
+	require.NoError(t, err)
+	instance, err := engine.CreateInstanceByKey(t.Context(), process.Key, nil)
+	require.NoError(t, err)
+	job := requireSinglePendingJob(t, store, instance.ProcessInstance().Key)
+
+	err = engine.JobCompleteByKey(t.Context(), job.Key, nil)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to map output variables for job")
+	assert.Contains(t, err.Error(), `failed to evaluate expression iban: "DE456"`, "the error carries its cause")
+}
+
+// TestCustomUserTaskJobTypePreservesBPMNElementType asserts that a User Task configured with zenbpm:taskDefinition persists both the configured worker-routing Type and the BPMN ElementType ("USER_TASK") on the created Job.
+func TestCustomUserTaskJobTypePreservesBPMNElementType(t *testing.T) {
+	store := inmemory.NewStorage()
+	engine := NewEngine(EngineWithStorage(store))
+	process, err := engine.LoadFromBytes(t.Context(), []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="custom-user-task-job-type" isExecutable="true">
+    <bpmn:startEvent id="start">
+      <bpmn:outgoing>to-approval</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="to-approval" sourceRef="start" targetRef="approve" />
+    <bpmn:userTask id="approve">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="approval" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>to-approval</bpmn:incoming>
+    </bpmn:userTask>
+  </bpmn:process>
+</bpmn:definitions>`), engine.generateKey())
+	require.NoError(t, err)
+
+	instance, err := engine.CreateInstanceByKey(t.Context(), process.Key, nil)
+	require.NoError(t, err)
+	jobs, err := store.FindPendingProcessInstanceJobs(t.Context(), instance.ProcessInstance().Key)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, "approval", jobs[0].Type)
+	assert.Equal(t, "USER_TASK", jobs[0].ElementType)
+}
+
 func TestTaskTypeHandler(t *testing.T) {
 	// setup
 	store := inmemory.NewStorage()
@@ -446,38 +759,7 @@ func TestTaskJustDeclaredOutputVariablesMapToProcessInstance(t *testing.T) {
 }
 
 func TestMissingTaskHandlersBreakExecutionAndCanBeContinuedLater(t *testing.T) {
-	// TODO: flaky test...sometimes the call path is id-a-1,id-b-2,id-b-1
-	t.Skip("TODO: re-enable once refactoring is done")
-
-	cp := CallPath{}
-	// setup
-	store := inmemory.NewStorage()
-	bpmnEngine := NewEngine(EngineWithStorage(store))
-	process, err := bpmnEngine.LoadFromFile(t.Context(), "./test-cases/parallel-gateway-flow.bpmn")
-	assert.NoError(t, err)
-
-	// given
-	ah := bpmnEngine.NewTaskHandler().Id("id-a-1").Handler(cp.TaskHandler)
-	defer bpmnEngine.RemoveHandler(ah)
-	instance, err := bpmnEngine.CreateInstanceByKey(t.Context(), process.Key, nil)
-	assert.NoError(t, err)
-	assert.Equal(t, runtime.ActivityStateActive, instance.ProcessInstance().State)
-	assert.Equal(t, "id-a-1", cp.CallPath)
-
-	// when
-	bh := bpmnEngine.NewTaskHandler().Id("id-b-1").Handler(cp.TaskHandler)
-	defer bpmnEngine.RemoveHandler(bh)
-	b2h := bpmnEngine.NewTaskHandler().Id("id-b-2").Handler(cp.TaskHandler)
-	defer bpmnEngine.RemoveHandler(b2h)
-	tokens, err := bpmnEngine.persistence.GetActiveTokensForProcessInstance(t.Context(), instance.ProcessInstance().Key)
-	assert.NoError(t, err)
-	err = bpmnEngine.RunProcessInstance(t.Context(), instance, tokens)
-	assert.NotNil(t, instance)
-	assert.Equal(t, runtime.ActivityStateCompleted, instance.ProcessInstance().State)
-
-	// then
-	assert.Nil(t, err)
-	assert.Equal(t, "id-a-1,id-b-1,id-b-2", cp.CallPath)
+	t.Skip("runtime handler changes are unsupported; restarting Waiting tokens cannot trigger newly registered handlers")
 }
 
 func TestJobCompleteIsHandledCorrectly(t *testing.T) {
@@ -561,7 +843,7 @@ func TestJobFailIsHandledCorrectly(t *testing.T) {
 	}
 	assert.NotZero(t, foundServiceJob, "expected to find service-task-1 job created for process instance")
 
-	err = bpmnEngine.JobFailByKey(t.Context(), foundServiceJob.Key, "testing fail job", nil, nil)
+	err = bpmnEngine.JobFailByKey(t.Context(), foundServiceJob.Key, "testing fail job", nil, nil, nil, nil, nil)
 	assert.NoError(t, err)
 
 	for _, job := range engineStorage.Jobs {
@@ -644,4 +926,96 @@ func TestBusinessRuleTaskExternalComplete(t *testing.T) {
 
 	assert.Equal(t, "BusinessRuleTask1", cp.CallPath)
 	assert.Equal(t, runtime.ActivityStateCompleted, instance.ProcessInstance().State)
+}
+
+type failingContinuationStorage struct {
+	*inmemory.Storage
+	failSave                      bool
+	failIncidentFlush             bool
+	failFlowNodeCountIncrement    bool
+	failSaveFlowElement           bool
+	failSaveErrorSubscription     atomic.Bool
+	failRefreshProcessInstanceKey atomic.Int64
+	saveFlowElementsBeforeFailure int
+	err                           error
+	mu                            sync.Mutex
+	callActivityChildKeys         []int64
+}
+
+func (s *failingContinuationStorage) SaveProcessInstance(ctx context.Context, instance runtime.ProcessInstance) error {
+	if _, ok := instance.(*runtime.CallActivityInstance); ok {
+		s.mu.Lock()
+		s.callActivityChildKeys = append(s.callActivityChildKeys, instance.ProcessInstance().Key)
+		s.mu.Unlock()
+	}
+	if s.failSave {
+		return s.err
+	}
+	return s.Storage.SaveProcessInstance(ctx, instance)
+}
+
+// firstCallActivityChildKey returns the key of the first call-activity child instance saved to the
+// storage. It exists so tests can discover the child key without touching live engine-owned
+// process instance objects, which would race with engine goroutines mutating them.
+func (s *failingContinuationStorage) firstCallActivityChildKey() (int64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.callActivityChildKeys) == 0 {
+		return 0, false
+	}
+	return s.callActivityChildKeys[0], true
+}
+
+func (s *failingContinuationStorage) RefreshProcessInstance(ctx context.Context, instance runtime.ProcessInstance) error {
+	if instance.ProcessInstance().Key == s.failRefreshProcessInstanceKey.Load() {
+		return s.err
+	}
+	return s.Storage.RefreshProcessInstance(ctx, instance)
+}
+
+func (s *failingContinuationStorage) NewBatch() storage.Batch {
+	return &failingContinuationBatch{Batch: s.Storage.NewBatch(), store: s}
+}
+
+type failingContinuationBatch struct {
+	storage.Batch
+	store            *failingContinuationStorage
+	containsIncident bool
+}
+
+func (b *failingContinuationBatch) SaveIncident(ctx context.Context, incident runtime.Incident) error {
+	b.containsIncident = true
+	return b.Batch.SaveIncident(ctx, incident)
+}
+
+func (b *failingContinuationBatch) IncrementFlowNodeCount(ctx context.Context, processInstanceKey int64) error {
+	if b.store.failFlowNodeCountIncrement {
+		return b.store.err
+	}
+	return b.Batch.IncrementFlowNodeCount(ctx, processInstanceKey)
+}
+
+func (b *failingContinuationBatch) SaveErrorSubscription(ctx context.Context, subscription runtime.ErrorSubscription) error {
+	if b.store.failSaveErrorSubscription.Load() {
+		return b.store.err
+	}
+	return b.Batch.SaveErrorSubscription(ctx, subscription)
+}
+
+func (b *failingContinuationBatch) SaveFlowElementInstance(ctx context.Context, instance runtime.FlowElementInstance) error {
+	if b.store.failSaveFlowElement {
+		if b.store.saveFlowElementsBeforeFailure > 0 {
+			b.store.saveFlowElementsBeforeFailure--
+			return b.Batch.SaveFlowElementInstance(ctx, instance)
+		}
+		return b.store.err
+	}
+	return b.Batch.SaveFlowElementInstance(ctx, instance)
+}
+
+func (b *failingContinuationBatch) Flush(ctx context.Context) error {
+	if b.containsIncident && b.store.failIncidentFlush {
+		return b.store.err
+	}
+	return b.Batch.Flush(ctx)
 }

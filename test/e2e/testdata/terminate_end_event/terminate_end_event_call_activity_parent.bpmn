@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="Definitions_terminate_end_event_call_activity_parent" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="terminate_end_event_call_activity_parent" isExecutable="true">
+    <bpmn:startEvent id="start_event">
+      <bpmn:outgoing>flow_to_fork</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="flow_to_fork" sourceRef="start_event" targetRef="fork" />
+    <bpmn:parallelGateway id="fork">
+      <bpmn:incoming>flow_to_fork</bpmn:incoming>
+      <bpmn:outgoing>flow_to_call_activity</bpmn:outgoing>
+      <bpmn:outgoing>flow_to_parent_sibling_task</bpmn:outgoing>
+    </bpmn:parallelGateway>
+    <bpmn:sequenceFlow id="flow_to_call_activity" sourceRef="fork" targetRef="call_activity" />
+    <bpmn:callActivity id="call_activity">
+      <bpmn:extensionElements>
+        <zenbpm:calledElement processId="terminate_end_event_called_process" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_call_activity</bpmn:incoming>
+      <bpmn:outgoing>flow_to_after_call_activity_task</bpmn:outgoing>
+    </bpmn:callActivity>
+    <bpmn:sequenceFlow id="flow_to_after_call_activity_task" sourceRef="call_activity" targetRef="after_call_activity_task" />
+    <bpmn:serviceTask id="after_call_activity_task">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="terminate-end-event-e2e-after-scope" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_after_call_activity_task</bpmn:incoming>
+      <bpmn:outgoing>flow_to_end_event</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="flow_to_end_event" sourceRef="after_call_activity_task" targetRef="end_event" />
+    <bpmn:endEvent id="end_event">
+      <bpmn:incoming>flow_to_end_event</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="flow_to_parent_sibling_task" sourceRef="fork" targetRef="parent_sibling_task" />
+    <bpmn:serviceTask id="parent_sibling_task">
+      <bpmn:extensionElements>
+        <zenbpm:taskDefinition type="terminate-end-event-e2e-parent-sibling" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>flow_to_parent_sibling_task</bpmn:incoming>
+      <bpmn:outgoing>flow_to_parent_sibling_end</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="flow_to_parent_sibling_end" sourceRef="parent_sibling_task" targetRef="parent_sibling_end" />
+    <bpmn:endEvent id="parent_sibling_end">
+      <bpmn:incoming>flow_to_parent_sibling_end</bpmn:incoming>
+    </bpmn:endEvent>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_terminate_end_event_call_activity_parent">
+    <bpmndi:BPMNPlane id="BPMNPlane_terminate_end_event_call_activity_parent" bpmnElement="terminate_end_event_call_activity_parent">
+      <bpmndi:BPMNShape id="start_event_di" bpmnElement="start_event">
+        <dc:Bounds x="57" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="fork_di" bpmnElement="fork">
+        <dc:Bounds x="200" y="45" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="call_activity_di" bpmnElement="call_activity">
+        <dc:Bounds x="325" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="after_call_activity_task_di" bpmnElement="after_call_activity_task">
+        <dc:Bounds x="475" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_event_di" bpmnElement="end_event">
+        <dc:Bounds x="657" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="parent_sibling_task_di" bpmnElement="parent_sibling_task">
+        <dc:Bounds x="325" y="170" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="parent_sibling_end_di" bpmnElement="parent_sibling_end">
+        <dc:Bounds x="507" y="192" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flow_to_fork_di" bpmnElement="flow_to_fork">
+        <di:waypoint x="93" y="70" />
+        <di:waypoint x="200" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_call_activity_di" bpmnElement="flow_to_call_activity">
+        <di:waypoint x="250" y="70" />
+        <di:waypoint x="325" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_parent_sibling_task_di" bpmnElement="flow_to_parent_sibling_task">
+        <di:waypoint x="225" y="95" />
+        <di:waypoint x="225" y="210" />
+        <di:waypoint x="325" y="210" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_after_call_activity_task_di" bpmnElement="flow_to_after_call_activity_task">
+        <di:waypoint x="425" y="70" />
+        <di:waypoint x="475" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_end_event_di" bpmnElement="flow_to_end_event">
+        <di:waypoint x="575" y="70" />
+        <di:waypoint x="657" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow_to_parent_sibling_end_di" bpmnElement="flow_to_parent_sibling_end">
+        <di:waypoint x="425" y="210" />
+        <di:waypoint x="507" y="210" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

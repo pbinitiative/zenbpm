@@ -34,3 +34,4 @@ dist/
 .gocache
 .cache/
 .gomodcache
+.claude/

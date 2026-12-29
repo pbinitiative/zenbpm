@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -217,10 +216,10 @@ func TestRestApiProcessDefinitionRedeployOlderContentCreatesNewVersion(t *testin
 	version1Definition := versioningTestProcessDefinition(t, processID, "version 1")
 	version2Definition := versioningTestProcessDefinition(t, processID, "version 2")
 
-	version1Key := deployDefinitionFromBytesExpectingStatus(t, version1Definition, "redeploy_older_content-v1.bpmn", http.StatusCreated)
-	version2Key := deployDefinitionFromBytesExpectingStatus(t, version2Definition, "redeploy_older_content-v2.bpmn", http.StatusCreated)
-	redeployedVersion1Key := deployDefinitionFromBytesExpectingStatus(t, version1Definition, "redeploy_older_content-v1.bpmn", http.StatusCreated)
-	duplicateLatestKey := deployDefinitionFromBytesExpectingStatus(t, version1Definition, "redeploy_older_content-v1.bpmn", http.StatusOK)
+	version1Key := deployDefinitionFromBytesExpectingStatus(t, version1Definition, http.StatusCreated)
+	version2Key := deployDefinitionFromBytesExpectingStatus(t, version2Definition, http.StatusCreated)
+	redeployedVersion1Key := deployDefinitionFromBytesExpectingStatus(t, version1Definition, http.StatusCreated)
+	duplicateLatestKey := deployDefinitionFromBytesExpectingStatus(t, version1Definition, http.StatusOK)
 
 	require.NotEqual(t, version1Key, version2Key)
 	require.NotEqual(t, version1Key, redeployedVersion1Key)
@@ -250,6 +249,49 @@ func getDefinitionDetail(t testing.TB, key int64) (public.ProcessDefinitionDetai
 	return detail, nil
 }
 
+func TestProcessDefinitionVersionTagInRestResponses(t *testing.T) {
+	uniqueSuffix := time.Now().UnixNano()
+	processID := fmt.Sprintf("process-definition-version-tag-%d", uniqueSuffix)
+	const versionTag = "stable-release"
+	bpmn := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0">
+  <bpmn:process id="%s" name="Process definition version tag" isExecutable="true">
+    <bpmn:extensionElements><zenbpm:versionTag value="%s" /></bpmn:extensionElements>
+    <bpmn:startEvent id="start"><bpmn:outgoing>to-end</bpmn:outgoing></bpmn:startEvent>
+    <bpmn:endEvent id="end"><bpmn:incoming>to-end</bpmn:incoming></bpmn:endEvent>
+    <bpmn:sequenceFlow id="to-end" sourceRef="start" targetRef="end" />
+  </bpmn:process>
+</bpmn:definitions>`, processID, versionTag)
+
+	deployResp := deployProcessDefinitionContent(t, []byte(bpmn))
+	var processDefinitionKey int64
+	switch {
+	case deployResp.JSON201 != nil:
+		processDefinitionKey = deployResp.JSON201.ProcessDefinitionKey
+	case deployResp.JSON200 != nil:
+		processDefinitionKey = deployResp.JSON200.ProcessDefinitionKey
+	default:
+		t.Fatalf("deployment did not return a process definition key: %s", string(deployResp.Body))
+	}
+
+	listResp, err := app.restClient.GetProcessDefinitionsWithResponse(t.Context(), &zenclient.GetProcessDefinitionsParams{
+		BpmnProcessId: &processID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, listResp.StatusCode())
+	require.NotNil(t, listResp.JSON200)
+	require.Len(t, listResp.JSON200.Items, 1)
+	assert.Equal(t, processDefinitionKey, listResp.JSON200.Items[0].Key)
+	require.NotNil(t, listResp.JSON200.Items[0].VersionTag)
+	assert.Equal(t, versionTag, *listResp.JSON200.Items[0].VersionTag)
+
+	detail, err := getDefinitionDetail(t, processDefinitionKey)
+	require.NoError(t, err)
+	assert.Equal(t, processID, detail.BpmnProcessId)
+	require.NotNil(t, detail.VersionTag)
+	assert.Equal(t, versionTag, *detail.VersionTag)
+}
+
 func deployDefinition(t testing.TB, filename string) (*zenclient.CreateProcessDefinitionResponse, error) {
 	wd, err := os.Getwd()
 	if err != nil {
@@ -262,7 +304,7 @@ func deployDefinition(t testing.TB, filename string) (*zenclient.CreateProcessDe
 		return nil, fmt.Errorf("failed to read file: %w", err)
 	}
 
-	return deployProcessDefinitionContent(t, filename, file), nil
+	return deployProcessDefinitionContent(t, file), nil
 }
 
 func deployUniqueDefinition(t testing.TB, filename string) (replacedDefinitionId *string, err error) {
@@ -289,7 +331,7 @@ func deployUniqueDefinition(t testing.TB, filename string) (replacedDefinitionId
 
 	replacedDefinitionId = new(fmt.Sprintf("%v-%v", oldDefinitionId, time.Now().UnixNano()))
 	fileString := strings.ReplaceAll(stringFile, "bpmn:process id=\""+oldDefinitionId+"\"", "bpmn:process id=\""+*replacedDefinitionId+"\"")
-	deployProcessDefinitionContent(t, filename, []byte(fileString))
+	deployProcessDefinitionContent(t, []byte(fileString))
 
 	return replacedDefinitionId, nil
 }
@@ -320,21 +362,9 @@ func deployProcessDefinition(t testing.TB, filepath string) (replacedDefinitionI
 	fileString := strings.ReplaceAll(stringFile, "bpmn:process id=\""+oldDefinitionId+"\"", "bpmn:process id=\""+*replacedDefinitionId+"\"")
 	file = []byte(fileString)
 
-	// Create multipart form data
-	var requestBody bytes.Buffer
-	writer := multipart.NewWriter(&requestBody)
-
-	// Create the resource field as required by the OpenAPI spec
-	part, err := writer.CreateFormFile("resource", filepath)
-	require.NoError(t, err, fmt.Errorf("failed to create form file: %w", err))
-
-	_, err = part.Write(file)
-	require.NoError(t, err, fmt.Errorf("failed to write file to multipart form: %w", err))
-
-	err = writer.Close()
-	require.NoError(t, err, fmt.Errorf("failed to close multipart writer: %w", err))
-
-	resp, err := app.restClient.CreateProcessDefinitionWithBodyWithResponse(t.Context(), writer.FormDataContentType(), &requestBody)
+	resp, err := app.restClient.CreateProcessDefinitionWithBodyWithResponse(
+		t.Context(), "application/octet-stream", bytes.NewReader(file),
+	)
 	require.NoError(t, err, fmt.Errorf("failed to deploy process definition: %w", err))
 
 	isErrorResponse := resp.StatusCode() >= 400
@@ -372,20 +402,10 @@ func listProcessDefinitions(t testing.TB) ([]zenclient.ProcessDefinitionSimple, 
 	}
 }
 
-func deployDefinitionFromBytes(t testing.TB, content []byte, filename string) (*zenclient.CreateProcessDefinitionResponse, error) {
-	var requestBody bytes.Buffer
-	writer := multipart.NewWriter(&requestBody)
-	part, err := writer.CreateFormFile("resource", filename)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create form file: %w", err)
-	}
-	if _, err = part.Write(content); err != nil {
-		return nil, fmt.Errorf("failed to write file to multipart form: %w", err)
-	}
-	if err = writer.Close(); err != nil {
-		return nil, fmt.Errorf("failed to close multipart writer: %w", err)
-	}
-	resp, err := app.restClient.CreateProcessDefinitionWithBodyWithResponse(t.Context(), writer.FormDataContentType(), &requestBody)
+func deployDefinitionFromBytes(t testing.TB, content []byte) (*zenclient.CreateProcessDefinitionResponse, error) {
+	resp, err := app.restClient.CreateProcessDefinitionWithBodyWithResponse(
+		t.Context(), "application/octet-stream", bytes.NewReader(content),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to deploy process definition: %w", err)
 	}
@@ -395,10 +415,10 @@ func deployDefinitionFromBytes(t testing.TB, content []byte, filename string) (*
 	return resp, nil
 }
 
-func deployDefinitionFromBytesExpectingStatus(t testing.TB, content []byte, filename string, expectedStatus int) int64 {
+func deployDefinitionFromBytesExpectingStatus(t testing.TB, content []byte, expectedStatus int) int64 {
 	t.Helper()
 
-	resp, err := deployDefinitionFromBytes(t, content, filename)
+	resp, err := deployDefinitionFromBytes(t, content)
 	require.NoError(t, err)
 	require.Equal(t, expectedStatus, resp.StatusCode())
 
@@ -426,20 +446,9 @@ func deployDefinitionRaw(t testing.TB, filename string) (*zenclient.CreateProces
 		return nil, fmt.Errorf("failed to read file: %w", err)
 	}
 
-	var requestBody bytes.Buffer
-	writer := multipart.NewWriter(&requestBody)
-	part, err := writer.CreateFormFile("resource", filename)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create form file: %w", err)
-	}
-	if _, err = part.Write(file); err != nil {
-		return nil, fmt.Errorf("failed to write file to multipart form: %w", err)
-	}
-	if err = writer.Close(); err != nil {
-		return nil, fmt.Errorf("failed to close multipart writer: %w", err)
-	}
-
-	return app.restClient.CreateProcessDefinitionWithBodyWithResponse(t.Context(), writer.FormDataContentType(), &requestBody)
+	return app.restClient.CreateProcessDefinitionWithBodyWithResponse(
+		t.Context(), "application/octet-stream", bytes.NewReader(file),
+	)
 }
 
 type expectedProcessDefinitionVersion struct {
@@ -519,6 +528,76 @@ func TestRestApiProcessDefinitionErrors(t *testing.T) {
 		assert.Equal(t, http.StatusOK, resp.StatusCode())
 		require.NotNil(t, resp.JSON200)
 		assert.Equal(t, firstKey, resp.JSON200.ProcessDefinitionKey)
+	})
+
+	t.Run("CreateProcessDefinition - formatting-only deploy returns existing definition", func(t *testing.T) {
+		processID := fmt.Sprintf("formatting-only-%d", time.Now().UnixNano())
+		original := []byte(fmt.Sprintf(`<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" id="definitions" targetNamespace="urn:test"><bpmn:process id="%s" name="Formatting test" isExecutable="true"><bpmn:startEvent id="start"/></bpmn:process></bpmn:definitions>`, processID))
+		formatted := []byte(fmt.Sprintf(`<bpmn:definitions
+		targetNamespace = 'urn:test'
+		id = 'definitions'
+		xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">
+
+		<bpmn:process isExecutable = 'true' name = 'Formatting test' id = '%s'>
+			<bpmn:startEvent id = 'start'></bpmn:startEvent>
+		</bpmn:process>
+	</bpmn:definitions>`, processID))
+
+		first, err := deployDefinitionFromBytes(t, original)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusCreated, first.StatusCode())
+		require.NotNil(t, first.JSON201)
+
+		second, err := deployDefinitionFromBytes(t, formatted)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, second.StatusCode())
+		require.NotNil(t, second.JSON200)
+		assert.Equal(t, first.JSON201.ProcessDefinitionKey, second.JSON200.ProcessDefinitionKey)
+
+		definitions := getProcessDefinitionVersions(t, processID, false)
+		require.Len(t, definitions, 1)
+		assert.Equal(t, 1, definitions[0].Version)
+	})
+
+	t.Run("CreateProcessDefinition - formatting-only inside zenbpm:ioMapping reuses definition", func(t *testing.T) {
+		processID := fmt.Sprintf("zenbpm-formatting-%d", time.Now().UnixNano())
+		original := []byte(fmt.Sprintf(`<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" id="definitions" targetNamespace="urn:test">
+  <bpmn:process id="%s" name="zenbpm-formatting" isExecutable="true">
+    <bpmn:serviceTask id="t">
+      <bpmn:extensionElements>
+        <zenbpm:ioMapping>
+          <zenbpm:input source="=a" target="x"/>
+          <zenbpm:output source="=x" target="y"/>
+        </zenbpm:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+  </bpmn:process>
+</bpmn:definitions>`, processID))
+		formatted := []byte(fmt.Sprintf(`<bpmn:definitions id="definitions" targetNamespace="urn:test" xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">
+  <bpmn:process name="zenbpm-formatting" id="%s" isExecutable="true">
+    <bpmn:serviceTask id="t">
+      <bpmn:extensionElements>
+        <zenbpm:ioMapping><zenbpm:input source="=a" target="x"/><zenbpm:output source="=x" target="y"/></zenbpm:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+  </bpmn:process>
+</bpmn:definitions>`, processID))
+		require.NotEqual(t, original, formatted, "test inputs must exercise the formatting fallback")
+
+		first, err := deployDefinitionFromBytes(t, original)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusCreated, first.StatusCode())
+		require.NotNil(t, first.JSON201)
+
+		second, err := deployDefinitionFromBytes(t, formatted)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, second.StatusCode())
+		require.NotNil(t, second.JSON200)
+		assert.Equal(t, first.JSON201.ProcessDefinitionKey, second.JSON200.ProcessDefinitionKey)
+
+		definitions := getProcessDefinitionVersions(t, processID, false)
+		require.Len(t, definitions, 1)
+		assert.Equal(t, 1, definitions[0].Version)
 	})
 
 	t.Run("GetProcessDefinition - 404 for nonexistent key", func(t *testing.T) {

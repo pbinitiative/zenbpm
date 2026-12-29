@@ -32,16 +32,19 @@ BUILD_BRANCH ?= $(or $(shell git branch --show-current 2>/dev/null),unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 APP_VERSION ?= $(shell tr -d '\r\n' < VERSION)
 LOCAL_DOCKER_IMAGE ?= zenbpm:local
+# Used by start-monitoring and test-alert-rules, so the rules are tested with
+# the Prometheus version that evaluates them.
+PROMETHEUS_IMAGE ?= prom/prometheus:v3.15.0
 BUILD_LDFLAGS = -X $(PACKAGE_NAME)/internal/buildinfo.commit=$(BUILD_COMMIT) \
 	-X $(PACKAGE_NAME)/internal/buildinfo.branch=$(BUILD_BRANCH) \
 	-X $(PACKAGE_NAME)/internal/buildinfo.buildTime=$(BUILD_TIME)
 ## Tool Versions
 SQLC_VERSION ?= v1.29.0
-PROTOC_VERSION ?= 33.4
+PROTOC_VERSION ?= 34.1
 PROTOC_GEN_GO_VERSION ?= v1.36.5
 PROTOC_GEN_GO_GRPC_VERSION ?= v1.5.1
-GOLANG_CROSS_VERSION ?= v1.26.3
-GOSEC_VERSION ?= v2.27.1
+GOLANG_CROSS_VERSION ?= v1.27.3
+GOSEC_VERSION ?= v2.30.0
 GOSEC_FLAGS ?= -exclude-generated -no-fail
 GOSEC_REPORT_DIR ?= gosec-reports
 GOSEC_SARIF_REPORT ?= $(GOSEC_REPORT_DIR)/gosec.sarif
@@ -50,19 +53,19 @@ GOSEC_REPORT_FLAGS = $(filter-out -no-fail,$(GOSEC_FLAGS)) -no-fail
 # When true, `make sast` exits non-zero if gosec reports any findings (used by sast-strict).
 GOSEC_FAIL_ON_FINDINGS ?= false
 
-STATICCHECK_VERSION ?= v0.7.0
+STATICCHECK_VERSION ?= v0.8.2
 STATICCHECK_REPORT_DIR ?= staticcheck-reports
 STATICCHECK_JSON_REPORT ?= $(STATICCHECK_REPORT_DIR)/staticcheck.json
 STATICCHECK_SARIF_REPORT ?= $(STATICCHECK_REPORT_DIR)/staticcheck.sarif
 STATICCHECK_HTML_REPORT ?= $(STATICCHECK_REPORT_DIR)/staticcheck.html
 
-ERRCHECK_VERSION ?= v1.20.0
+ERRCHECK_VERSION ?= v1.30.0
 ERRCHECK_REPORT_DIR ?= errcheck-reports
 ERRCHECK_TEXT_REPORT ?= $(ERRCHECK_REPORT_DIR)/errcheck.txt
 ERRCHECK_SARIF_REPORT ?= $(ERRCHECK_REPORT_DIR)/errcheck.sarif
 ERRCHECK_HTML_REPORT ?= $(ERRCHECK_REPORT_DIR)/errcheck.html
 
-REVIVE_VERSION ?= v1.15.0
+REVIVE_VERSION ?= v1.17.1
 REVIVE_REPORT_DIR ?= revive-reports
 REVIVE_JSON_REPORT ?= $(REVIVE_REPORT_DIR)/revive.json
 REVIVE_SARIF_REPORT ?= $(REVIVE_REPORT_DIR)/revive.sarif
@@ -107,23 +110,30 @@ $(PROTOC_GEN_GO_GRPC): $(LOCALBIN)
 
 .PHONY: gosec
 gosec: $(GOSEC) ## Download gosec locally if necessary.
+.PHONY: $(GOSEC)
 $(GOSEC): $(LOCALBIN)
-	@test -s $(LOCALBIN)/gosec && go version -m $(LOCALBIN)/gosec | grep -q $(GOSEC_VERSION) || \
+	@test -s "$@" && go version "$@" | grep -Fxq "$@: $$(go env GOVERSION)" && \
+	{ [ "$(GOSEC_VERSION)" = "latest" ] || go version -m "$@" | awk -v version="$(GOSEC_VERSION)" '$$1 == "mod" && $$3 == version { found = 1 } END { exit !found }'; } || \
 	GOBIN=$(LOCALBIN) go install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION)
 
 # Install rules for the static-analysis binaries. The user-facing run targets
 # (staticcheck/errcheck/revive below) depend on these, so there is intentionally
 # no separate download alias target sharing the same name.
+# Cached analyzers must match the active compiler to read its export data.
+.PHONY: $(STATICCHECK) $(ERRCHECK) $(REVIVE)
 $(STATICCHECK): $(LOCALBIN)
-	@test -s $(LOCALBIN)/staticcheck && { [ "$(STATICCHECK_VERSION)" = "latest" ] || go version -m $(LOCALBIN)/staticcheck | grep -q $(STATICCHECK_VERSION); } || \
+	@test -s "$@" && go version "$@" | grep -Fxq "$@: $$(go env GOVERSION)" && \
+	{ [ "$(STATICCHECK_VERSION)" = "latest" ] || go version -m "$@" | awk -v version="$(STATICCHECK_VERSION)" '$$1 == "mod" && $$3 == version { found = 1 } END { exit !found }'; } || \
 	GOBIN=$(LOCALBIN) go install honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION)
 
 $(ERRCHECK): $(LOCALBIN)
-	@test -s $(LOCALBIN)/errcheck && { [ "$(ERRCHECK_VERSION)" = "latest" ] || go version -m $(LOCALBIN)/errcheck | grep -q $(ERRCHECK_VERSION); } || \
+	@test -s "$@" && go version "$@" | grep -Fxq "$@: $$(go env GOVERSION)" && \
+	{ [ "$(ERRCHECK_VERSION)" = "latest" ] || go version -m "$@" | awk -v version="$(ERRCHECK_VERSION)" '$$1 == "mod" && $$3 == version { found = 1 } END { exit !found }'; } || \
 	GOBIN=$(LOCALBIN) go install github.com/kisielk/errcheck@$(ERRCHECK_VERSION)
 
 $(REVIVE): $(LOCALBIN)
-	@test -s $(LOCALBIN)/revive && { [ "$(REVIVE_VERSION)" = "latest" ] || go version -m $(LOCALBIN)/revive | grep -q $(REVIVE_VERSION); } || \
+	@test -s "$@" && go version "$@" | grep -Fxq "$@: $$(go env GOVERSION)" && \
+	{ [ "$(REVIVE_VERSION)" = "latest" ] || go version -m "$@" | awk -v version="$(REVIVE_VERSION)" '$$1 == "mod" && $$3 == version { found = 1 } END { exit !found }'; } || \
 	GOBIN=$(LOCALBIN) go install github.com/mgechev/revive@$(REVIVE_VERSION)
 
 .PHONY: codeql-cli
@@ -293,7 +303,7 @@ run2: ## Start 2nd node
 start-monitoring: ## Start monitoring stack
 	@docker run -d --rm --add-host=host.docker.internal:host-gateway --name jaeger -p 4318:4318 -p 16686:16686 jaegertracing/jaeger:2.6.0
 	@docker run -d --rm --add-host=host.docker.internal:host-gateway --name alertmanager -p 9093:9093 -v ./scripts/alertmanager.yml:/etc/alertmanager/alertmanager.yml prom/alertmanager --config.file=/etc/alertmanager/alertmanager.yml
-	@docker run -d --rm --add-host=host.docker.internal:host-gateway --name prometheus -p 9101:9090 -v ./scripts/prometheus.yml:/etc/prometheus/prometheus.yml -v ./scripts/prometheus-rules.yml:/etc/prometheus/prometheus-rules.yml prom/prometheus  --config.file=/etc/prometheus/prometheus.yml --web.enable-remote-write-receiver
+	@docker run -d --rm --add-host=host.docker.internal:host-gateway --name prometheus -p 9101:9090 -v ./scripts/prometheus.yml:/etc/prometheus/prometheus.yml -v ./scripts/prometheus-rules.yml:/etc/prometheus/prometheus-rules.yml $(PROMETHEUS_IMAGE) --config.file=/etc/prometheus/prometheus.yml --web.enable-remote-write-receiver
 	@docker run -d --rm --add-host=host.docker.internal:host-gateway --name=grafana -p 9100:3000 -v ./scripts/grafana_provisioning:/etc/grafana/provisioning grafana/grafana
 	@# Host CPU / memory / disk usage + disk I/O. On Linux this reports the real host;
 	@# on macOS Docker Desktop it reports the Docker VM (see scripts/prometheus.yml).
@@ -306,6 +316,10 @@ stop-monitoring:
 	@docker stop alertmanager
 	@docker stop jaeger
 	@docker stop node-exporter
+
+.PHONY: test-alert-rules
+test-alert-rules: ## Unit-test the Prometheus alert rules with promtool
+	@docker run --rm -v ./scripts:/scripts:ro --entrypoint promtool $(PROMETHEUS_IMAGE) test rules /scripts/prometheus-rules.test.yml
 
 .PHONY: test
 test: ## Run tests
@@ -397,6 +411,22 @@ test-e2e:  ## Run end to end tests (tests will repeat 100 times)
 	export LOG_LEVEL=INFO; \
 	export POLL_TIMER_DELAY_SECONDS=1; \
 	go test -count=1 -v ./test/e2e/...
+
+.PHONY: test-e2e-cluster
+test-e2e-cluster: ## Run cluster end to end tests, fast tier (cluster_e2e build tag, -short)
+	export PROFILE=TEST; \
+	export CONFIG_FILE=$(CURDIR)/conf/zenbpm/conf-test.yaml; \
+	export LOG_LEVEL=INFO; \
+	export POLL_TIMER_DELAY_SECONDS=1; \
+	go test -count=1 -v -short -timeout 20m -tags=cluster_e2e ./test/e2e/cluster/...
+
+.PHONY: test-e2e-cluster-slow
+test-e2e-cluster-slow: ## Run cluster end to end tests including slow tier (cluster_e2e build tag)
+	export PROFILE=TEST; \
+	export CONFIG_FILE=$(CURDIR)/conf/zenbpm/conf-test.yaml; \
+	export LOG_LEVEL=INFO; \
+	export POLL_TIMER_DELAY_SECONDS=1; \
+	go test -count=1 -v -timeout 30m -tags=cluster_e2e ./test/e2e/cluster/...
 
 .PHONY: test-acceptance
 test-acceptance: ## Run acceptance end to end tests

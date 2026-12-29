@@ -2,7 +2,7 @@ package dmn
 
 import (
 	"context"
-	"crypto/md5"
+	"crypto/md5" // #nosec G501 -- MD5 is a content fingerprint for change detection, not a security primitive
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
@@ -10,6 +10,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dop251/goja"
@@ -21,6 +22,7 @@ import (
 	"github.com/pbinitiative/zenbpm/pkg/script/feel"
 	"github.com/pbinitiative/zenbpm/pkg/storage"
 	"github.com/pbinitiative/zenbpm/pkg/storage/inmemory"
+	"github.com/pbinitiative/zenbpm/pkg/xmlutil"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -33,7 +35,13 @@ const dmnEngineName = "dmn-engine"
 type ZenDmnEngine struct {
 	persistence     storage.DecisionStorage
 	feelRuntime     script.FeelRuntime
+	runtimeMu       sync.Mutex
 	ownsFeelRuntime bool
+
+	// constructed is set once NewEngine has finished applying options and creating default runtimes.
+	// Runtime-injecting options consult it to reject being applied to an already constructed engine,
+	// which would orphan an engine-owned runtime and swap the runtime under in-flight evaluations.
+	constructed bool
 
 	tracer             trace.Tracer
 	evaluationsTotal   metric.Int64Counter
@@ -42,8 +50,16 @@ type ZenDmnEngine struct {
 
 type EngineOption = func(*ZenDmnEngine)
 
+type feelRuntimeFactory func() script.FeelRuntime
+
 // NewEngine creates a new instance of the DMN Engine;
 func NewEngine(options ...EngineOption) *ZenDmnEngine {
+	return newEngine(func() script.FeelRuntime {
+		return feel.NewFeelinRuntime(1, 1)
+	}, options...)
+}
+
+func newEngine(newFeelRuntime feelRuntimeFactory, options ...EngineOption) *ZenDmnEngine {
 	engine := ZenDmnEngine{
 		persistence: inmemory.NewStorage(),
 		tracer:      otel.GetTracerProvider().Tracer(dmnEngineName),
@@ -67,9 +83,10 @@ func NewEngine(options ...EngineOption) *ZenDmnEngine {
 		option(&engine)
 	}
 	if engine.feelRuntime == nil {
-		engine.feelRuntime = feel.NewFeelinRuntime(1, 1)
+		engine.feelRuntime = newFeelRuntime()
 		engine.ownsFeelRuntime = true
 	}
+	engine.constructed = true
 
 	return &engine
 }
@@ -80,17 +97,30 @@ func EngineWithStorage(persistence storage.DecisionStorage) EngineOption {
 	}
 }
 
-// EngineWithFeel sets the FEEL runtime used for expression evaluation and hands
-// its ownership to the caller. DMN decision tables require the supplied runtime
-// to implement script.DmnFeelRuntime; incomplete runtimes are rejected during
-// deployment and evaluation. It is meant for construction time only (through
-// NewEngine): applying it to a running engine stops an already owned runtime and
-// with it any FEEL evaluation in flight.
+// EngineWithFeel sets the FEEL runtime used for expression evaluation. The
+// supplied runtime remains owned by the caller: the engine will never stop it.
+// DMN decision tables require the supplied runtime to implement
+// script.DmnFeelRuntime; incomplete runtimes are rejected during deployment and
+// evaluation. It must only be passed to NewEngine, where it is applied before
+// any default runtime is created, so no engine-owned pool ever needs to be
+// released here. Applying it to an already constructed engine panics: doing so
+// would orphan the engine-owned runtime and replace the runtime underneath
+// in-flight evaluations.
 func EngineWithFeel(feel script.FeelRuntime) EngineOption {
 	return func(engine *ZenDmnEngine) {
-		engine.Stop()
+		engine.mustBeUnderConstruction("EngineWithFeel")
+		engine.runtimeMu.Lock()
+		defer engine.runtimeMu.Unlock()
 		engine.feelRuntime = feel
 		engine.ownsFeelRuntime = false
+	}
+}
+
+// mustBeUnderConstruction panics when a construction-only option is applied to
+// an engine that NewEngine has already finished building.
+func (engine *ZenDmnEngine) mustBeUnderConstruction(option string) {
+	if engine.constructed {
+		panic(fmt.Sprintf("dmn: %s must only be passed to NewEngine; applying it to a constructed engine is not supported", option))
 	}
 }
 
@@ -107,7 +137,13 @@ func (engine *ZenDmnEngine) decisionTableFeelRuntime() (script.DmnFeelRuntime, e
 
 // Stop releases resources created and owned by the DMN engine. A runtime
 // supplied through EngineWithFeel remains owned by the caller.
+// Stop is safe to call multiple times and from multiple goroutines: the owned
+// runtime is stopped exactly once, and every caller returns only after that
+// shutdown has completed (concurrent callers block on runtimeMu until the
+// first one has finished releasing the runtime).
 func (engine *ZenDmnEngine) Stop() {
+	engine.runtimeMu.Lock()
+	defer engine.runtimeMu.Unlock()
 	if !engine.ownsFeelRuntime || engine.feelRuntime == nil {
 		return
 	}
@@ -142,7 +178,7 @@ func (engine *ZenDmnEngine) SaveDmnResourceDefinition(
 	xmlData []byte,
 	key int64,
 ) (*runtime.DmnResourceDefinition, []runtime.DecisionDefinition, error) {
-	md5sum := md5.Sum(xmlData)
+	md5sum := md5.Sum(xmlData) // #nosec G401 -- MD5 is a content fingerprint for change detection, not a security primitive
 	dmnResourceDefinition := runtime.DmnResourceDefinition{
 		Version:           1,
 		Id:                definition.Id,
@@ -171,6 +207,103 @@ func (engine *ZenDmnEngine) SaveDmnResourceDefinition(
 	return engine.saveDmnResourceDefinition(ctx, dmnResourceDefinition, decisionDefinitions)
 }
 
+// ImportDmnResourceDefinition stores a DMN resource under the key and version
+// it already has elsewhere (another partition of the same cluster), together
+// with its decision definitions at the versions given per decision id. It is
+// the cluster restore reconciliation path and differs from
+// SaveDmnResourceDefinition on purpose: versions are copied, not assigned, so
+// a historical resource never becomes the latest one. A decision missing
+// from decisionVersions gets the next version, as a deployment would assign.
+// A resource already stored under key is left alone.
+//
+// A different resource (or decision) of the same id that already holds the
+// version means the version histories diverged; the import is refused with
+// storage.ErrUniqueConstraint and nothing is written. The resource and its
+// decision definitions are written as one batch, so a failure never leaves
+// a resource behind without its decisions: a retry finds either everything
+// or nothing under key.
+func (engine *ZenDmnEngine) ImportDmnResourceDefinition(
+	ctx context.Context,
+	definition *dmn.TDefinitions,
+	xmlData []byte,
+	key int64,
+	version int64,
+	decisionVersions map[string]int64,
+) (*runtime.DmnResourceDefinition, []runtime.DecisionDefinition, error) {
+	if version < 1 {
+		return nil, nil, fmt.Errorf("failed to import dmn resource definition %d: version must be positive, got %d", key, version)
+	}
+	resource := runtime.DmnResourceDefinition{
+		Version:           version,
+		Id:                definition.Id,
+		Key:               key,
+		Definitions:       *definition,
+		DmnData:           xmlData,
+		DmnChecksum:       md5.Sum(xmlData), // #nosec G401 -- MD5 is a content fingerprint for change detection, not a security primitive
+		DmnDefinitionName: definition.Name,
+	}
+	if err := engine.Validate(ctx, &resource); err != nil {
+		return nil, nil, err
+	}
+	existing, err := engine.persistence.FindDmnResourceDefinitionsById(ctx, resource.Id)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to load dmn resource definitions by id %s: %w", resource.Id, err)
+	}
+	for i := range existing {
+		if existing[i].Key == key {
+			return &existing[i], nil, nil
+		}
+		if existing[i].Version == version {
+			return nil, nil, fmt.Errorf("dmn resource definition %d cannot be imported as version %d of %q: definition %d already holds that version: %w",
+				key, version, resource.Id, existing[i].Key, storage.ErrUniqueConstraint)
+		}
+	}
+
+	// every conflict is detected before anything is written
+	decisions := make([]runtime.DecisionDefinition, 0, len(definition.Decisions))
+	for _, decision := range definition.Decisions {
+		others, err := engine.persistence.GetDecisionDefinitionsById(ctx, decision.Id)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to load decision definitions by id %s: %w", decision.Id, err)
+		}
+		decisionVersion, given := decisionVersions[decision.Id]
+		if !given {
+			decisionVersion = 1
+			for i := range others {
+				decisionVersion = max(decisionVersion, others[i].Version+1)
+			}
+		}
+		for i := range others {
+			if others[i].Version == decisionVersion {
+				return nil, nil, fmt.Errorf("decision definition %q of dmn resource definition %d cannot be imported as version %d: decision definition %d already holds that version: %w",
+					decision.Id, key, decisionVersion, others[i].Key, storage.ErrUniqueConstraint)
+			}
+		}
+		decisions = append(decisions, runtime.DecisionDefinition{
+			Key:                      engine.generateKey(),
+			Version:                  decisionVersion,
+			Id:                       decision.Id,
+			VersionTag:               decision.VersionTag.Value,
+			DmnResourceDefinitionId:  resource.Id,
+			DmnResourceDefinitionKey: resource.Key,
+		})
+	}
+
+	batch := engine.persistence.NewBatch()
+	if err := batch.SaveDmnResourceDefinition(ctx, resource); err != nil {
+		return nil, nil, fmt.Errorf("failed to save imported dmn resource definition %d: %w", key, err)
+	}
+	for _, decision := range decisions {
+		if err := batch.SaveDecisionDefinition(ctx, decision); err != nil {
+			return nil, nil, fmt.Errorf("failed to save decision definition %q of imported dmn resource definition %d: %w", decision.Id, key, err)
+		}
+	}
+	if err := batch.Flush(ctx); err != nil {
+		return nil, nil, fmt.Errorf("failed to save imported dmn resource definition %d with its decision definitions: %w", key, err)
+	}
+	return &resource, decisions, nil
+}
+
 func (engine *ZenDmnEngine) saveDmnResourceDefinition(
 	ctx context.Context,
 	dmnResourceDefinition runtime.DmnResourceDefinition,
@@ -183,23 +316,35 @@ func (engine *ZenDmnEngine) saveDmnResourceDefinition(
 	if len(dmnResourceDefinitions) > 0 {
 		var latest = &dmnResourceDefinitions[0]
 		for i := range dmnResourceDefinitions {
+			if dmnResourceDefinitions[i].Key == dmnResourceDefinition.Key {
+				// this very deployment, sent again after it was stored: also
+				// when another version of the resource was deployed since
+				return &dmnResourceDefinitions[i], nil, nil
+			}
 			if latest.Version < dmnResourceDefinitions[i].Version {
 				latest = &dmnResourceDefinitions[i]
 			}
 		}
 
-		if latest.DmnChecksum == dmnResourceDefinition.DmnChecksum {
+		sameContent, err := xmlutil.SameContent(
+			latest.DmnChecksum[:],
+			dmnResourceDefinition.DmnChecksum[:],
+			latest.DmnData,
+			dmnResourceDefinition.DmnData,
+		)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to compare DMN content for resource %s: %w", dmnResourceDefinition.Id, err)
+		}
+		if sameContent {
 			return latest, nil, nil
 		}
 		dmnResourceDefinition.Version = latest.Version + 1
 	}
 
-	err = engine.persistence.SaveDmnResourceDefinition(ctx, dmnResourceDefinition)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to save decisionDefinition definition by id %s: %w", dmnResourceDefinition.Id, err)
-	}
-
-	resultDecisions := make([]runtime.DecisionDefinition, 0)
+	resultDecisions := make([]runtime.DecisionDefinition, 0, len(decisionDefinitions))
+	// the versions given out below, which the storage does not hold yet: a
+	// resource may name a decision id more than once
+	assignedVersions := make(map[string]int64, len(decisionDefinitions))
 	for _, decisionDefinition := range decisionDefinitions {
 		existingDefinitions, err := engine.persistence.GetDecisionDefinitionsById(ctx, decisionDefinition.Id)
 		if err != nil {
@@ -215,12 +360,27 @@ func (engine *ZenDmnEngine) saveDmnResourceDefinition(
 			}
 			decisionDefinition.Version = latest.Version + 1
 		}
+		if assigned, ok := assignedVersions[decisionDefinition.Id]; ok {
+			decisionDefinition.Version = assigned + 1
+		}
+		assignedVersions[decisionDefinition.Id] = decisionDefinition.Version
+		resultDecisions = append(resultDecisions, decisionDefinition)
+	}
 
-		err = engine.persistence.SaveDecisionDefinition(ctx, decisionDefinition)
-		if err != nil {
+	// The resource and its decisions are written as one: a resource which is
+	// stored says its decisions are, which is what lets a deployment that is
+	// sent again (see sameContent above) be answered without writing anything.
+	batch := engine.persistence.NewBatch()
+	if err := batch.SaveDmnResourceDefinition(ctx, dmnResourceDefinition); err != nil {
+		return nil, nil, fmt.Errorf("failed to save decisionDefinition definition by id %s: %w", dmnResourceDefinition.Id, err)
+	}
+	for _, decisionDefinition := range resultDecisions {
+		if err := batch.SaveDecisionDefinition(ctx, decisionDefinition); err != nil {
 			return nil, nil, fmt.Errorf("failed to save decisionDefinition in decisionDefinition definition %s by id %s: %w", dmnResourceDefinition.Id, decisionDefinition.Id, err)
 		}
-		resultDecisions = append(resultDecisions, decisionDefinition)
+	}
+	if err := batch.Flush(ctx); err != nil {
+		return nil, nil, fmt.Errorf("failed to save dmn resource definition %s with its decision definitions: %w", dmnResourceDefinition.Id, err)
 	}
 
 	return &dmnResourceDefinition, resultDecisions, nil

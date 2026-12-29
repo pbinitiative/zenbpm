@@ -41,7 +41,14 @@ CREATE TABLE IF NOT EXISTS reporting.process_definition (
     bpmn_process_id TEXT NOT NULL,
     bpmn_data TEXT NOT NULL,
     bpmn_checksum BYTEA NOT NULL,
-    bpmn_process_name TEXT NOT NULL
+    bpmn_process_name TEXT NOT NULL,
+    version_tag TEXT NOT NULL DEFAULT '',
+    archived_at BIGINT
+);
+
+CREATE TABLE IF NOT EXISTS reporting.process_definition_deletion (
+    key BIGINT PRIMARY KEY,
+    deleted_at BIGINT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS reporting.process_instance (
@@ -57,7 +64,9 @@ CREATE TABLE IF NOT EXISTS reporting.process_instance (
     process_type BIGINT NOT NULL,
     history_ttl_sec BIGINT,
     history_delete_sec BIGINT,
-    start_element_id TEXT
+    start_element_id TEXT,
+    nesting_depth BIGINT NOT NULL DEFAULT 0,
+    flow_node_count BIGINT NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS reporting.decision_instance (
@@ -111,6 +120,11 @@ CREATE INDEX IF NOT EXISTS idx_fk_execution_token_process_instance_key
 CREATE INDEX IF NOT EXISTS idx_execution_token_state
     ON reporting.execution_token (state);
 
+-- NOTE: process_instance.flow_node_count and nesting_depth are runtime execution-control values, not audit
+-- data. flow_node_count changes for each successfully executed flow node, while nesting_depth is assigned
+-- once when a child process instance is created. They are replicated only because they live on the
+-- process_instance row; reporting consumers should not rely on them being up to date.
+
 CREATE TABLE IF NOT EXISTS reporting.flow_element_instance (
     key BIGINT PRIMARY KEY,
     element_id TEXT NOT NULL,
@@ -131,10 +145,12 @@ CREATE TABLE IF NOT EXISTS reporting.incident (
     element_instance_key BIGINT NOT NULL,
     element_id TEXT NOT NULL,
     process_instance_key BIGINT NOT NULL,
+    incident_type TEXT NOT NULL DEFAULT '',
     message TEXT NOT NULL,
     created_at BIGINT NOT NULL,
     resolved_at BIGINT,
-    execution_token BIGINT NOT NULL
+    execution_token BIGINT NOT NULL,
+    job_key BIGINT
 );
 
 CREATE INDEX IF NOT EXISTS idx_fk_incident_process_instance_key
@@ -147,6 +163,7 @@ CREATE TABLE IF NOT EXISTS reporting.job (
     key BIGINT PRIMARY KEY,
     element_instance_key BIGINT NOT NULL,
     element_id TEXT NOT NULL,
+    element_type TEXT NOT NULL DEFAULT '',
     process_instance_key BIGINT NOT NULL,
     type TEXT NOT NULL,
     state BIGINT NOT NULL,
@@ -154,7 +171,18 @@ CREATE TABLE IF NOT EXISTS reporting.job (
     input_variables TEXT NOT NULL,
     execution_token BIGINT NOT NULL,
     assignee TEXT,
-    output_variables TEXT
+    output_variables TEXT,
+    headers TEXT NOT NULL DEFAULT '{}',
+    retries BIGINT NOT NULL DEFAULT 1,
+    attempts BIGINT NOT NULL DEFAULT 0,
+    retry_at BIGINT,
+    last_failure_message TEXT,
+    retry_backoff TEXT,
+    retries_set_by_operator BIGINT NOT NULL DEFAULT 0,
+    delivery_token BIGINT NOT NULL DEFAULT 0,
+    failed_delivery_token BIGINT NOT NULL DEFAULT 0,
+    kind BIGINT NOT NULL DEFAULT 0,
+    listener_event_type TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_fk_job_process_instance_key
@@ -166,6 +194,36 @@ CREATE INDEX IF NOT EXISTS idx_job_state_type_created_at
 
 CREATE INDEX IF NOT EXISTS idx_job_execution_token_state
     ON reporting.job (execution_token, state);
+
+CREATE TABLE IF NOT EXISTS reporting.job_failure (
+    key BIGINT PRIMARY KEY,
+    job_key BIGINT NOT NULL,
+    process_instance_key BIGINT NOT NULL,
+    attempt BIGINT NOT NULL,
+    failed_at BIGINT NOT NULL,
+    retry_at BIGINT,
+    message TEXT NOT NULL,
+    incident_key BIGINT,
+    delivery_token BIGINT
+);
+
+CREATE INDEX IF NOT EXISTS idx_job_failure_job_key
+    ON reporting.job_failure (job_key);
+
+CREATE INDEX IF NOT EXISTS idx_fk_job_failure_process_instance_key
+    ON reporting.job_failure (process_instance_key);
+
+CREATE TABLE IF NOT EXISTS reporting.element_scope (
+    key BIGINT PRIMARY KEY,
+    process_instance_key BIGINT NOT NULL,
+    phase BIGINT NOT NULL,
+    listener_index BIGINT NOT NULL DEFAULT 0,
+    input_variables TEXT NOT NULL,
+    local_variables TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_fk_element_scope_process_instance_key
+    ON reporting.element_scope (process_instance_key);
 
 CREATE TABLE IF NOT EXISTS reporting.message_subscription (
     key BIGINT PRIMARY KEY,
@@ -225,7 +283,8 @@ CREATE TABLE IF NOT EXISTS reporting.timer (
     state BIGINT NOT NULL,
     created_at BIGINT NOT NULL,
     due_at BIGINT NOT NULL,
-    execution_token BIGINT
+    execution_token BIGINT,
+    resolved_cycle TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_fk_timer_process_definition_key
@@ -325,13 +384,16 @@ DECLARE
         'decision_definition',
         'message_subscription_pointer',
         'process_definition',
+        'process_definition_deletion',
         'process_instance',
         'decision_instance',
+        'element_scope',
         'error_subscription',
         'execution_token',
         'flow_element_instance',
         'incident',
         'job',
+        'job_failure',
         'message_subscription',
         'timer'
     ];

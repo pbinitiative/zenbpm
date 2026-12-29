@@ -10,11 +10,13 @@ import (
 	"net"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/hashicorp/go-hclog"
 	"github.com/pbinitiative/zenbpm/internal/cluster"
 	"github.com/pbinitiative/zenbpm/internal/cluster/jobmanager"
+	"github.com/pbinitiative/zenbpm/internal/cluster/zenerr"
 	"github.com/pbinitiative/zenbpm/internal/grpc/interceptor/recovery"
 	"github.com/pbinitiative/zenbpm/internal/safego"
 	"github.com/pbinitiative/zenbpm/pkg/zenclient/proto"
@@ -23,9 +25,11 @@ import (
 	"github.com/pbinitiative/zenbpm/internal/log"
 	otelpropagation "go.opentelemetry.io/otel/propagation"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	oteltracing "google.golang.org/grpc/experimental/opentelemetry"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/stats/opentelemetry"
+	"google.golang.org/grpc/status"
 )
 
 type Server struct {
@@ -40,10 +44,11 @@ type Server struct {
 type jobManager interface {
 	AddClient(context.Context, jobmanager.ClientID, chan jobmanager.Job) error
 	RemoveClient(context.Context, jobmanager.ClientID)
-	AddClientJobSub(context.Context, jobmanager.ClientID, jobmanager.JobType) error
+	AddClientJobSub(context.Context, jobmanager.ClientID, jobmanager.JobType, jobmanager.SubscriptionSettings) error
 	RemoveClientJobSub(context.Context, jobmanager.ClientID, jobmanager.JobType) error
 	CompleteJobReq(context.Context, jobmanager.ClientID, int64, map[string]any) error
-	FailJobReq(context.Context, jobmanager.ClientID, int64, string, *string, map[string]any) error
+	FailJobReq(ctx context.Context, clientID jobmanager.ClientID, jobKey int64, message string, errorCode *string, variables map[string]any, retries *int32, retryBackoff *time.Duration, deliveryToken *int64) error
+	ExtendJobLockReq(ctx context.Context, clientID jobmanager.ClientID, jobKey int64, duration time.Duration, deliveryToken *int64) (time.Time, error)
 }
 
 // NewServer returns a new instance of ZenBpm GRPC server
@@ -104,30 +109,46 @@ func (s *Server) JobStream(stream grpc.BidiStreamingServer[proto.JobStreamReques
 		return fmt.Errorf("failed to add client: %w", err)
 	}
 	defer s.jobManager.RemoveClient(s.ctx, clientID)
+	// Send the headers before any job or answer: a first send writes them, and
+	// for a client that left it can race the status gRPC writes and fail with
+	// Internal. They follow AddClient, so a refused registration is still
+	// answered without headers, which a client's retry policy can retry.
+	if err := sendJobStreamHeaders(stream); err != nil {
+		s.logSendError(err, "Failed to send the job stream headers", "clientID", clientID)
+		return nil
+	}
 	sendMu := &sync.Mutex{}
 	recvDone := make(chan struct{})
+	// the handler does not wait for the receive loop, which may still answer
+	// a request once the handler returned and gRPC ended the stream;
+	// handlerDone tells such a late answer from one sent on a running stream
+	handlerDone := make(chan struct{})
+	defer close(handlerDone)
 	safego.Go("grpc-job-stream-recv", safego.DefaultLogger, func() {
 		defer close(recvDone)
-		s.recvClientRequests(stream, clientID, sendMu)
+		s.recvClientRequests(stream, clientID, sendMu, handlerDone)
 	})
-	s.sendClientJobs(stream, clientCh, recvDone, sendMu)
+	s.sendClientJobs(stream, clientID, clientCh, recvDone, sendMu)
 	return nil
 }
 
-func (s *Server) recvClientRequests(stream grpc.BidiStreamingServer[proto.JobStreamRequest, proto.JobStreamResponse], clientID jobmanager.ClientID, sendMu *sync.Mutex) {
+// recvClientRequests carries out the requests of a job-stream client until
+// the stream ends or an answer cannot be sent. handlerDone is closed once the
+// handler of the stream returned (see sendJobStreamResponse).
+func (s *Server) recvClientRequests(stream grpc.BidiStreamingServer[proto.JobStreamRequest, proto.JobStreamResponse], clientID jobmanager.ClientID, sendMu *sync.Mutex, handlerDone <-chan struct{}) {
 	for {
 		clientReq, err := stream.Recv()
 		if err == io.EOF {
 			// read done.
 			return
 		}
-		if errors.Is(err, context.Canceled) {
-			// stream closed
-			s.logger.Debug("Stream context cancelled", "err", err)
+		if zenerr.IsCanceled(err) {
+			// stream closed: the client disconnected or the node shuts down
+			s.logger.Debug("Stream context cancelled", "clientID", clientID, "err", err)
 			return
 		}
 		if err != nil {
-			s.logger.Error("Failed to receive a job stream request", "err", err)
+			s.logger.Error("Failed to receive a job stream request", "clientID", clientID, "err", err)
 			return
 		}
 		switch req := clientReq.Request.(type) {
@@ -135,9 +156,9 @@ func (s *Server) recvClientRequests(stream grpc.BidiStreamingServer[proto.JobStr
 			vars, err := decodeVariables(req.Complete.Variables)
 			if err != nil {
 				s.logger.Error("failed to decode completed job variables", "clientID", clientID, "jobKey", req.Complete.GetKey(), "variableKeys", variableKeys(req.Complete.Variables), "err", err)
-				if !s.sendJobStreamResponse(stream, sendMu, &proto.JobStreamResponse{
+				if !s.sendJobStreamResponse(stream, clientID, sendMu, handlerDone, &proto.JobStreamResponse{
 					Error: &proto.ErrorResult{
-						Code:    nil,
+						Code:    new(uint32(proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_INVALID_REQUEST)),
 						Message: new("Invalid job variables"),
 					},
 					Job: &proto.WaitingJob{
@@ -150,12 +171,9 @@ func (s *Server) recvClientRequests(stream grpc.BidiStreamingServer[proto.JobStr
 			}
 			err = s.jobManager.CompleteJobReq(stream.Context(), clientID, req.Complete.GetKey(), vars)
 			if err != nil {
-				s.logger.Error("failed to complete job for job-stream client", "clientID", clientID, "jobKey", req.Complete.GetKey(), "variableKeys", variableKeys(req.Complete.Variables), "err", err)
-				if !s.sendJobStreamResponse(stream, sendMu, &proto.JobStreamResponse{
-					Error: &proto.ErrorResult{
-						Code:    nil,
-						Message: new("Failed to complete job"),
-					},
+				s.logJobRequestError(err, "failed to complete job for job-stream client", "clientID", clientID, "jobKey", req.Complete.GetKey(), "variableKeys", variableKeys(req.Complete.Variables), "err", err)
+				if !s.sendJobStreamResponse(stream, clientID, sendMu, handlerDone, &proto.JobStreamResponse{
+					Error: completeJobError(err),
 					Job: &proto.WaitingJob{
 						Key: req.Complete.Key,
 					},
@@ -168,9 +186,9 @@ func (s *Server) recvClientRequests(stream grpc.BidiStreamingServer[proto.JobStr
 			vars, err := decodeVariables(req.Fail.Variables)
 			if err != nil {
 				s.logger.Error("failed to decode failed job variables", "clientID", clientID, "jobKey", req.Fail.GetKey(), "variableKeys", variableKeys(req.Fail.Variables), "err", err)
-				if !s.sendJobStreamResponse(stream, sendMu, &proto.JobStreamResponse{
+				if !s.sendJobStreamResponse(stream, clientID, sendMu, handlerDone, &proto.JobStreamResponse{
 					Error: &proto.ErrorResult{
-						Code:    nil,
+						Code:    new(uint32(proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_INVALID_REQUEST)),
 						Message: new("Invalid job variables"),
 					},
 					Job: &proto.WaitingJob{
@@ -181,14 +199,12 @@ func (s *Server) recvClientRequests(stream grpc.BidiStreamingServer[proto.JobStr
 				}
 				continue
 			}
-			err = s.jobManager.FailJobReq(stream.Context(), clientID, req.Fail.GetKey(), req.Fail.GetMessage(), req.Fail.ErrorCode, vars)
+			err = s.jobManager.FailJobReq(stream.Context(), clientID, req.Fail.GetKey(), req.Fail.GetMessage(), req.Fail.ErrorCode, vars,
+				req.Fail.Retries, jobmanager.RetryBackoffFromMillis(req.Fail.RetryBackoffMs), deliveryTokenOf(req.Fail.DeliveryToken))
 			if err != nil {
-				s.logger.Error("failed to process job failure request for job-stream client", "clientID", clientID, "jobKey", req.Fail.GetKey(), "variableKeys", variableKeys(req.Fail.Variables), "err", err)
-				if !s.sendJobStreamResponse(stream, sendMu, &proto.JobStreamResponse{
-					Error: &proto.ErrorResult{
-						Code:    nil,
-						Message: new("Failed to process job failure request"),
-					},
+				s.logJobRequestError(err, "failed to process job failure request for job-stream client", "clientID", clientID, "jobKey", req.Fail.GetKey(), "variableKeys", variableKeys(req.Fail.Variables), "err", err)
+				if !s.sendJobStreamResponse(stream, clientID, sendMu, handlerDone, &proto.JobStreamResponse{
+					Error: failJobError(err),
 					Job: &proto.WaitingJob{
 						Key: req.Fail.Key,
 					},
@@ -197,14 +213,22 @@ func (s *Server) recvClientRequests(stream grpc.BidiStreamingServer[proto.JobStr
 				}
 				continue
 			}
+		case *proto.JobStreamRequest_ExtendLock:
+			if !s.sendJobStreamResponse(stream, clientID, sendMu, handlerDone, s.extendLock(stream.Context(), clientID, req.ExtendLock)) {
+				return
+			}
 		case *proto.JobStreamRequest_Subscription:
 			switch req.Subscription.GetType() {
 			case proto.StreamSubscriptionRequest_TYPE_UNDEFINED:
 			case proto.StreamSubscriptionRequest_TYPE_SUBSCRIBE:
 				jobType := jobmanager.JobType(req.Subscription.GetJobType())
-				if err := s.jobManager.AddClientJobSub(stream.Context(), clientID, jobType); err != nil {
+				settings := jobmanager.SubscriptionSettings{
+					LockDuration:  jobmanager.DurationFromMillis(req.Subscription.GetLockDurationMs()),
+					MaxActiveJobs: int(req.Subscription.GetMaxActiveJobs()),
+				}
+				if err := s.jobManager.AddClientJobSub(stream.Context(), clientID, jobType, settings); err != nil {
 					s.logger.Error("failed to subscribe job-stream client", "clientID", clientID, "jobType", jobType, "err", err)
-					if !s.sendJobStreamResponse(stream, sendMu, &proto.JobStreamResponse{
+					if !s.sendJobStreamResponse(stream, clientID, sendMu, handlerDone, &proto.JobStreamResponse{
 						Error: &proto.ErrorResult{
 							Code:    nil,
 							Message: new(fmt.Sprintf("Failed to subscribe to job type %s", jobType)),
@@ -218,7 +242,7 @@ func (s *Server) recvClientRequests(stream grpc.BidiStreamingServer[proto.JobStr
 				jobType := jobmanager.JobType(req.Subscription.GetJobType())
 				if err := s.jobManager.RemoveClientJobSub(stream.Context(), clientID, jobType); err != nil {
 					s.logger.Error("failed to unsubscribe job-stream client", "clientID", clientID, "jobType", jobType, "err", err)
-					if !s.sendJobStreamResponse(stream, sendMu, &proto.JobStreamResponse{
+					if !s.sendJobStreamResponse(stream, clientID, sendMu, handlerDone, &proto.JobStreamResponse{
 						Error: &proto.ErrorResult{
 							Code:    nil,
 							Message: new(fmt.Sprintf("Failed to unsubscribe from job type %s", jobType)),
@@ -229,13 +253,13 @@ func (s *Server) recvClientRequests(stream grpc.BidiStreamingServer[proto.JobStr
 					continue
 				}
 			default:
-				if !s.sendJobStreamResponse(stream, sendMu, unknownRequestError(req.Subscription.GetType())) {
+				if !s.sendJobStreamResponse(stream, clientID, sendMu, handlerDone, unknownRequestError(req.Subscription.GetType())) {
 					return
 				}
 				continue
 			}
 		default:
-			if !s.sendJobStreamResponse(stream, sendMu, unknownRequestError(clientReq.Request)) {
+			if !s.sendJobStreamResponse(stream, clientID, sendMu, handlerDone, unknownRequestError(clientReq.Request)) {
 				return
 			}
 			continue
@@ -243,7 +267,7 @@ func (s *Server) recvClientRequests(stream grpc.BidiStreamingServer[proto.JobStr
 	}
 }
 
-func (s *Server) sendClientJobs(stream grpc.BidiStreamingServer[proto.JobStreamRequest, proto.JobStreamResponse], clientCh chan jobmanager.Job, recvDone <-chan struct{}, sendMu *sync.Mutex) {
+func (s *Server) sendClientJobs(stream grpc.BidiStreamingServer[proto.JobStreamRequest, proto.JobStreamResponse], clientID jobmanager.ClientID, clientCh chan jobmanager.Job, recvDone <-chan struct{}, sendMu *sync.Mutex) {
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -256,30 +280,241 @@ func (s *Server) sendClientJobs(stream grpc.BidiStreamingServer[proto.JobStreamR
 			if !ok {
 				return
 			}
-			err := sendJobStreamResponse(stream, sendMu, &proto.JobStreamResponse{
-				Job: &proto.WaitingJob{
-					Key:            &job.Key,
-					InstanceKey:    &job.InstanceKey,
-					InputVariables: job.InputVariables,
-					Type:           new(string(job.Type)),
-					ElementId:      &job.ElementID,
-					CreatedAt:      &job.CreatedAt,
-				},
-			})
+			waiting := &proto.WaitingJob{
+				Key:            &job.Key,
+				InstanceKey:    &job.InstanceKey,
+				InputVariables: job.InputVariables,
+				Type:           new(string(job.Type)),
+				ElementId:      &job.ElementID,
+				CreatedAt:      &job.CreatedAt,
+				ElementType:    &job.ElementType,
+				LockUntil:      &job.LockUntil,
+				Retries:        &job.Retries,
+				Attempt:        &job.Attempt,
+				Headers:        job.Headers,
+			}
+			// a leader which issues no tokens, during a rolling upgrade, hands
+			// out 0; the worker echoes the token it got, and a failure naming 0
+			// is refused, while one naming none is recorded
+			if job.DeliveryToken > 0 {
+				waiting.DeliveryToken = &job.DeliveryToken
+			}
+			if job.ListenerEventType != "" {
+				waiting.ListenerEventType = &job.ListenerEventType
+			}
+			err := sendJobStreamResponse(stream, sendMu, &proto.JobStreamResponse{Job: waiting})
 			if err != nil {
-				s.logger.Error("Failed to send message to stream: %w", "err", err)
-				continue
+				// gRPC aborts the stream once a send failed; when the handler
+				// returns the client is removed, which releases its jobs,
+				// this one included, for another delivery (on a node shutting
+				// down the removal may not reach the leaders, and the locks
+				// lapse instead)
+				s.logSendError(err, "Failed to send a job to the job stream", "clientID", clientID, "jobKey", job.Key)
+				return
 			}
 		}
 	}
 }
 
-func (s *Server) sendJobStreamResponse(stream grpc.BidiStreamingServer[proto.JobStreamRequest, proto.JobStreamResponse], sendMu *sync.Mutex, resp *proto.JobStreamResponse) bool {
-	if err := sendJobStreamResponse(stream, sendMu, resp); err != nil {
-		s.logger.Debug("failed to send job stream response", "err", err)
-		return false
+// deliveryTokenOf is the delivery a request names. A delivery handed out
+// without a token, as by a leader during a rolling upgrade, leaves the field
+// out, and a client which copies the field whether or not it is present sends
+// 0 for it, which no delivery carries: it names no delivery, like the field
+// left out, rather than one never handed out.
+func deliveryTokenOf(token *int64) *int64 {
+	if token != nil && *token == 0 {
+		return nil
 	}
-	return true
+	return token
+}
+
+// extendLock answers a lock extension with the new deadline, or with an error
+// whose code tells a lapsed lock from one held by somebody else. Either answer
+// names the job key so the client can match it to its request.
+func (s *Server) extendLock(ctx context.Context, clientID jobmanager.ClientID, req *proto.JobExtendLockRequest) *proto.JobStreamResponse {
+	lockUntil, err := s.jobManager.ExtendJobLockReq(ctx, clientID, req.GetKey(), jobmanager.DurationFromMillis(req.GetLockDurationMs()), deliveryTokenOf(req.DeliveryToken))
+	if err == nil {
+		return &proto.JobStreamResponse{
+			LockExtended: &proto.LockExtended{Key: req.Key, LockUntil: new(lockUntil.UnixMilli())},
+		}
+	}
+	var code proto.JobStreamErrorCode
+	var message string
+	switch {
+	case errors.Is(err, jobmanager.ErrLockNotHeld):
+		code = proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_LOCK_NOT_HELD
+		message = "Lock is not held: it lapsed, the job was completed or failed, it was never delivered to this client, or no job has the key"
+	case errors.Is(err, jobmanager.ErrLockHeldByOtherClient):
+		code = proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_LOCK_HELD_BY_OTHER_CLIENT
+		message = "Lock is held by another client"
+	case errors.Is(err, jobmanager.ErrLeaderUnavailable):
+		s.logger.Warn("leader unavailable for a lock extension of a job-stream client", "clientID", clientID, "jobKey", req.GetKey(), "err", err)
+		code = proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_LEADER_UNAVAILABLE
+		message = "The leader of the job's partition is unavailable at the moment, retry the extension"
+	default:
+		s.logger.Error("failed to extend job lock for job-stream client", "clientID", clientID, "jobKey", req.GetKey(), "err", err)
+		code = proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_UNSPECIFIED
+		message = "Failed to extend job lock"
+	}
+	return &proto.JobStreamResponse{
+		Error:        &proto.ErrorResult{Code: new(uint32(code)), Message: &message},
+		LockExtended: &proto.LockExtended{Key: req.Key},
+	}
+}
+
+// jobStreamErrorCode is the code a job request's error carries to the worker,
+// unspecified when the error is none the worker can act on by code.
+func jobStreamErrorCode(err error) proto.JobStreamErrorCode {
+	switch {
+	case errors.Is(err, jobmanager.ErrInvalidJobRequest):
+		return proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_INVALID_REQUEST
+	case errors.Is(err, jobmanager.ErrJobNotFound):
+		return proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_JOB_NOT_FOUND
+	case errors.Is(err, jobmanager.ErrJobInTerminalState):
+		return proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_JOB_IN_TERMINAL_STATE
+	case errors.Is(err, jobmanager.ErrLeaderUnavailable):
+		return proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_LEADER_UNAVAILABLE
+	}
+	return proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_UNSPECIFIED
+}
+
+// logJobRequestError logs a completion or failure the engine did not carry
+// out. One refused with a code is an expected outcome the worker is told about,
+// such as a job a boundary timer terminated while its worker ran, and is
+// logged as a warning; an error nobody expected stays an error.
+func (s *Server) logJobRequestError(err error, msg string, args ...any) {
+	if jobStreamErrorCode(err) == proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_UNSPECIFIED {
+		s.logger.Error(msg, args...)
+		return
+	}
+	s.logger.Warn(msg, args...)
+}
+
+// jobStreamError builds the answer to a job request the engine did not carry
+// out, with the code of the error and a message the worker may show, never an
+// internal detail. An error without a code carries the generic message.
+func jobStreamError(code proto.JobStreamErrorCode, message string) *proto.ErrorResult {
+	if code == proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_UNSPECIFIED {
+		return &proto.ErrorResult{Message: &message}
+	}
+	return &proto.ErrorResult{Code: new(uint32(code)), Message: &message} // #nosec G115 -- the codes are the proto enum's small non-negative values
+}
+
+// completeJobError tells the worker by code why its completion was not
+// recorded: a job which no longer waits (terminated or failed; a completed one
+// is answered as completed), an unknown job, or a leader which could not be
+// reached, in which case the completion may have been recorded and repeating
+// it is safe.
+func completeJobError(err error) *proto.ErrorResult {
+	code := jobStreamErrorCode(err)
+	message := "Failed to complete job"
+	switch code {
+	case proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_INVALID_REQUEST:
+		message = "Invalid job completion request: " + refusalReason(err)
+	case proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_JOB_NOT_FOUND:
+		message = "Job not found"
+	case proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_JOB_IN_TERMINAL_STATE:
+		message = "The job no longer waits for a worker: it was terminated or failed"
+	case proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_LEADER_UNAVAILABLE:
+		message = "The leader of the job's partition is unavailable at the moment; the completion may have been recorded, and repeating it is safe"
+	}
+	return jobStreamError(code, message)
+}
+
+// failJobError tells the worker by code why its failure was not recorded: a
+// request the engine refuses for what it asks, an unknown job, a job which no
+// longer waits for this delivery, or a leader which could not be reached, in
+// which case the failure may have been recorded. Repeating a failure which
+// names its delivery token then changes nothing more; one without a token
+// spends another attempt, or, with an error code, is refused as the job no
+// longer waits once the first was recorded.
+func failJobError(err error) *proto.ErrorResult {
+	code := jobStreamErrorCode(err)
+	message := "Failed to process job failure request"
+	switch code {
+	case proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_INVALID_REQUEST:
+		message = "Invalid job failure request: " + refusalReason(err)
+	case proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_JOB_NOT_FOUND:
+		message = "Job not found"
+	case proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_JOB_IN_TERMINAL_STATE:
+		message = "The job no longer waits for this delivery: it was completed, terminated or already failed, or handed out again after it"
+	case proto.JobStreamErrorCode_JOB_STREAM_ERROR_CODE_LEADER_UNAVAILABLE:
+		message = "The leader of the job's partition is unavailable at the moment; the failure may have been recorded. Repeating it changes nothing more when it names its delivery token"
+	}
+	return jobStreamError(code, message)
+}
+
+// refusalReason is what the engine said about a request it refused, without
+// the wrapping of the layers on the way: the engine's reason names the field
+// and the value, which the worker may act on, and nothing internal.
+func refusalReason(err error) string {
+	var invalid *jobmanager.InvalidJobRequestError
+	if errors.As(err, &invalid) {
+		return invalid.Reason
+	}
+	return err.Error()
+}
+
+// sendJobStreamResponse answers a request of a job-stream client and reports
+// whether the answer was sent; a failure is logged (see logSendError).
+//
+// handlerDone is closed once the handler of the stream returned. An answer
+// which fails after that is logged at debug level, as it normally fails
+// because the stream ended: as the handler sends the headers first, with
+// Canceled or Unavailable.
+// An answer over the send limit stays an error (see zenerr.IsSendOverLimit).
+// An answer which does not encode is this server's failure, and fails with
+// Internal, but a late one is logged at debug level as well: the answers are
+// small messages built here.
+func (s *Server) sendJobStreamResponse(stream grpc.BidiStreamingServer[proto.JobStreamRequest, proto.JobStreamResponse], clientID jobmanager.ClientID, sendMu *sync.Mutex, handlerDone <-chan struct{}, resp *proto.JobStreamResponse) bool {
+	err := sendJobStreamResponse(stream, sendMu, resp)
+	if err == nil {
+		return true
+	}
+	select {
+	case <-handlerDone:
+		if !zenerr.IsSendOverLimit(err) {
+			s.logger.Debug("Failed to send a job stream response after the stream ended", "clientID", clientID, "err", err)
+			return false
+		}
+	default:
+	}
+	s.logSendError(err, "Failed to send a job stream response", "clientID", clientID)
+	return false
+}
+
+// logSendError logs a failed send on a job stream: at debug level when the
+// client went away or this server stops, as an error otherwise. A message over
+// the send limit is an error on a stopping server too, as no shutdown causes
+// it (see zenerr.IsSendOverLimit). gRPC answers a send to a client that
+// cancelled its stream with Canceled, and one to a client whose connection
+// closed, which is how a worker normally shuts down, with Unavailable. The
+// stream context does not tell: gRPC aborts the stream, cancelling it, on every
+// failed send, a message that does not encode or is too large included.
+func (s *Server) logSendError(err error, msg string, args ...any) {
+	args = append(args, "err", err)
+	stopping := s.ctx != nil && s.ctx.Err() != nil
+	if zenerr.IsSendToGonePeer(err) || (stopping && !zenerr.IsSendOverLimit(err)) {
+		s.logger.Debug(msg, args...)
+		return
+	}
+	s.logger.Error(msg, args...)
+}
+
+// sendJobStreamHeaders sends the headers of a job stream. Unlike Send,
+// SendHeader does not convert the transport's errors: to a client that
+// cancelled its stream and closed its connection, it fails with the raw
+// "transport is closing", which is no status. In grpc-go v1.85.0 that is the
+// only such error, so an error which is no status is taken as Unavailable.
+func sendJobStreamHeaders(stream grpc.ServerStream) error {
+	err := stream.SendHeader(metadata.MD{})
+	if err == nil {
+		return nil
+	}
+	if _, isStatus := status.FromError(err); isStatus {
+		return err
+	}
+	return status.Error(codes.Unavailable, err.Error())
 }
 
 func unknownRequestError(req any) *proto.JobStreamResponse {

@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"net/url"
 	"path"
@@ -22,7 +21,6 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/go-chi/chi/v5"
 	"github.com/oapi-codegen/runtime"
-	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
 // Defines values for EvaluatedDecisionDecisionType.
@@ -82,6 +80,24 @@ func (e EventSubscriptionState) Valid() bool {
 	case EventSubscriptionStateTerminating:
 		return true
 	case EventSubscriptionStateWithdrawn:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for JobListenerEventType.
+const (
+	JobListenerEventTypeEnd   JobListenerEventType = "end"
+	JobListenerEventTypeStart JobListenerEventType = "start"
+)
+
+// Valid indicates whether the value is a known member of the JobListenerEventType enum.
+func (e JobListenerEventType) Valid() bool {
+	switch e {
+	case JobListenerEventTypeEnd:
+		return true
+	case JobListenerEventTypeStart:
 		return true
 	default:
 		return false
@@ -591,7 +607,7 @@ func (e GetIncidentsParamsState) Valid() bool {
 
 // DecisionInstanceDetail defines model for DecisionInstanceDetail.
 type DecisionInstanceDetail struct {
-	// DecisionOutput Final output of the requested decision
+	// DecisionOutput Final output of the requested decision, any JSON value including null
 	DecisionOutput           *json.RawMessage    `json:"decisionOutput,omitempty"`
 	DmnResourceDefinitionKey int64               `json:"dmnResourceDefinitionKey"`
 	EvaluatedAt              time.Time           `json:"evaluatedAt"`
@@ -769,7 +785,7 @@ type EvaluatedInput struct {
 	InputId         *string `json:"inputId,omitempty"`
 	InputName       *string `json:"inputName,omitempty"`
 
-	// InputValue The evaluated input value (any type)
+	// InputValue The evaluated input value, any JSON value including null
 	InputValue interface{} `json:"inputValue,omitempty"`
 }
 
@@ -778,7 +794,7 @@ type EvaluatedOutput struct {
 	OutputId   *string `json:"outputId,omitempty"`
 	OutputName *string `json:"outputName,omitempty"`
 
-	// OutputValue The output value (any type)
+	// OutputValue The output value, any JSON value including null
 	OutputValue interface{} `json:"outputValue,omitempty"`
 }
 
@@ -811,10 +827,13 @@ type FlowElementHistoryPage struct {
 
 // Incident defines model for Incident.
 type Incident struct {
-	CreatedAt          time.Time  `json:"createdAt"`
-	ElementId          string     `json:"elementId"`
-	ElementInstanceKey int64      `json:"elementInstanceKey"`
-	ExecutionToken     int64      `json:"executionToken"`
+	CreatedAt          time.Time `json:"createdAt"`
+	ElementId          string    `json:"elementId"`
+	ElementInstanceKey int64     `json:"elementInstanceKey"`
+	ExecutionToken     int64     `json:"executionToken"`
+
+	// JobKey The job the incident was created for; absent for incidents without a job.
+	JobKey             *int64     `json:"jobKey,omitempty"`
 	Key                int64      `json:"key"`
 	Message            string     `json:"message"`
 	ProcessInstanceKey int64      `json:"processInstanceKey"`
@@ -853,23 +872,77 @@ type InstanceCounts struct {
 // Job defines model for Job.
 type Job struct {
 	// Assignee Assignee (user assigned to this job)
-	Assignee           *string   `json:"assignee,omitempty"`
-	CreatedAt          time.Time `json:"createdAt"`
-	ElementId          string    `json:"elementId"`
-	ElementInstanceKey int64     `json:"elementInstanceKey"`
+	Assignee *string `json:"assignee,omitempty"`
+
+	// Attempts Failures without an error code since the job was created or its last incident was resolved.
+	Attempts  *int32    `json:"attempts,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+
+	// DeliveryToken Token of the latest delivery of the job over the job stream, raised with every delivery; `0` while it was never handed out. For inspection, the read may lag behind; a worker takes the token of its failure from its delivery.
+	DeliveryToken      *int64 `json:"deliveryToken,omitempty"`
+	ElementId          string `json:"elementId"`
+	ElementInstanceKey int64  `json:"elementInstanceKey"`
+
+	// ElementType BPMN element type of the element the job belongs to. The job of an execution listener carries the type of the listener's element, such as `START_EVENT` or `SERVICE_TASK`; `listenerEventType` tells it from the element's own job.
+	ElementType string `json:"elementType"`
 
 	// InputVariables Variables provided to the job at creation/activation time (from BPMN input mappings)
 	InputVariables map[string]interface{} `json:"inputVariables"`
 	Key            int64                  `json:"key"`
 
+	// LastFailureMessage Message of the latest failure without an error code.
+	LastFailureMessage *string `json:"lastFailureMessage,omitempty"`
+
+	// ListenerEventType The event type of the execution listener whose job this is: `start` before the element's own work, `end` after it. Absent for the job of an element.
+	ListenerEventType *JobListenerEventType `json:"listenerEventType,omitempty"`
+
 	// OutputVariables Output variables set on job completion or failure (full output before mapping)
 	OutputVariables    *map[string]interface{} `json:"outputVariables,omitempty"`
 	ProcessInstanceKey int64                   `json:"processInstanceKey"`
 
-	// Retries Remaining retries
-	Retries *int     `json:"retries,omitempty"`
-	State   JobState `json:"state"`
-	Type    string   `json:"type"`
+	// Retries Attempts left: failures without an error code the job may still report; the one which leaves none creates an incident.
+	Retries *int32 `json:"retries,omitempty"`
+
+	// RetryAt Before this moment an `active` job is not handed out, because it waits out a retry backoff. A job which ended during its backoff keeps the value.
+	RetryAt *time.Time `json:"retryAt,omitempty"`
+
+	// RetryBackoff Backoff policy of the task definition, fixed when the job was created (`PT10S,PT1M`); absent means `jobs.defaultRetryBackoff` applies.
+	RetryBackoff *string  `json:"retryBackoff,omitempty"`
+	State        JobState `json:"state"`
+
+	// TaskHeaders Static key/value task headers configured on the BPMN element (zenbpm:taskHeaders)
+	TaskHeaders *map[string]string `json:"taskHeaders,omitempty"`
+
+	// Type Configurable worker-routing type
+	Type string `json:"type"`
+}
+
+// JobListenerEventType The event type of the execution listener whose job this is: `start` before the element's own work, `end` after it. Absent for the job of an element.
+type JobListenerEventType string
+
+// JobFailure defines model for JobFailure.
+type JobFailure struct {
+	// Attempt 1-based number of the failure within the job's series of attempts.
+	Attempt  int32     `json:"attempt"`
+	FailedAt time.Time `json:"failedAt"`
+
+	// IncidentKey The incident this failure created because it exhausted the retries.
+	IncidentKey        *int64 `json:"incidentKey,omitempty"`
+	JobKey             int64  `json:"jobKey"`
+	Key                int64  `json:"key"`
+	Message            string `json:"message"`
+	ProcessInstanceKey int64  `json:"processInstanceKey"`
+
+	// RetryAt When the job was handed out again; absent when that was at once or this failure exhausted the retries.
+	RetryAt *time.Time `json:"retryAt,omitempty"`
+}
+
+// JobFailurePage defines model for JobFailurePage.
+type JobFailurePage struct {
+	// Embedded fields due to inline allOf schema
+	Items []JobFailure `json:"items"`
+	// Embedded struct due to allOf(#/components/schemas/PageMetadata)
+	PageMetadata `yaml:",inline"`
 }
 
 // JobPage defines model for JobPage.
@@ -1002,12 +1075,17 @@ type ProcessDefinitionDetail struct {
 
 // ProcessDefinitionSimple defines model for ProcessDefinitionSimple.
 type ProcessDefinitionSimple struct {
-	BpmnProcessId string `json:"bpmnProcessId"`
+	// ArchivedAt When the process definition was archived (`POST /process-definitions/{processDefinitionKey}/archive`); absent while it is not. No new process instance starts from an archived process definition.
+	ArchivedAt    *time.Time `json:"archivedAt,omitempty"`
+	BpmnProcessId string     `json:"bpmnProcessId"`
 
 	// BpmnProcessName Process name from BPMN
 	BpmnProcessName *string `json:"bpmnProcessName,omitempty"`
 	Key             int64   `json:"key"`
 	Version         int     `json:"version"`
+
+	// VersionTag Optional process version tag from `zenbpm:versionTag`
+	VersionTag *string `json:"versionTag,omitempty"`
 }
 
 // ProcessDefinitionStatistics defines model for ProcessDefinitionStatistics.
@@ -1077,6 +1155,8 @@ type ProcessInstancesSimple struct {
 	ProcessType              ProcessInstanceProcessType `json:"processType"`
 	State                    ProcessInstanceState       `json:"state"`
 	Variables                map[string]interface{}     `json:"variables"`
+	Version                  int                        `json:"version"`
+	VersionTag               *string                    `json:"versionTag,omitempty"`
 }
 
 // StartElementInstanceData defines model for StartElementInstanceData.
@@ -1119,6 +1199,9 @@ type MethodNotAllowed = Error
 // PayloadTooLarge defines model for PayloadTooLarge.
 type PayloadTooLarge = Error
 
+// ServiceUnavailable defines model for ServiceUnavailable.
+type ServiceUnavailable = Error
+
 // UnsupportedMediaType defines model for UnsupportedMediaType.
 type UnsupportedMediaType = Error
 
@@ -1160,10 +1243,10 @@ type GetDecisionInstancesParams struct {
 	// Size Number of items per page (max 100)
 	Size *int32 `form:"size,omitempty" json:"size,omitempty"`
 
-	// SortBy Sort field
+	// SortBy Sort field. When omitted, the latest evaluation comes first.
 	SortBy *GetDecisionInstancesParamsSortBy `form:"sortBy,omitempty" json:"sortBy,omitempty"`
 
-	// SortOrder Sort direction
+	// SortOrder Sort direction of `sortBy`; `desc` when omitted. Ignored without `sortBy`.
 	SortOrder *GetDecisionInstancesParamsSortOrder `form:"sortOrder,omitempty" json:"sortOrder,omitempty"`
 }
 
@@ -1184,10 +1267,10 @@ type GetDmnResourceDefinitionsParams struct {
 	// OnlyLatest If true, returns only the latest version of each DMN resource definition grouped by dmnResourceDefinitionId
 	OnlyLatest *bool `form:"onlyLatest,omitempty" json:"onlyLatest,omitempty"`
 
-	// SortBy Sort field
+	// SortBy Sort field. When omitted, the definitions are sorted by `dmnResourceDefinitionId` ascending and, within one, by `version` descending.
 	SortBy *GetDmnResourceDefinitionsParamsSortBy `form:"sortBy,omitempty" json:"sortBy,omitempty"`
 
-	// SortOrder Sort direction
+	// SortOrder Sort direction of `sortBy`; `desc` when omitted. Ignored without `sortBy`.
 	SortOrder *GetDmnResourceDefinitionsParamsSortOrder `form:"sortOrder,omitempty" json:"sortOrder,omitempty"`
 
 	// DmnResourceDefinitionId Filter by DMN resource definition ID to get all versions
@@ -1205,6 +1288,15 @@ type GetDmnResourceDefinitionsParamsSortBy string
 
 // GetDmnResourceDefinitionsParamsSortOrder defines parameters for GetDmnResourceDefinitions.
 type GetDmnResourceDefinitionsParamsSortOrder string
+
+// ResolveIncidentJSONBody defines parameters for ResolveIncident.
+type ResolveIncidentJSONBody struct {
+	// Retries Retries the job the incident leaves waiting has from now on, at most `jobs.maxRetries`. Absent, the resolution restores them from the task definition, unless retries were set for the job since its last series ended.
+	Retries *int32 `json:"retries,omitempty"`
+
+	// RetryAt When that job is handed out next; only together with `retries`. Absent, or in the past, means at once; later than now plus `jobs.maxRetryBackoff` is refused.
+	RetryAt *time.Time `json:"retryAt,omitempty"`
+}
 
 // GetJobsParams defines parameters for GetJobs.
 type GetJobsParams struct {
@@ -1226,10 +1318,10 @@ type GetJobsParams struct {
 	// Size Number of items per page (max 100)
 	Size *int32 `form:"size,omitempty" json:"size,omitempty"`
 
-	// SortBy Sort field
+	// SortBy Sort field. When omitted, the newest key comes first.
 	SortBy *GetJobsParamsSortBy `form:"sortBy,omitempty" json:"sortBy,omitempty"`
 
-	// SortOrder Sort direction
+	// SortOrder Sort direction of `sortBy`; `asc` when omitted. Ignored without `sortBy`.
 	SortOrder *GetJobsParamsSortOrder `form:"sortOrder,omitempty" json:"sortOrder,omitempty"`
 }
 
@@ -1249,11 +1341,56 @@ type CompleteJobJSONBody struct {
 	Variables *map[string]interface{} `json:"variables,omitempty"`
 }
 
+// ExtendJobLockJSONBody defines parameters for ExtendJobLock.
+type ExtendJobLockJSONBody struct {
+	// ClientId The client id of the job stream the job was delivered to.
+	ClientId string `json:"clientId"`
+
+	// DeliveryToken The `delivery_token` of the delivery whose lock to extend. Absent, the lock the client holds on the job is extended, whichever delivery it belongs to.
+	DeliveryToken *int64 `json:"deliveryToken,omitempty"`
+
+	// LockDuration ISO-8601 duration to lock the job for, counted from now. Absent means the subscription's lock duration.
+	LockDuration *string `json:"lockDuration,omitempty"`
+}
+
 // FailJobJSONBody defines parameters for FailJob.
 type FailJobJSONBody struct {
-	// ErrorCode The error code against which an error catch event is matched.
-	ErrorCode *string                 `json:"errorCode,omitempty"`
-	Variables *map[string]interface{} `json:"variables,omitempty"`
+	// ClientId The client id of the job stream the job was delivered to, whose lock the failure releases. Absent, a lock held on the job stands until it lapses.
+	ClientId *string `json:"clientId,omitempty"`
+
+	// DeliveryToken The delivery the failure belongs to - the `delivery_token` of the delivery over the job stream, taken from that delivery. A repeat of a recorded failure changes nothing, a failure of a superseded delivery is refused with `409`, and a token never handed out with `400`. Absent, every failure counts; a worker which never received the job over the stream sends none.
+	DeliveryToken *int64 `json:"deliveryToken,omitempty"`
+
+	// ErrorCode The error code against which an error catch event is matched. Absent or empty, the failure spends one of the job's retries.
+	ErrorCode *string `json:"errorCode,omitempty"`
+
+	// Message Why the job failed. Kept as `lastFailureMessage` on the job and, once the retries are exhausted, part of the incident message.
+	Message *string `json:"message,omitempty"`
+
+	// Retries Retries remaining after this failure. Absent means one less than now; a value above `jobs.maxRetries` is capped. Validated but otherwise ignored with an `errorCode`.
+	Retries *int32 `json:"retries,omitempty"`
+
+	// RetryBackoff ISO-8601 duration (for example `PT10S`) the job waits before it is handed out again. Absent means the `retryBackoff` of the task definition, else `jobs.defaultRetryBackoff`; `PT0S` means at once. Capped by `jobs.maxRetryBackoff`. Validated but otherwise ignored with an `errorCode`.
+	RetryBackoff *string                 `json:"retryBackoff,omitempty"`
+	Variables    *map[string]interface{} `json:"variables,omitempty"`
+}
+
+// GetJobFailuresParams defines parameters for GetJobFailures.
+type GetJobFailuresParams struct {
+	// Page Page number (1-based indexing)
+	Page *int32 `form:"page,omitempty" json:"page,omitempty"`
+
+	// Size Number of items per page (max 1000)
+	Size *int32 `form:"size,omitempty" json:"size,omitempty"`
+}
+
+// UpdateJobRetriesJSONBody defines parameters for UpdateJobRetries.
+type UpdateJobRetriesJSONBody struct {
+	// Retries Retries the job has from now on, at most `jobs.maxRetries`.
+	Retries int32 `json:"retries"`
+
+	// RetryAt When the job is handed out next. Absent, or in the past, means at once; later than now plus `jobs.maxRetryBackoff` is refused.
+	RetryAt *time.Time `json:"retryAt,omitempty"`
 }
 
 // PublishMessageJSONBody defines parameters for PublishMessage.
@@ -1293,13 +1430,13 @@ type GetProcessDefinitionsParams struct {
 	// Size Number of items per page (max 100)
 	Size *int32 `form:"size,omitempty" json:"size,omitempty"`
 
-	// OnlyLatest If true, returns only the latest version of each process definition grouped by bpmnProcessId
+	// OnlyLatest If true, returns only the latest version of each process definition grouped by bpmnProcessId, archived or not (see `archivedAt`)
 	OnlyLatest *bool `form:"onlyLatest,omitempty" json:"onlyLatest,omitempty"`
 
-	// SortBy Sort field
+	// SortBy Sort field. When omitted, the newest key comes first.
 	SortBy *GetProcessDefinitionsParamsSortBy `form:"sortBy,omitempty" json:"sortBy,omitempty"`
 
-	// SortOrder Sort direction
+	// SortOrder Sort direction of `sortBy`; `asc` when omitted. Ignored without `sortBy`.
 	SortOrder *GetProcessDefinitionsParamsSortOrder `form:"sortOrder,omitempty" json:"sortOrder,omitempty"`
 
 	// BpmnProcessId Filter by BPMN process ID to get all versions of a specific process
@@ -1314,12 +1451,6 @@ type GetProcessDefinitionsParamsSortBy string
 
 // GetProcessDefinitionsParamsSortOrder defines parameters for GetProcessDefinitions.
 type GetProcessDefinitionsParamsSortOrder string
-
-// CreateProcessDefinitionMultipartBody defines parameters for CreateProcessDefinition.
-type CreateProcessDefinitionMultipartBody struct {
-	// Resource BPMN process definition file (.bpmn format only, size limited by httpServer.maxRequestBodyBytes, 10 MiB by default)
-	Resource openapi_types.File `json:"resource"`
-}
 
 // GetProcessDefinitionStatisticsParams defines parameters for GetProcessDefinitionStatistics.
 type GetProcessDefinitionStatisticsParams struct {
@@ -1341,10 +1472,10 @@ type GetProcessDefinitionStatisticsParams struct {
 	// Search Search by BPMN process ID or BPMN process name (partial match)
 	Search *string `form:"search,omitempty" json:"search,omitempty"`
 
-	// SortBy Sort field
+	// SortBy Sort field. `incidentCount` sorts by `instanceCounts.withIncident`, the number of process instances with an unresolved incident, not by the number of their incidents. When omitted, the newest key comes first.
 	SortBy *GetProcessDefinitionStatisticsParamsSortBy `form:"sortBy,omitempty" json:"sortBy,omitempty"`
 
-	// SortOrder Sort direction
+	// SortOrder Sort direction of `sortBy`; `asc` when omitted. Ignored without `sortBy`.
 	SortOrder *GetProcessDefinitionStatisticsParamsSortOrder `form:"sortOrder,omitempty" json:"sortOrder,omitempty"`
 }
 
@@ -1374,10 +1505,10 @@ type GetProcessInstancesParams struct {
 	// BpmnProcessId Filter by BPMN process ID (returns instances across all versions)
 	BpmnProcessId *string `form:"bpmnProcessId,omitempty" json:"bpmnProcessId,omitempty"`
 
-	// SortBy Sort field (applies globally across partitions)
+	// SortBy Sort field (applies globally across partitions). When omitted, the latest created instance comes first.
 	SortBy *GetProcessInstancesParamsSortBy `form:"sortBy,omitempty" json:"sortBy,omitempty"`
 
-	// SortOrder Sort direction
+	// SortOrder Sort direction of `sortBy`; `desc` when omitted. Ignored without `sortBy`.
 	SortOrder *GetProcessInstancesParamsSortOrder `form:"sortOrder,omitempty" json:"sortOrder,omitempty"`
 
 	// CreatedFrom Filter - created after this date
@@ -1427,10 +1558,10 @@ type GetChildProcessInstancesParams struct {
 	// Size Number of items per page
 	Size *int32 `form:"size,omitempty" json:"size,omitempty"`
 
-	// SortBy Sort field (applies globally across partitions)
+	// SortBy Sort field (applies globally across partitions). When omitted, the latest created instance comes first.
 	SortBy *GetChildProcessInstancesParamsSortBy `form:"sortBy,omitempty" json:"sortBy,omitempty"`
 
-	// SortOrder Sort direction
+	// SortOrder Sort direction of `sortBy`; `desc` when omitted. Ignored without `sortBy`.
 	SortOrder *GetChildProcessInstancesParamsSortOrder `form:"sortOrder,omitempty" json:"sortOrder,omitempty"`
 
 	// State Filter by state
@@ -1448,22 +1579,28 @@ type GetChildProcessInstancesParamsState string
 
 // GetProcessInstanceErrorSubscriptionsParams defines parameters for GetProcessInstanceErrorSubscriptions.
 type GetProcessInstanceErrorSubscriptionsParams struct {
-	Page  *int32                  `form:"page,omitempty" json:"page,omitempty"`
-	Size  *int32                  `form:"size,omitempty" json:"size,omitempty"`
+	Page *int32 `form:"page,omitempty" json:"page,omitempty"`
+	Size *int32 `form:"size,omitempty" json:"size,omitempty"`
+
+	// State Filter by state (omit to list subscriptions in every state)
 	State *EventSubscriptionState `form:"state,omitempty" json:"state,omitempty"`
 }
 
 // GetProcessInstanceMessageSubscriptionsParams defines parameters for GetProcessInstanceMessageSubscriptions.
 type GetProcessInstanceMessageSubscriptionsParams struct {
-	Page  *int32                  `form:"page,omitempty" json:"page,omitempty"`
-	Size  *int32                  `form:"size,omitempty" json:"size,omitempty"`
+	Page *int32 `form:"page,omitempty" json:"page,omitempty"`
+	Size *int32 `form:"size,omitempty" json:"size,omitempty"`
+
+	// State Filter by state (omit to list subscriptions in every state)
 	State *EventSubscriptionState `form:"state,omitempty" json:"state,omitempty"`
 }
 
 // GetProcessInstanceTimerSubscriptionsParams defines parameters for GetProcessInstanceTimerSubscriptions.
 type GetProcessInstanceTimerSubscriptionsParams struct {
-	Page  *int32                  `form:"page,omitempty" json:"page,omitempty"`
-	Size  *int32                  `form:"size,omitempty" json:"size,omitempty"`
+	Page *int32 `form:"page,omitempty" json:"page,omitempty"`
+	Size *int32 `form:"size,omitempty" json:"size,omitempty"`
+
+	// State Filter by state (omit to list subscriptions in every state)
 	State *EventSubscriptionState `form:"state,omitempty" json:"state,omitempty"`
 }
 
@@ -1473,10 +1610,12 @@ type GetHistoryParams struct {
 	Page *int32 `form:"page,omitempty" json:"page,omitempty"`
 
 	// Size Number of items per page (max 1000)
-	Size   *int32                  `form:"size,omitempty" json:"size,omitempty"`
+	Size *int32 `form:"size,omitempty" json:"size,omitempty"`
+
+	// SortBy Sort field. When omitted, the latest created element comes first.
 	SortBy *GetHistoryParamsSortBy `form:"sortBy,omitempty" json:"sortBy,omitempty"`
 
-	// SortOrder Sort direction
+	// SortOrder Sort direction of `sortBy`; `asc` when omitted. Ignored without `sortBy`.
 	SortOrder *GetHistoryParamsSortOrder `form:"sortOrder,omitempty" json:"sortOrder,omitempty"`
 }
 
@@ -1518,14 +1657,23 @@ type UpdateProcessInstanceVariablesJSONBody struct {
 // EvaluateDecisionJSONRequestBody defines body for EvaluateDecision for application/json ContentType.
 type EvaluateDecisionJSONRequestBody EvaluateDecisionJSONBody
 
+// ResolveIncidentJSONRequestBody defines body for ResolveIncident for application/json ContentType.
+type ResolveIncidentJSONRequestBody ResolveIncidentJSONBody
+
 // AssignJobJSONRequestBody defines body for AssignJob for application/json ContentType.
 type AssignJobJSONRequestBody AssignJobJSONBody
 
 // CompleteJobJSONRequestBody defines body for CompleteJob for application/json ContentType.
 type CompleteJobJSONRequestBody CompleteJobJSONBody
 
+// ExtendJobLockJSONRequestBody defines body for ExtendJobLock for application/json ContentType.
+type ExtendJobLockJSONRequestBody ExtendJobLockJSONBody
+
 // FailJobJSONRequestBody defines body for FailJob for application/json ContentType.
 type FailJobJSONRequestBody FailJobJSONBody
+
+// UpdateJobRetriesJSONRequestBody defines body for UpdateJobRetries for application/json ContentType.
+type UpdateJobRetriesJSONRequestBody UpdateJobRetriesJSONBody
 
 // PublishMessageJSONRequestBody defines body for PublishMessage for application/json ContentType.
 type PublishMessageJSONRequestBody PublishMessageJSONBody
@@ -1535,9 +1683,6 @@ type ModifyProcessInstanceJSONRequestBody ModifyProcessInstanceJSONBody
 
 // StartProcessInstanceOnElementsJSONRequestBody defines body for StartProcessInstanceOnElements for application/json ContentType.
 type StartProcessInstanceOnElementsJSONRequestBody StartProcessInstanceOnElementsJSONBody
-
-// CreateProcessDefinitionMultipartRequestBody defines body for CreateProcessDefinition for multipart/form-data ContentType.
-type CreateProcessDefinitionMultipartRequestBody CreateProcessDefinitionMultipartBody
 
 // CreateProcessInstanceJSONRequestBody defines body for CreateProcessInstance for application/json ContentType.
 type CreateProcessInstanceJSONRequestBody CreateProcessInstanceJSONBody
@@ -1580,9 +1725,18 @@ type ServerInterface interface {
 	// Complete a job
 	// (POST /jobs/{jobKey}/complete)
 	CompleteJob(w http.ResponseWriter, r *http.Request, jobKey int64)
+	// Extend the lock of a job delivered over the gRPC job stream
+	// (POST /jobs/{jobKey}/extend-lock)
+	ExtendJobLock(w http.ResponseWriter, r *http.Request, jobKey int64)
 	// Fail a job
 	// (POST /jobs/{jobKey}/fail)
 	FailJob(w http.ResponseWriter, r *http.Request, jobKey int64)
+	// List the failures of a job
+	// (GET /jobs/{jobKey}/failures)
+	GetJobFailures(w http.ResponseWriter, r *http.Request, jobKey int64, params GetJobFailuresParams)
+	// Set the remaining retries of a job
+	// (POST /jobs/{jobKey}/retries)
+	UpdateJobRetries(w http.ResponseWriter, r *http.Request, jobKey int64)
 	// Publish a message
 	// (POST /messages)
 	PublishMessage(w http.ResponseWriter, r *http.Request)
@@ -1601,9 +1755,15 @@ type ServerInterface interface {
 	// Get process definition statistics
 	// (GET /process-definitions/statistics)
 	GetProcessDefinitionStatistics(w http.ResponseWriter, r *http.Request, params GetProcessDefinitionStatisticsParams)
+	// Delete process
+	// (DELETE /process-definitions/{processDefinitionKey})
+	DeleteProcessDefinition(w http.ResponseWriter, r *http.Request, processDefinitionKey int64)
 	// Get process definition
 	// (GET /process-definitions/{processDefinitionKey})
 	GetProcessDefinition(w http.ResponseWriter, r *http.Request, processDefinitionKey int64)
+	// Archive process
+	// (POST /process-definitions/{processDefinitionKey}/archive)
+	ArchiveProcessDefinition(w http.ResponseWriter, r *http.Request, processDefinitionKey int64)
 	// Get running and incident counts per BPMN element
 	// (GET /process-definitions/{processDefinitionKey}/statistics)
 	GetProcessDefinitionElementStatistics(w http.ResponseWriter, r *http.Request, processDefinitionKey int64)
@@ -1727,9 +1887,27 @@ func (_ Unimplemented) CompleteJob(w http.ResponseWriter, r *http.Request, jobKe
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// Extend the lock of a job delivered over the gRPC job stream
+// (POST /jobs/{jobKey}/extend-lock)
+func (_ Unimplemented) ExtendJobLock(w http.ResponseWriter, r *http.Request, jobKey int64) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // Fail a job
 // (POST /jobs/{jobKey}/fail)
 func (_ Unimplemented) FailJob(w http.ResponseWriter, r *http.Request, jobKey int64) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// List the failures of a job
+// (GET /jobs/{jobKey}/failures)
+func (_ Unimplemented) GetJobFailures(w http.ResponseWriter, r *http.Request, jobKey int64, params GetJobFailuresParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// Set the remaining retries of a job
+// (POST /jobs/{jobKey}/retries)
+func (_ Unimplemented) UpdateJobRetries(w http.ResponseWriter, r *http.Request, jobKey int64) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -1769,9 +1947,21 @@ func (_ Unimplemented) GetProcessDefinitionStatistics(w http.ResponseWriter, r *
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// Delete process
+// (DELETE /process-definitions/{processDefinitionKey})
+func (_ Unimplemented) DeleteProcessDefinition(w http.ResponseWriter, r *http.Request, processDefinitionKey int64) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // Get process definition
 // (GET /process-definitions/{processDefinitionKey})
 func (_ Unimplemented) GetProcessDefinition(w http.ResponseWriter, r *http.Request, processDefinitionKey int64) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// Archive process
+// (POST /process-definitions/{processDefinitionKey}/archive)
+func (_ Unimplemented) ArchiveProcessDefinition(w http.ResponseWriter, r *http.Request, processDefinitionKey int64) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -2467,6 +2657,32 @@ func (siw *ServerInterfaceWrapper) CompleteJob(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
+// ExtendJobLock operation middleware
+func (siw *ServerInterfaceWrapper) ExtendJobLock(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "jobKey" -------------
+	var jobKey int64
+
+	err = runtime.BindStyledParameterWithOptions("simple", "jobKey", chi.URLParam(r, "jobKey"), &jobKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "int64"})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "jobKey", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ExtendJobLock(w, r, jobKey)
+	}))
+
+	for i := len(siw.HandlerMiddlewares) - 1; i >= 0; i-- {
+		handler = siw.HandlerMiddlewares[i](handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // FailJob operation middleware
 func (siw *ServerInterfaceWrapper) FailJob(w http.ResponseWriter, r *http.Request) {
 
@@ -2484,6 +2700,87 @@ func (siw *ServerInterfaceWrapper) FailJob(w http.ResponseWriter, r *http.Reques
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.FailJob(w, r, jobKey)
+	}))
+
+	for i := len(siw.HandlerMiddlewares) - 1; i >= 0; i-- {
+		handler = siw.HandlerMiddlewares[i](handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetJobFailures operation middleware
+func (siw *ServerInterfaceWrapper) GetJobFailures(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "jobKey" -------------
+	var jobKey int64
+
+	err = runtime.BindStyledParameterWithOptions("simple", "jobKey", chi.URLParam(r, "jobKey"), &jobKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "int64"})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "jobKey", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetJobFailuresParams
+
+	// ------------- Optional query parameter "page" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "page", r.URL.Query(), &params.Page, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "page"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "page", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "size" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "size", r.URL.Query(), &params.Size, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "size"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "size", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetJobFailures(w, r, jobKey, params)
+	}))
+
+	for i := len(siw.HandlerMiddlewares) - 1; i >= 0; i-- {
+		handler = siw.HandlerMiddlewares[i](handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateJobRetries operation middleware
+func (siw *ServerInterfaceWrapper) UpdateJobRetries(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "jobKey" -------------
+	var jobKey int64
+
+	err = runtime.BindStyledParameterWithOptions("simple", "jobKey", chi.URLParam(r, "jobKey"), &jobKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "int64"})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "jobKey", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateJobRetries(w, r, jobKey)
 	}))
 
 	for i := len(siw.HandlerMiddlewares) - 1; i >= 0; i-- {
@@ -2784,6 +3081,32 @@ func (siw *ServerInterfaceWrapper) GetProcessDefinitionStatistics(w http.Respons
 	handler.ServeHTTP(w, r)
 }
 
+// DeleteProcessDefinition operation middleware
+func (siw *ServerInterfaceWrapper) DeleteProcessDefinition(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "processDefinitionKey" -------------
+	var processDefinitionKey int64
+
+	err = runtime.BindStyledParameterWithOptions("simple", "processDefinitionKey", chi.URLParam(r, "processDefinitionKey"), &processDefinitionKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "int64"})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "processDefinitionKey", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteProcessDefinition(w, r, processDefinitionKey)
+	}))
+
+	for i := len(siw.HandlerMiddlewares) - 1; i >= 0; i-- {
+		handler = siw.HandlerMiddlewares[i](handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetProcessDefinition operation middleware
 func (siw *ServerInterfaceWrapper) GetProcessDefinition(w http.ResponseWriter, r *http.Request) {
 
@@ -2801,6 +3124,32 @@ func (siw *ServerInterfaceWrapper) GetProcessDefinition(w http.ResponseWriter, r
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetProcessDefinition(w, r, processDefinitionKey)
+	}))
+
+	for i := len(siw.HandlerMiddlewares) - 1; i >= 0; i-- {
+		handler = siw.HandlerMiddlewares[i](handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ArchiveProcessDefinition operation middleware
+func (siw *ServerInterfaceWrapper) ArchiveProcessDefinition(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "processDefinitionKey" -------------
+	var processDefinitionKey int64
+
+	err = runtime.BindStyledParameterWithOptions("simple", "processDefinitionKey", chi.URLParam(r, "processDefinitionKey"), &processDefinitionKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "int64"})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "processDefinitionKey", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ArchiveProcessDefinition(w, r, processDefinitionKey)
 	}))
 
 	for i := len(siw.HandlerMiddlewares) - 1; i >= 0; i-- {
@@ -3879,7 +4228,16 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Post(options.BaseURL+"/jobs/{jobKey}/complete", wrapper.CompleteJob)
 	})
 	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/jobs/{jobKey}/extend-lock", wrapper.ExtendJobLock)
+	})
+	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/jobs/{jobKey}/fail", wrapper.FailJob)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/jobs/{jobKey}/failures", wrapper.GetJobFailures)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/jobs/{jobKey}/retries", wrapper.UpdateJobRetries)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/messages", wrapper.PublishMessage)
@@ -3900,7 +4258,13 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Get(options.BaseURL+"/process-definitions/statistics", wrapper.GetProcessDefinitionStatistics)
 	})
 	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/process-definitions/{processDefinitionKey}", wrapper.DeleteProcessDefinition)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/process-definitions/{processDefinitionKey}", wrapper.GetProcessDefinition)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/process-definitions/{processDefinitionKey}/archive", wrapper.ArchiveProcessDefinition)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/process-definitions/{processDefinitionKey}/statistics", wrapper.GetProcessDefinitionElementStatistics)
@@ -3967,6 +4331,8 @@ type MethodNotAllowedJSONResponse struct {
 }
 
 type PayloadTooLargeJSONResponse Error
+
+type ServiceUnavailableJSONResponse Error
 
 type UnsupportedMediaTypeJSONResponse Error
 
@@ -4096,6 +4462,20 @@ func (response EvaluateDecision502JSONResponse) VisitEvaluateDecisionResponse(w 
 	return err
 }
 
+type EvaluateDecision503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response EvaluateDecision503JSONResponse) VisitEvaluateDecisionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetDecisionInstancesRequestObject struct {
 	Params GetDecisionInstancesParams
 }
@@ -4173,6 +4553,20 @@ func (response GetDecisionInstances502JSONResponse) VisitGetDecisionInstancesRes
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDecisionInstances503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetDecisionInstances503JSONResponse) VisitGetDecisionInstancesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -4258,6 +4652,20 @@ func (response GetDecisionInstance502JSONResponse) VisitGetDecisionInstanceRespo
 	return err
 }
 
+type GetDecisionInstance503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetDecisionInstance503JSONResponse) VisitGetDecisionInstanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetDmnResourceDefinitionsRequestObject struct {
 	Params GetDmnResourceDefinitionsParams
 }
@@ -4335,6 +4743,20 @@ func (response GetDmnResourceDefinitions502JSONResponse) VisitGetDmnResourceDefi
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDmnResourceDefinitions503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetDmnResourceDefinitions503JSONResponse) VisitGetDmnResourceDefinitionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -4468,6 +4890,20 @@ func (response CreateDmnResourceDefinition502JSONResponse) VisitCreateDmnResourc
 	return err
 }
 
+type CreateDmnResourceDefinition503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response CreateDmnResourceDefinition503JSONResponse) VisitCreateDmnResourceDefinitionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetDmnResourceDefinitionRequestObject struct {
 	DmnResourceDefinitionKey int64 `json:"dmnResourceDefinitionKey"`
 }
@@ -4563,8 +4999,23 @@ func (response GetDmnResourceDefinition502JSONResponse) VisitGetDmnResourceDefin
 	return err
 }
 
+type GetDmnResourceDefinition503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetDmnResourceDefinition503JSONResponse) VisitGetDmnResourceDefinitionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ResolveIncidentRequestObject struct {
 	IncidentKey int64 `json:"incidentKey"`
+	Body        *ResolveIncidentJSONRequestBody
 }
 
 type ResolveIncidentResponseObject interface {
@@ -4624,6 +5075,50 @@ func (response ResolveIncident405JSONResponse) VisitResolveIncidentResponse(w ht
 	return err
 }
 
+type ResolveIncident409JSONResponse Error
+
+func (response ResolveIncident409JSONResponse) VisitResolveIncidentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResolveIncident413JSONResponse struct{ PayloadTooLargeJSONResponse }
+
+func (response ResolveIncident413JSONResponse) VisitResolveIncidentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResolveIncident415JSONResponse struct {
+	UnsupportedMediaTypeJSONResponse
+}
+
+func (response ResolveIncident415JSONResponse) VisitResolveIncidentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(415)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ResolveIncident500JSONResponse Error
 
 func (response ResolveIncident500JSONResponse) VisitResolveIncidentResponse(w http.ResponseWriter) error {
@@ -4648,6 +5143,20 @@ func (response ResolveIncident502JSONResponse) VisitResolveIncidentResponse(w ht
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResolveIncident503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response ResolveIncident503JSONResponse) VisitResolveIncidentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -4733,6 +5242,20 @@ func (response GetJobs502JSONResponse) VisitGetJobsResponse(w http.ResponseWrite
 	return err
 }
 
+type GetJobs503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetJobs503JSONResponse) VisitGetJobsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetJobRequestObject struct {
 	JobKey int64 `json:"jobKey"`
 }
@@ -4810,6 +5333,20 @@ func (response GetJob502JSONResponse) VisitGetJobResponse(w http.ResponseWriter)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetJob503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetJob503JSONResponse) VisitGetJobResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -4934,6 +5471,20 @@ func (response AssignJob502JSONResponse) VisitAssignJobResponse(w http.ResponseW
 	return err
 }
 
+type AssignJob503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response AssignJob503JSONResponse) VisitAssignJobResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CompleteJobRequestObject struct {
 	JobKey int64 `json:"jobKey"`
 	Body   *CompleteJobJSONRequestBody
@@ -4996,6 +5547,20 @@ func (response CompleteJob405JSONResponse) VisitCompleteJobResponse(w http.Respo
 	return err
 }
 
+type CompleteJob409JSONResponse Error
+
+func (response CompleteJob409JSONResponse) VisitCompleteJobResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CompleteJob413JSONResponse struct{ PayloadTooLargeJSONResponse }
 
 func (response CompleteJob413JSONResponse) VisitCompleteJobResponse(w http.ResponseWriter) error {
@@ -5050,6 +5615,177 @@ func (response CompleteJob502JSONResponse) VisitCompleteJobResponse(w http.Respo
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CompleteJob503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response CompleteJob503JSONResponse) VisitCompleteJobResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExtendJobLockRequestObject struct {
+	JobKey int64 `json:"jobKey"`
+	Body   *ExtendJobLockJSONRequestBody
+}
+
+type ExtendJobLockResponseObject interface {
+	VisitExtendJobLockResponse(w http.ResponseWriter) error
+}
+
+type ExtendJobLock200JSONResponse struct {
+	// LockUntil When the extended lock lapses, on the clock of the partition leader.
+	LockUntil time.Time `json:"lockUntil"`
+}
+
+func (response ExtendJobLock200JSONResponse) VisitExtendJobLockResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExtendJobLock400JSONResponse Error
+
+func (response ExtendJobLock400JSONResponse) VisitExtendJobLockResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExtendJobLock404JSONResponse Error
+
+func (response ExtendJobLock404JSONResponse) VisitExtendJobLockResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExtendJobLock405JSONResponse struct{ MethodNotAllowedJSONResponse }
+
+func (response ExtendJobLock405JSONResponse) VisitExtendJobLockResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.Allow != nil {
+		w.Header().Set("Allow", fmt.Sprint(*response.Headers.Allow))
+	}
+	w.WriteHeader(405)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExtendJobLock409JSONResponse Error
+
+func (response ExtendJobLock409JSONResponse) VisitExtendJobLockResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExtendJobLock413JSONResponse struct{ PayloadTooLargeJSONResponse }
+
+func (response ExtendJobLock413JSONResponse) VisitExtendJobLockResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExtendJobLock415JSONResponse struct {
+	UnsupportedMediaTypeJSONResponse
+}
+
+func (response ExtendJobLock415JSONResponse) VisitExtendJobLockResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(415)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExtendJobLock500JSONResponse Error
+
+func (response ExtendJobLock500JSONResponse) VisitExtendJobLockResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExtendJobLock502JSONResponse Error
+
+func (response ExtendJobLock502JSONResponse) VisitExtendJobLockResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExtendJobLock503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response ExtendJobLock503JSONResponse) VisitExtendJobLockResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -5116,6 +5852,20 @@ func (response FailJob405JSONResponse) VisitFailJobResponse(w http.ResponseWrite
 	return err
 }
 
+type FailJob409JSONResponse Error
+
+func (response FailJob409JSONResponse) VisitFailJobResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type FailJob413JSONResponse struct{ PayloadTooLargeJSONResponse }
 
 func (response FailJob413JSONResponse) VisitFailJobResponse(w http.ResponseWriter) error {
@@ -5170,6 +5920,278 @@ func (response FailJob502JSONResponse) VisitFailJobResponse(w http.ResponseWrite
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type FailJob503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response FailJob503JSONResponse) VisitFailJobResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetJobFailuresRequestObject struct {
+	JobKey int64 `json:"jobKey"`
+	Params GetJobFailuresParams
+}
+
+type GetJobFailuresResponseObject interface {
+	VisitGetJobFailuresResponse(w http.ResponseWriter) error
+}
+
+type GetJobFailures200JSONResponse JobFailurePage
+
+func (response GetJobFailures200JSONResponse) VisitGetJobFailuresResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetJobFailures400JSONResponse Error
+
+func (response GetJobFailures400JSONResponse) VisitGetJobFailuresResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetJobFailures404JSONResponse Error
+
+func (response GetJobFailures404JSONResponse) VisitGetJobFailuresResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetJobFailures405JSONResponse struct{ MethodNotAllowedJSONResponse }
+
+func (response GetJobFailures405JSONResponse) VisitGetJobFailuresResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.Allow != nil {
+		w.Header().Set("Allow", fmt.Sprint(*response.Headers.Allow))
+	}
+	w.WriteHeader(405)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetJobFailures500JSONResponse Error
+
+func (response GetJobFailures500JSONResponse) VisitGetJobFailuresResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetJobFailures502JSONResponse Error
+
+func (response GetJobFailures502JSONResponse) VisitGetJobFailuresResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetJobFailures503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetJobFailures503JSONResponse) VisitGetJobFailuresResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateJobRetriesRequestObject struct {
+	JobKey int64 `json:"jobKey"`
+	Body   *UpdateJobRetriesJSONRequestBody
+}
+
+type UpdateJobRetriesResponseObject interface {
+	VisitUpdateJobRetriesResponse(w http.ResponseWriter) error
+}
+
+type UpdateJobRetries204Response struct {
+}
+
+func (response UpdateJobRetries204Response) VisitUpdateJobRetriesResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type UpdateJobRetries400JSONResponse Error
+
+func (response UpdateJobRetries400JSONResponse) VisitUpdateJobRetriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateJobRetries404JSONResponse Error
+
+func (response UpdateJobRetries404JSONResponse) VisitUpdateJobRetriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateJobRetries405JSONResponse struct{ MethodNotAllowedJSONResponse }
+
+func (response UpdateJobRetries405JSONResponse) VisitUpdateJobRetriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.Allow != nil {
+		w.Header().Set("Allow", fmt.Sprint(*response.Headers.Allow))
+	}
+	w.WriteHeader(405)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateJobRetries409JSONResponse Error
+
+func (response UpdateJobRetries409JSONResponse) VisitUpdateJobRetriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateJobRetries413JSONResponse struct{ PayloadTooLargeJSONResponse }
+
+func (response UpdateJobRetries413JSONResponse) VisitUpdateJobRetriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateJobRetries415JSONResponse struct {
+	UnsupportedMediaTypeJSONResponse
+}
+
+func (response UpdateJobRetries415JSONResponse) VisitUpdateJobRetriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(415)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateJobRetries500JSONResponse Error
+
+func (response UpdateJobRetries500JSONResponse) VisitUpdateJobRetriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateJobRetries502JSONResponse Error
+
+func (response UpdateJobRetries502JSONResponse) VisitUpdateJobRetriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateJobRetries503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response UpdateJobRetries503JSONResponse) VisitUpdateJobRetriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -5289,6 +6311,20 @@ func (response PublishMessage502JSONResponse) VisitPublishMessageResponse(w http
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PublishMessage503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response PublishMessage503JSONResponse) VisitPublishMessageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -5421,6 +6457,20 @@ func (response ModifyProcessInstance502JSONResponse) VisitModifyProcessInstanceR
 	return err
 }
 
+type ModifyProcessInstance503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response ModifyProcessInstance503JSONResponse) VisitModifyProcessInstanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type StartProcessInstanceOnElementsRequestObject struct {
 	Body *StartProcessInstanceOnElementsJSONRequestBody
 }
@@ -5488,6 +6538,20 @@ func (response StartProcessInstanceOnElements405JSONResponse) VisitStartProcessI
 	return err
 }
 
+type StartProcessInstanceOnElements409JSONResponse Error
+
+func (response StartProcessInstanceOnElements409JSONResponse) VisitStartProcessInstanceOnElementsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type StartProcessInstanceOnElements413JSONResponse struct{ PayloadTooLargeJSONResponse }
 
 func (response StartProcessInstanceOnElements413JSONResponse) VisitStartProcessInstanceOnElementsResponse(w http.ResponseWriter) error {
@@ -5542,6 +6606,20 @@ func (response StartProcessInstanceOnElements502JSONResponse) VisitStartProcessI
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartProcessInstanceOnElements503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response StartProcessInstanceOnElements503JSONResponse) VisitStartProcessInstanceOnElementsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -5613,8 +6691,22 @@ func (response GetProcessDefinitions500JSONResponse) VisitGetProcessDefinitionsR
 	return err
 }
 
+type GetProcessDefinitions503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetProcessDefinitions503JSONResponse) VisitGetProcessDefinitionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CreateProcessDefinitionRequestObject struct {
-	Body *multipart.Reader
+	Body io.Reader
 }
 
 type CreateProcessDefinitionResponseObject interface {
@@ -5684,6 +6776,20 @@ func (response CreateProcessDefinition405JSONResponse) VisitCreateProcessDefinit
 	return err
 }
 
+type CreateProcessDefinition409JSONResponse Error
+
+func (response CreateProcessDefinition409JSONResponse) VisitCreateProcessDefinitionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CreateProcessDefinition413JSONResponse struct{ PayloadTooLargeJSONResponse }
 
 func (response CreateProcessDefinition413JSONResponse) VisitCreateProcessDefinitionResponse(w http.ResponseWriter) error {
@@ -5738,6 +6844,20 @@ func (response CreateProcessDefinition502JSONResponse) VisitCreateProcessDefinit
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateProcessDefinition503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response CreateProcessDefinition503JSONResponse) VisitCreateProcessDefinitionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -5823,6 +6943,137 @@ func (response GetProcessDefinitionStatistics502JSONResponse) VisitGetProcessDef
 	return err
 }
 
+type GetProcessDefinitionStatistics503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetProcessDefinitionStatistics503JSONResponse) VisitGetProcessDefinitionStatisticsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteProcessDefinitionRequestObject struct {
+	ProcessDefinitionKey int64 `json:"processDefinitionKey"`
+}
+
+type DeleteProcessDefinitionResponseObject interface {
+	VisitDeleteProcessDefinitionResponse(w http.ResponseWriter) error
+}
+
+type DeleteProcessDefinition204Response struct {
+}
+
+func (response DeleteProcessDefinition204Response) VisitDeleteProcessDefinitionResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteProcessDefinition400JSONResponse Error
+
+func (response DeleteProcessDefinition400JSONResponse) VisitDeleteProcessDefinitionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteProcessDefinition404JSONResponse Error
+
+func (response DeleteProcessDefinition404JSONResponse) VisitDeleteProcessDefinitionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteProcessDefinition405JSONResponse struct{ MethodNotAllowedJSONResponse }
+
+func (response DeleteProcessDefinition405JSONResponse) VisitDeleteProcessDefinitionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.Allow != nil {
+		w.Header().Set("Allow", fmt.Sprint(*response.Headers.Allow))
+	}
+	w.WriteHeader(405)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteProcessDefinition409JSONResponse Error
+
+func (response DeleteProcessDefinition409JSONResponse) VisitDeleteProcessDefinitionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteProcessDefinition500JSONResponse Error
+
+func (response DeleteProcessDefinition500JSONResponse) VisitDeleteProcessDefinitionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteProcessDefinition502JSONResponse Error
+
+func (response DeleteProcessDefinition502JSONResponse) VisitDeleteProcessDefinitionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteProcessDefinition503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response DeleteProcessDefinition503JSONResponse) VisitDeleteProcessDefinitionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetProcessDefinitionRequestObject struct {
 	ProcessDefinitionKey int64 `json:"processDefinitionKey"`
 }
@@ -5900,6 +7151,123 @@ func (response GetProcessDefinition500JSONResponse) VisitGetProcessDefinitionRes
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProcessDefinition503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetProcessDefinition503JSONResponse) VisitGetProcessDefinitionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ArchiveProcessDefinitionRequestObject struct {
+	ProcessDefinitionKey int64 `json:"processDefinitionKey"`
+}
+
+type ArchiveProcessDefinitionResponseObject interface {
+	VisitArchiveProcessDefinitionResponse(w http.ResponseWriter) error
+}
+
+type ArchiveProcessDefinition204Response struct {
+}
+
+func (response ArchiveProcessDefinition204Response) VisitArchiveProcessDefinitionResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type ArchiveProcessDefinition400JSONResponse Error
+
+func (response ArchiveProcessDefinition400JSONResponse) VisitArchiveProcessDefinitionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ArchiveProcessDefinition404JSONResponse Error
+
+func (response ArchiveProcessDefinition404JSONResponse) VisitArchiveProcessDefinitionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ArchiveProcessDefinition405JSONResponse struct{ MethodNotAllowedJSONResponse }
+
+func (response ArchiveProcessDefinition405JSONResponse) VisitArchiveProcessDefinitionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.Allow != nil {
+		w.Header().Set("Allow", fmt.Sprint(*response.Headers.Allow))
+	}
+	w.WriteHeader(405)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ArchiveProcessDefinition500JSONResponse Error
+
+func (response ArchiveProcessDefinition500JSONResponse) VisitArchiveProcessDefinitionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ArchiveProcessDefinition502JSONResponse Error
+
+func (response ArchiveProcessDefinition502JSONResponse) VisitArchiveProcessDefinitionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ArchiveProcessDefinition503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response ArchiveProcessDefinition503JSONResponse) VisitArchiveProcessDefinitionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -5999,6 +7367,20 @@ func (response GetProcessDefinitionElementStatistics502JSONResponse) VisitGetPro
 	return err
 }
 
+type GetProcessDefinitionElementStatistics503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetProcessDefinitionElementStatistics503JSONResponse) VisitGetProcessDefinitionElementStatisticsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetProcessInstancesRequestObject struct {
 	Params GetProcessInstancesParams
 }
@@ -6080,6 +7462,20 @@ func (response GetProcessInstances502JSONResponse) VisitGetProcessInstancesRespo
 	return err
 }
 
+type GetProcessInstances503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetProcessInstances503JSONResponse) VisitGetProcessInstancesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CreateProcessInstanceRequestObject struct {
 	Body *CreateProcessInstanceJSONRequestBody
 }
@@ -6147,6 +7543,20 @@ func (response CreateProcessInstance405JSONResponse) VisitCreateProcessInstanceR
 	return err
 }
 
+type CreateProcessInstance409JSONResponse Error
+
+func (response CreateProcessInstance409JSONResponse) VisitCreateProcessInstanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CreateProcessInstance413JSONResponse struct{ PayloadTooLargeJSONResponse }
 
 func (response CreateProcessInstance413JSONResponse) VisitCreateProcessInstanceResponse(w http.ResponseWriter) error {
@@ -6201,6 +7611,20 @@ func (response CreateProcessInstance502JSONResponse) VisitCreateProcessInstanceR
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateProcessInstance503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response CreateProcessInstance503JSONResponse) VisitCreateProcessInstanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -6282,6 +7706,20 @@ func (response GetProcessInstance502JSONResponse) VisitGetProcessInstanceRespons
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProcessInstance503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetProcessInstance503JSONResponse) VisitGetProcessInstanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -6389,6 +7827,20 @@ func (response CancelProcessInstance502JSONResponse) VisitCancelProcessInstanceR
 	return err
 }
 
+type CancelProcessInstance503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response CancelProcessInstance503JSONResponse) VisitCancelProcessInstanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetChildProcessInstancesRequestObject struct {
 	ProcessInstanceKey int64 `json:"processInstanceKey"`
 	Params             GetChildProcessInstancesParams
@@ -6467,6 +7919,20 @@ func (response GetChildProcessInstances502JSONResponse) VisitGetChildProcessInst
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetChildProcessInstances503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetChildProcessInstances503JSONResponse) VisitGetChildProcessInstancesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -6553,6 +8019,20 @@ func (response GetProcessInstanceErrorSubscriptions502JSONResponse) VisitGetProc
 	return err
 }
 
+type GetProcessInstanceErrorSubscriptions503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetProcessInstanceErrorSubscriptions503JSONResponse) VisitGetProcessInstanceErrorSubscriptionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetProcessInstanceMessageSubscriptionsRequestObject struct {
 	ProcessInstanceKey int64 `json:"processInstanceKey"`
 	Params             GetProcessInstanceMessageSubscriptionsParams
@@ -6631,6 +8111,20 @@ func (response GetProcessInstanceMessageSubscriptions502JSONResponse) VisitGetPr
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProcessInstanceMessageSubscriptions503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetProcessInstanceMessageSubscriptions503JSONResponse) VisitGetProcessInstanceMessageSubscriptionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -6717,6 +8211,20 @@ func (response GetProcessInstanceTimerSubscriptions502JSONResponse) VisitGetProc
 	return err
 }
 
+type GetProcessInstanceTimerSubscriptions503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetProcessInstanceTimerSubscriptions503JSONResponse) VisitGetProcessInstanceTimerSubscriptionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetHistoryRequestObject struct {
 	ProcessInstanceKey int64 `json:"processInstanceKey"`
 	Params             GetHistoryParams
@@ -6795,6 +8303,20 @@ func (response GetHistory502JSONResponse) VisitGetHistoryResponse(w http.Respons
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetHistory503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetHistory503JSONResponse) VisitGetHistoryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -6881,6 +8403,20 @@ func (response GetIncidents502JSONResponse) VisitGetIncidentsResponse(w http.Res
 	return err
 }
 
+type GetIncidents503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetIncidents503JSONResponse) VisitGetIncidentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetProcessInstanceJobsRequestObject struct {
 	ProcessInstanceKey int64 `json:"processInstanceKey"`
 	Params             GetProcessInstanceJobsParams
@@ -6959,6 +8495,20 @@ func (response GetProcessInstanceJobs502JSONResponse) VisitGetProcessInstanceJob
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProcessInstanceJobs503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetProcessInstanceJobs503JSONResponse) VisitGetProcessInstanceJobsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -7054,6 +8604,20 @@ func (response GetProcessInstanceElementStatistics502JSONResponse) VisitGetProce
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProcessInstanceElementStatistics503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response GetProcessInstanceElementStatistics503JSONResponse) VisitGetProcessInstanceElementStatisticsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -7192,6 +8756,20 @@ func (response UpdateProcessInstanceVariables502JSONResponse) VisitUpdateProcess
 	return err
 }
 
+type UpdateProcessInstanceVariables503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response UpdateProcessInstanceVariables503JSONResponse) VisitUpdateProcessInstanceVariablesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type DeleteProcessInstanceVariableRequestObject struct {
 	ProcessInstanceKey int64  `json:"processInstanceKey"`
 	VariableName       string `json:"variableName"`
@@ -7292,6 +8870,20 @@ func (response DeleteProcessInstanceVariable502JSONResponse) VisitDeleteProcessI
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteProcessInstanceVariable503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response DeleteProcessInstanceVariable503JSONResponse) VisitDeleteProcessInstanceVariableResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -7425,9 +9017,18 @@ type StrictServerInterface interface {
 	// Complete a job
 	// (POST /jobs/{jobKey}/complete)
 	CompleteJob(ctx context.Context, request CompleteJobRequestObject) (CompleteJobResponseObject, error)
+	// Extend the lock of a job delivered over the gRPC job stream
+	// (POST /jobs/{jobKey}/extend-lock)
+	ExtendJobLock(ctx context.Context, request ExtendJobLockRequestObject) (ExtendJobLockResponseObject, error)
 	// Fail a job
 	// (POST /jobs/{jobKey}/fail)
 	FailJob(ctx context.Context, request FailJobRequestObject) (FailJobResponseObject, error)
+	// List the failures of a job
+	// (GET /jobs/{jobKey}/failures)
+	GetJobFailures(ctx context.Context, request GetJobFailuresRequestObject) (GetJobFailuresResponseObject, error)
+	// Set the remaining retries of a job
+	// (POST /jobs/{jobKey}/retries)
+	UpdateJobRetries(ctx context.Context, request UpdateJobRetriesRequestObject) (UpdateJobRetriesResponseObject, error)
 	// Publish a message
 	// (POST /messages)
 	PublishMessage(ctx context.Context, request PublishMessageRequestObject) (PublishMessageResponseObject, error)
@@ -7446,9 +9047,15 @@ type StrictServerInterface interface {
 	// Get process definition statistics
 	// (GET /process-definitions/statistics)
 	GetProcessDefinitionStatistics(ctx context.Context, request GetProcessDefinitionStatisticsRequestObject) (GetProcessDefinitionStatisticsResponseObject, error)
+	// Delete process
+	// (DELETE /process-definitions/{processDefinitionKey})
+	DeleteProcessDefinition(ctx context.Context, request DeleteProcessDefinitionRequestObject) (DeleteProcessDefinitionResponseObject, error)
 	// Get process definition
 	// (GET /process-definitions/{processDefinitionKey})
 	GetProcessDefinition(ctx context.Context, request GetProcessDefinitionRequestObject) (GetProcessDefinitionResponseObject, error)
+	// Archive process
+	// (POST /process-definitions/{processDefinitionKey}/archive)
+	ArchiveProcessDefinition(ctx context.Context, request ArchiveProcessDefinitionRequestObject) (ArchiveProcessDefinitionResponseObject, error)
 	// Get running and incident counts per BPMN element
 	// (GET /process-definitions/{processDefinitionKey}/statistics)
 	GetProcessDefinitionElementStatistics(ctx context.Context, request GetProcessDefinitionElementStatisticsRequestObject) (GetProcessDefinitionElementStatisticsResponseObject, error)
@@ -7700,6 +9307,16 @@ func (sh *strictHandler) ResolveIncident(w http.ResponseWriter, r *http.Request,
 
 	request.IncidentKey = incidentKey
 
+	var body ResolveIncidentJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+			return
+		}
+	} else {
+		request.Body = &body
+	}
+
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
 		return sh.ssi.ResolveIncident(ctx, request.(ResolveIncidentRequestObject))
 	}
@@ -7838,6 +9455,39 @@ func (sh *strictHandler) CompleteJob(w http.ResponseWriter, r *http.Request, job
 	}
 }
 
+// ExtendJobLock operation middleware
+func (sh *strictHandler) ExtendJobLock(w http.ResponseWriter, r *http.Request, jobKey int64) {
+	var request ExtendJobLockRequestObject
+
+	request.JobKey = jobKey
+
+	var body ExtendJobLockJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ExtendJobLock(ctx, request.(ExtendJobLockRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ExtendJobLock")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ExtendJobLockResponseObject); ok {
+		if err := validResponse.VisitExtendJobLockResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // FailJob operation middleware
 func (sh *strictHandler) FailJob(w http.ResponseWriter, r *http.Request, jobKey int64) {
 	var request FailJobRequestObject
@@ -7864,6 +9514,66 @@ func (sh *strictHandler) FailJob(w http.ResponseWriter, r *http.Request, jobKey 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(FailJobResponseObject); ok {
 		if err := validResponse.VisitFailJobResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetJobFailures operation middleware
+func (sh *strictHandler) GetJobFailures(w http.ResponseWriter, r *http.Request, jobKey int64, params GetJobFailuresParams) {
+	var request GetJobFailuresRequestObject
+
+	request.JobKey = jobKey
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetJobFailures(ctx, request.(GetJobFailuresRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetJobFailures")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetJobFailuresResponseObject); ok {
+		if err := validResponse.VisitGetJobFailuresResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdateJobRetries operation middleware
+func (sh *strictHandler) UpdateJobRetries(w http.ResponseWriter, r *http.Request, jobKey int64) {
+	var request UpdateJobRetriesRequestObject
+
+	request.JobKey = jobKey
+
+	var body UpdateJobRetriesJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.UpdateJobRetries(ctx, request.(UpdateJobRetriesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateJobRetries")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UpdateJobRetriesResponseObject); ok {
+		if err := validResponse.VisitUpdateJobRetriesResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -7994,12 +9704,7 @@ func (sh *strictHandler) GetProcessDefinitions(w http.ResponseWriter, r *http.Re
 func (sh *strictHandler) CreateProcessDefinition(w http.ResponseWriter, r *http.Request) {
 	var request CreateProcessDefinitionRequestObject
 
-	if reader, err := r.MultipartReader(); err != nil {
-		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode multipart body: %w", err))
-		return
-	} else {
-		request.Body = reader
-	}
+	request.Body = r.Body
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
 		return sh.ssi.CreateProcessDefinition(ctx, request.(CreateProcessDefinitionRequestObject))
@@ -8047,6 +9752,32 @@ func (sh *strictHandler) GetProcessDefinitionStatistics(w http.ResponseWriter, r
 	}
 }
 
+// DeleteProcessDefinition operation middleware
+func (sh *strictHandler) DeleteProcessDefinition(w http.ResponseWriter, r *http.Request, processDefinitionKey int64) {
+	var request DeleteProcessDefinitionRequestObject
+
+	request.ProcessDefinitionKey = processDefinitionKey
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DeleteProcessDefinition(ctx, request.(DeleteProcessDefinitionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteProcessDefinition")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteProcessDefinitionResponseObject); ok {
+		if err := validResponse.VisitDeleteProcessDefinitionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // GetProcessDefinition operation middleware
 func (sh *strictHandler) GetProcessDefinition(w http.ResponseWriter, r *http.Request, processDefinitionKey int64) {
 	var request GetProcessDefinitionRequestObject
@@ -8066,6 +9797,32 @@ func (sh *strictHandler) GetProcessDefinition(w http.ResponseWriter, r *http.Req
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetProcessDefinitionResponseObject); ok {
 		if err := validResponse.VisitGetProcessDefinitionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ArchiveProcessDefinition operation middleware
+func (sh *strictHandler) ArchiveProcessDefinition(w http.ResponseWriter, r *http.Request, processDefinitionKey int64) {
+	var request ArchiveProcessDefinitionRequestObject
+
+	request.ProcessDefinitionKey = processDefinitionKey
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ArchiveProcessDefinition(ctx, request.(ArchiveProcessDefinitionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ArchiveProcessDefinition")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ArchiveProcessDefinitionResponseObject); ok {
+		if err := validResponse.VisitArchiveProcessDefinitionResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -8540,161 +10297,288 @@ func (sh *strictHandler) TestStopPprofServer(w http.ResponseWriter, r *http.Requ
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"U2jJ0H8TiHn4/vD/AQAA//8=",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

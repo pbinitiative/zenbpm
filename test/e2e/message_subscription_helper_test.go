@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
@@ -72,4 +73,13 @@ func getProcessInstanceMessageSubscriptions(t testing.TB, processInstanceKey int
 		return nil, fmt.Errorf("message subscription response is nil: %s", response.Status())
 	}
 	return response.JSON200.Items, nil
+}
+
+// assertMessageNotCorrelated asserts that no subscription is left to consume a message.
+func assertMessageNotCorrelated(t testing.TB, messageName string, correlationKey string) {
+	t.Helper()
+
+	response, err := publishMessageWithResponse(t, messageName, correlationKey, nil)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusNotFound, response.StatusCode(), "message %s with correlation key %s should not be correlated: %s", messageName, correlationKey, string(response.Body))
 }

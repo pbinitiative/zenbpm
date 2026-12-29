@@ -19,8 +19,18 @@ type Querier interface {
 	// otherwise prefer). See TestHotPathIndexes.
 	CountActiveSubProcessInstances(ctx context.Context, arg CountActiveSubProcessInstancesParams) (int64, error)
 	CountFlowElementInstances(ctx context.Context, processInstanceKey int64) (int64, error)
+	// Counted apart from the page: a page beyond the last one has no row to carry a window count.
+	CountJobFailures(ctx context.Context, jobKey int64) (int64, error)
 	CountWaitingJobs(ctx context.Context) (int64, error)
+	DeleteElementScope(ctx context.Context, key int64) error
 	DeleteFlowElementInstance(ctx context.Context, keys []int64) error
+	// The foreign keys refuse the delete while an instance, a timer or a message
+	// subscription of the definition is left.
+	DeleteProcessDefinition(ctx context.Context, key int64) error
+	// Forgets the deletion of the process definition, before a definition put back
+	// or imported by a restore is stored under its key again, which the trigger
+	// process_definition_not_deleted refuses otherwise.
+	DeleteProcessDefinitionDeletion(ctx context.Context, key int64) error
 	DeleteProcessDefinitionsMessageSubscriptionPointers(ctx context.Context, processdefinitionkeys []int64) error
 	// Deletes only definition-level rows (type 3 == runtime.MessageSubscriptionTypeDefinition).
 	// See pkg/bpmn/runtime/types.go for the discriminator constants.
@@ -28,18 +38,25 @@ type Querier interface {
 	DeleteProcessDefinitionsTimers(ctx context.Context, processdefinitionkeys []int64) error
 	DeleteProcessInstances(ctx context.Context, keys []int64) error
 	DeleteProcessInstancesDecisionInstances(ctx context.Context, keys []sql.NullInt64) error
+	DeleteProcessInstancesElementScopes(ctx context.Context, keys []int64) error
 	DeleteProcessInstancesErrorSubscriptions(ctx context.Context, keys []int64) error
 	DeleteProcessInstancesIncidents(ctx context.Context, keys []int64) error
+	DeleteProcessInstancesJobFailures(ctx context.Context, keys []int64) error
 	DeleteProcessInstancesJobs(ctx context.Context, keys []int64) error
 	DeleteProcessInstancesMessageSubscriptions(ctx context.Context, keys []sql.NullInt64) error
 	DeleteProcessInstancesTimers(ctx context.Context, processinstancekeys []sql.NullInt64) error
 	DeleteProcessInstancesTokens(ctx context.Context, keys []int64) error
 	FindActiveInstances(ctx context.Context) ([]int64, error)
-	FindActiveJobsByType(ctx context.Context, type_ string) ([]Job, error)
+	FindActiveJobsByType(ctx context.Context, arg FindActiveJobsByTypeParams) ([]Job, error)
 	FindActiveProcessInstancesByDefinitionKeyAndStartElementId(ctx context.Context, arg FindActiveProcessInstancesByDefinitionKeyAndStartElementIdParams) ([]ProcessInstance, error)
 	FindAllDmnResourceDefinitions(ctx context.Context, arg FindAllDmnResourceDefinitionsParams) ([]FindAllDmnResourceDefinitionsRow, error)
 	FindAllJobs(ctx context.Context, arg FindAllJobsParams) ([]Job, error)
 	FindAllProcessDefinitions(ctx context.Context) ([]ProcessDefinition, error)
+	// Root instances (process_type 1: not started by a call activity, a sub process
+	// or a multi instance activity) of the definition which a cancellation ends:
+	// active ones, failed ones, which an unresolved incident holds, and ready ones,
+	// which started but have not run yet; by key after @after_key.
+	FindCancellableRootProcessInstanceKeysByDefinitionKey(ctx context.Context, arg FindCancellableRootProcessInstanceKeysByDefinitionKeyParams) ([]int64, error)
 	FindChildProcessInstancesPage(ctx context.Context, arg FindChildProcessInstancesPageParams) ([]FindChildProcessInstancesPageRow, error)
 	FindDecisionDefinitionByIdAndDmnResourceDefinitionKey(ctx context.Context, arg FindDecisionDefinitionByIdAndDmnResourceDefinitionKeyParams) (DecisionDefinition, error)
 	FindDecisionDefinitionsById(ctx context.Context, decisionID string) ([]DecisionDefinition, error)
@@ -51,6 +68,7 @@ type Querier interface {
 	FindDefinitionMessageSubscription(ctx context.Context, arg FindDefinitionMessageSubscriptionParams) (MessageSubscription, error)
 	FindDmnResourceDefinitionByKey(ctx context.Context, key int64) (DmnResourceDefinition, error)
 	FindDmnResourceDefinitionsById(ctx context.Context, dmnResourceDefinitionID string) ([]DmnResourceDefinition, error)
+	FindElementScope(ctx context.Context, key int64) (ElementScope, error)
 	FindElementTimers(ctx context.Context, arg FindElementTimersParams) ([]Timer, error)
 	FindFlowElementInstances(ctx context.Context, arg FindFlowElementInstancesParams) ([]FindFlowElementInstancesRow, error)
 	// Pinned to idx_process_instance_cleanup so SQLite uses the partial range index on
@@ -65,6 +83,8 @@ type Querier interface {
 	FindIncidentsPageByProcessInstanceKey(ctx context.Context, arg FindIncidentsPageByProcessInstanceKeyParams) ([]FindIncidentsPageByProcessInstanceKeyRow, error)
 	FindJobByJobKey(ctx context.Context, key int64) (Job, error)
 	FindJobByKey(ctx context.Context, key int64) (Job, error)
+	FindJobFailuresByJobKey(ctx context.Context, jobKey int64) ([]JobFailure, error)
+	FindJobFailuresPage(ctx context.Context, arg FindJobFailuresPageParams) ([]JobFailure, error)
 	// force sqlc to keep sort param
 	// workaround for sqlc does not replace params in order by
 	FindJobs(ctx context.Context, arg FindJobsParams) ([]FindJobsRow, error)
@@ -72,11 +92,17 @@ type Querier interface {
 	FindLatestDecisionDefinitionByIdAndDmnResourceDefinitionId(ctx context.Context, arg FindLatestDecisionDefinitionByIdAndDmnResourceDefinitionIdParams) (DecisionDefinition, error)
 	FindLatestDecisionDefinitionByIdAndVersionTag(ctx context.Context, arg FindLatestDecisionDefinitionByIdAndVersionTagParams) (DecisionDefinition, error)
 	FindLatestDmnResourceDefinitionById(ctx context.Context, dmnResourceDefinitionID string) (DmnResourceDefinition, error)
+	// Returns the newest version of the process which is not archived.
 	FindLatestProcessDefinitionById(ctx context.Context, bpmnProcessID string) (ProcessDefinition, error)
+	// Returns the highest-version definition whose version_tag matches the supplied
+	// value exactly. The partial index on (id, version_tag) accelerates this lookup;
+	// the explicit ORDER BY acts as a defensive tiebreaker.
+	FindLatestProcessDefinitionByIdAndVersionTag(ctx context.Context, arg FindLatestProcessDefinitionByIdAndVersionTagParams) (ProcessDefinition, error)
 	// Deterministic tie-break: when multiple subscriptions share (name, correlation_key, state) always resolve
 	// to the lowest key rather than an arbitrary row.
 	FindMessageSubscriptionByNameAndCorrelationKeyAndState(ctx context.Context, arg FindMessageSubscriptionByNameAndCorrelationKeyAndStateParams) (MessageSubscription, error)
 	FindMessageSubscriptionPointer(ctx context.Context, arg FindMessageSubscriptionPointerParams) (MessageSubscriptionPointer, error)
+	FindProcessDefinitionByIdAndVersion(ctx context.Context, arg FindProcessDefinitionByIdAndVersionParams) (ProcessDefinition, error)
 	FindProcessDefinitionByKey(ctx context.Context, key int64) (ProcessDefinition, error)
 	// with_incident_count is the number of process instances that have at least one
 	// directly associated unresolved incident. Each instance is counted once,
@@ -99,6 +125,12 @@ type Querier interface {
 	// Pinned to idx_fk_error_subscription_process_instance_key. See note on
 	// FindProcessInstanceErrorSubscriptions.
 	FindProcessInstanceErrorSubscriptionsPage(ctx context.Context, arg FindProcessInstanceErrorSubscriptionsPageParams) ([]FindProcessInstanceErrorSubscriptionsPageRow, error)
+	// Ordered by key, so that the pages of one instance never overlap and a job keeps its page
+	// while later jobs are created: an element with execution listeners has several jobs, which
+	// a client looks for page by page. The index on process_instance_key yields the rows in that
+	// order, so the order costs no sort as long as the total is counted by a query of its own:
+	// a window function over the page's query would have every job of the instance read and
+	// sorted for each page. See TestHotPathIndexes.
 	FindProcessInstanceJobs(ctx context.Context, arg FindProcessInstanceJobsParams) ([]FindProcessInstanceJobsRow, error)
 	// Pinned to idx_fk_job_process_instance_key. The planner currently picks it correctly, but
 	// pinning here makes the contract explicit and prevents the generic idx_job_execution_token_state
@@ -129,16 +161,18 @@ type Querier interface {
 	FindTokenMessageSubscriptions(ctx context.Context, arg FindTokenMessageSubscriptionsParams) ([]MessageSubscription, error)
 	FindTokenTimers(ctx context.Context, arg FindTokenTimersParams) ([]Timer, error)
 	GetAllTokensForProcessInstance(ctx context.Context, processInstanceKey int64) ([]ExecutionToken, error)
-	GetDmnResourceDefinitionKeyByChecksum(ctx context.Context, dmnChecksum []byte) (int64, error)
 	GetElementStatisticsByProcessDefinitionKey(ctx context.Context, processDefinitionKey int64) ([]GetElementStatisticsByProcessDefinitionKeyRow, error)
 	GetElementStatisticsByProcessInstanceKey(ctx context.Context, processInstanceKey int64) ([]GetElementStatisticsByProcessInstanceKeyRow, error)
 	GetFlowElementInstanceByKey(ctx context.Context, key int64) (FlowElementInstance, error)
 	GetFlowElementInstances(ctx context.Context, arg GetFlowElementInstancesParams) ([]GetFlowElementInstancesRow, error)
+	GetFlowNodeCount(ctx context.Context, processInstanceKey int64) (int64, error)
 	// https://github.com/sqlc-dev/sqlc/issues/2452
 	GetJobsInStateByTokenKey(ctx context.Context, arg GetJobsInStateByTokenKeyParams) ([]Job, error)
 	GetMessageSubscriptionByKey(ctx context.Context, arg GetMessageSubscriptionByKeyParams) (MessageSubscription, error)
 	GetMigrations(ctx context.Context) ([]Migration, error)
 	GetProcessInstance(ctx context.Context, key int64) (ProcessInstance, error)
+	GetRecoverableRunningTokens(ctx context.Context, arg GetRecoverableRunningTokensParams) ([]ExecutionToken, error)
+	GetRunningTokensAfter(ctx context.Context, arg GetRunningTokensAfterParams) ([]ExecutionToken, error)
 	GetTimerByKey(ctx context.Context, timerKey int64) (Timer, error)
 	GetTokens(ctx context.Context, keys []int64) ([]ExecutionToken, error)
 	// Pinned to idx_fk_execution_token_process_instance_key. The newer idx_execution_token_state
@@ -147,22 +181,59 @@ type Querier interface {
 	GetTokensForProcessInstance(ctx context.Context, arg GetTokensForProcessInstanceParams) ([]ExecutionToken, error)
 	GetTokensInState(ctx context.Context, state int64) ([]ExecutionToken, error)
 	GetWaitingJobs(ctx context.Context, arg GetWaitingJobsParams) ([]Job, error)
+	// Whether the job recorded a failure naming the delivery token; idx_job_failure_job_key narrows it to
+	// the failures of the job.
+	HasJobFailureOfDelivery(ctx context.Context, arg HasJobFailureOfDeliveryParams) (int64, error)
+	HasProcessInstancesOfDefinition(ctx context.Context, key int64) (int64, error)
+	IncrementFlowNodeCount(ctx context.Context, processInstanceKey int64) error
+	IsProcessDefinitionDeleted(ctx context.Context, key int64) (int64, error)
+	// Lists the versions of process definitions, ordered by process id and
+	// version, as a deployment observes them. bpmn_process_id restricts the
+	// answer to one process (NULL lists every process), and so does
+	// definition_key, to the process of the definition with that key (NULL
+	// does not restrict it); latest_data (1/0) includes the BPMN bytes of the
+	// latest version of every listed process; latest_and_tagged_only (1/0) keeps
+	// only the latest version of every process and the versions carrying a
+	// version tag.
+	ListProcessDefinitionVersions(ctx context.Context, arg ListProcessDefinitionVersionsParams) ([]ListProcessDefinitionVersionsRow, error)
+	// Raises the delivery token of a job the job manager hands out, provided it still waits for a worker,
+	// is not waiting out a backoff and no other delivery was recorded since it was loaded. No row affected
+	// = do not hand it out. The backoff is checked again as a guard against a change which reaches the job
+	// without announcing itself to the job manager and sets a backoff after the load.
+	RecordJobDelivery(ctx context.Context, arg RecordJobDeliveryParams) (int64, error)
+	ResetProcessInstanceFlowNodeCount(ctx context.Context, processInstanceKey int64) error
 	SaveDecisionDefinition(ctx context.Context, arg SaveDecisionDefinitionParams) error
 	SaveDecisionInstance(ctx context.Context, arg SaveDecisionInstanceParams) error
 	SaveDmnResourceDefinition(ctx context.Context, arg SaveDmnResourceDefinitionParams) error
+	SaveElementScope(ctx context.Context, arg SaveElementScopeParams) error
 	SaveErrorSubscription(ctx context.Context, arg SaveErrorSubscriptionParams) error
 	SaveFlowElementInstance(ctx context.Context, arg SaveFlowElementInstanceParams) error
 	SaveIncident(ctx context.Context, arg SaveIncidentParams) error
+	// retry_backoff is left out of the update on purpose: the policy is fixed when the job is created.
+	// delivery_token is left out as well: only RecordJobDelivery writes it, so that a job the engine read
+	// before a delivery was recorded does not take the token back when it is saved.
+	// kind and listener_event_type are left out as well: what a job belongs to never changes.
 	SaveJob(ctx context.Context, arg SaveJobParams) error
+	SaveJobFailure(ctx context.Context, arg SaveJobFailureParams) error
 	SaveMessageSubscription(ctx context.Context, arg SaveMessageSubscriptionParams) error
 	SaveMessageSubscriptionPointer(ctx context.Context, arg SaveMessageSubscriptionPointerParams) error
 	SaveMigration(ctx context.Context, arg SaveMigrationParams) error
 	SaveProcessDefinition(ctx context.Context, arg SaveProcessDefinitionParams) error
+	// Records the deletion of the process definition; a deletion recorded already
+	// keeps its moment.
+	SaveProcessDefinitionDeletion(ctx context.Context, arg SaveProcessDefinitionDeletionParams) error
 	SaveProcessInstance(ctx context.Context, arg SaveProcessInstanceParams) error
 	SaveTimer(ctx context.Context, arg SaveTimerParams) error
 	SaveToken(ctx context.Context, arg SaveTokenParams) error
 	SetProcessInstanceTTL(ctx context.Context, arg SetProcessInstanceTTLParams) error
 	UpdateOutputFlowElementInstance(ctx context.Context, arg UpdateOutputFlowElementInstanceParams) error
+	// Marks the process definition archived at archived_at (unix millis), or takes
+	// the mark back with NULL.
+	UpdateProcessDefinitionArchivedAt(ctx context.Context, arg UpdateProcessDefinitionArchivedAtParams) error
+	// Takes back the token of a delivery the job manager recorded but never sent, so that the delivery
+	// before it counts again. Only while no other delivery was recorded since; the token was never handed
+	// out, so issuing it again later is harmless.
+	WithdrawJobDelivery(ctx context.Context, arg WithdrawJobDeliveryParams) (int64, error)
 }
 
 var _ Querier = (*Queries)(nil)

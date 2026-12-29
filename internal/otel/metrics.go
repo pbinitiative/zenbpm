@@ -83,8 +83,10 @@ func setupMeterProvider(appName string) (*metric.MeterProvider, error) {
 		return nil, fmt.Errorf("failed to set up prometheus exporter: %w", err)
 	}
 
-	res, err := resource.Merge(resource.Default(), resource.NewWithAttributes(
-		semconv.SchemaURL,
+	// schemaless on purpose: the merged resource takes the schema URL of
+	// resource.Default(), so an SDK upgrade that moves to a newer semconv
+	// schema cannot make the merge fail with a schema URL conflict
+	res, err := resource.Merge(resource.Default(), resource.NewSchemaless(
 		semconv.ServiceName(appName),
 		attribute.String("library.language", "go"),
 	))

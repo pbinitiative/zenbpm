@@ -4,8 +4,12 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
+
+	"github.com/pbinitiative/zenbpm/pkg/bpmn/model/extensions"
 )
 
 func (definitions *TDefinitions) ResolveReferences() error {
@@ -18,6 +22,9 @@ func (definitions *TDefinitions) ResolveReferences() error {
 		return err
 	}
 	if err := validateSubProcessStartEvents(&definitions.Process.TFlowElementsContainer); err != nil {
+		return err
+	}
+	if err := validateCallActivityVersions(&definitions.Process.TFlowElementsContainer); err != nil {
 		return err
 	}
 	// Build per-TFlowElementsContainer subtree indices for O(1) lookup of
@@ -124,6 +131,98 @@ func validateEventBasedGateways(container *TFlowElementsContainer) error {
 	return nil
 }
 
+// ValidateForDeployment refuses what a new deployment must not introduce: a
+// literal retries or retryBackoff attribute which does not parse, so that the
+// mistake is reported to whoever deploys instead of as an incident of the
+// first job. It is deliberately not part of parsing: a definition stored by an
+// engine which did not read these attributes yet must keep loading, or its
+// running instances would be stuck and a corrected version of the process could
+// not be deployed. Such a definition is checked when a job is created. A FEEL
+// expression is only known then as well. A multi-instance completionCondition
+// is refused the same way: the engine does not evaluate it, so an already stored
+// definition runs every iteration as before.
+//
+// Execution listeners are refused the same way where the engine does not run
+// them, and where their type, retries or retryBackoff is not a literal (see
+// TProcess.CheckListeners). A definition stored before is not checked: from
+// this version on, its listeners run where the engine runs listeners (an
+// earlier engine ignored them), and its other ones stay ignored.
+// ValidateListenerPositions covers the listeners the model does not read.
+func (definitions *TDefinitions) ValidateForDeployment() error {
+	if err := validateTaskDefinitions(definitions.Process.internalTasksByID); err != nil {
+		return err
+	}
+	if err := validateExecutionListeners(&definitions.Process); err != nil {
+		return err
+	}
+	return validateMultiInstanceCompletionConditions(definitions.Process.flowNodesByID)
+}
+
+// validateTaskDefinitions is ValidateForDeployment over the indexed tasks. The
+// elements are visited in the order of their ids, so the same model always
+// names the same element.
+func validateTaskDefinitions(tasks map[string]InternalTask) error {
+	for _, id := range slices.Sorted(maps.Keys(tasks)) {
+		taskDefinition := tasks[id].GetTaskDefinition()
+		if err := validateRetryLiterals(taskDefinition.Retries, taskDefinition.RetryBackoff); err != nil {
+			return fmt.Errorf("invalid zenbpm:taskDefinition of element id=%q: %w", id, err)
+		}
+	}
+	return nil
+}
+
+// validateRetryLiterals refuses a retries or retryBackoff literal which does
+// not parse. A blank value takes the engine's default, and an expression is
+// only evaluated when its job is created.
+func validateRetryLiterals(retries string, retryBackoff string) error {
+	if retries = strings.TrimSpace(retries); retries != "" && !extensions.IsExpression(retries) {
+		if _, err := extensions.ParseRetries(retries); err != nil {
+			return err
+		}
+	}
+	if retryBackoff = strings.TrimSpace(retryBackoff); retryBackoff != "" && !extensions.IsExpression(retryBackoff) {
+		if _, err := extensions.ParseRetryBackoff(retryBackoff); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateMultiInstanceCompletionConditions refuses a multi-instance activity
+// whose completionCondition is not blank. The engine always waits for every iteration,
+// so a model relying on the condition to finish early would silently wait for
+// all of them instead. The elements are visited in the order of their ids, so
+// the same model always names the same element.
+func validateMultiInstanceCompletionConditions(flowNodes map[string]FlowNode) error {
+	for _, id := range slices.Sorted(maps.Keys(flowNodes)) {
+		activity, ok := flowNodes[id].(Activity)
+		if !ok || activity.GetMultiInstance() == nil {
+			continue
+		}
+		if strings.TrimSpace(activity.GetMultiInstance().CompletionCondition) != "" {
+			elementName := bpmnElementName(reflect.Indirect(reflect.ValueOf(activity)).Type().Name())
+			return fmt.Errorf("unsupported element configuration: %s id=%q has a multi-instance completionCondition: completion conditions are not supported, every iteration runs to completion",
+				elementName, id)
+		}
+	}
+	return nil
+}
+
+func validateCallActivityVersions(container *TFlowElementsContainer) error {
+	for i := range container.CallActivity {
+		callActivity := &container.CallActivity[i]
+		if _, err := callActivity.CalledElement.ResolveVersion(); err != nil {
+			return fmt.Errorf("call activity %q has %w", callActivity.GetId(), err)
+		}
+	}
+	for i := range container.SubProcess {
+		if err := validateCallActivityVersions(&container.SubProcess[i].TFlowElementsContainer); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func validateSubProcessStartEvents(container *TFlowElementsContainer) error {
 	for i := range container.SubProcess {
 		subProcess := &container.SubProcess[i]
@@ -200,11 +299,13 @@ type resolvableFunc func(refs *map[string]BaseElement) error
 func populateContainerIndex(container *TFlowElementsContainer) {
 	container.flowNodesByID = make(map[string]FlowNode)
 	container.internalTasksByID = make(map[string]InternalTask)
+	container.flowNodeIDCounts = make(map[string]int)
 
 	register := func(id string, node FlowNode) {
 		if id == "" {
 			return
 		}
+		container.flowNodeIDCounts[id]++
 		container.flowNodesByID[id] = node
 		if task, ok := node.(InternalTask); ok {
 			container.internalTasksByID[id] = task
@@ -232,6 +333,9 @@ func populateContainerIndex(container *TFlowElementsContainer) {
 	for i := range container.ReceiveTask {
 		register(container.ReceiveTask[i].GetId(), &container.ReceiveTask[i])
 	}
+	for i := range container.ManualTasks {
+		register(container.ManualTasks[i].GetId(), &container.ManualTasks[i])
+	}
 	for i := range container.ParallelGateway {
 		register(container.ParallelGateway[i].GetId(), &container.ParallelGateway[i])
 	}
@@ -257,6 +361,12 @@ func populateContainerIndex(container *TFlowElementsContainer) {
 		sp := &container.SubProcess[i]
 		register(sp.GetId(), sp)
 	}
+	// boundary events stay out of the index, but count for an id they share
+	for i := range container.BoundaryEvent {
+		if id := container.BoundaryEvent[i].GetId(); id != "" {
+			container.flowNodeIDCounts[id]++
+		}
+	}
 	for i := range container.SubProcess {
 		sp := &container.SubProcess[i]
 		populateContainerIndex(&sp.TFlowElementsContainer)
@@ -269,6 +379,9 @@ func populateContainerIndex(container *TFlowElementsContainer) {
 			if _, exists := container.internalTasksByID[k]; !exists {
 				container.internalTasksByID[k] = v
 			}
+		}
+		for k, n := range sp.flowNodeIDCounts {
+			container.flowNodeIDCounts[k] += n
 		}
 	}
 }
@@ -355,12 +468,13 @@ func makeResolvable(fieldVal reflect.Value, idField reflect.Value) func(refs *ma
 		switch fieldVal.Kind() {
 		case reflect.Slice:
 			var joinErr error
+			// Reset the slice so duplicate resolvables (e.g. when a struct field is
+			// walked both through the outer container and through a sub-process
+			// embedding) do not append the same reference multiple times.
+			fieldVal.Set(reflect.MakeSlice(fieldVal.Type(), 0, idField.Len()))
 			for i := range idField.Len() {
 				id := idField.Index(i)
 				err := singleIDprocessor(fieldVal, id, refs, func(value reflect.Value) error {
-					if fieldVal.IsNil() {
-						fieldVal.Set(reflect.MakeSlice(fieldVal.Type(), 0, idField.Len()))
-					}
 					if value.Type().AssignableTo(fieldVal.Type().Elem()) {
 						fieldVal.Set(reflect.Append(fieldVal, value))
 					} else {

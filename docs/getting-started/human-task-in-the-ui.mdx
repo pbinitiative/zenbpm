@@ -1,0 +1,37 @@
+---
+id: human-task-in-the-ui
+title: Complete a human task in the UI
+sidebar_position: 3
+description: Run a process with a user task in the ZenBPM UI, assign the task and complete it by filling in a form, without writing code.
+---
+
+# Complete a human task in the UI
+
+Many processes have a step that waits for a person: an approval, a review, a form to fill in. This chapter runs such a process in your browser. You assign the task to yourself and complete it by filling in its form.
+
+It continues from [Run your first process in the UI](first-process-in-the-ui.mdx), with the engine and the UI running.
+
+## Step 1: Upload and start {#step-1-upload-and-start}
+
+The process is `approval-process.bpmn`, in the `getting-started/03-orchestrate-human-tasks/` folder of the examples. A request comes in, a person approves it or not, and the process ends.
+
+Open **Processes**, choose **Upload BPMN** and pick the file. Open **Approval Process**, choose **Start Instance**, leave the variables at `{}` and choose **Start**. Then choose **View Instance** on the confirmation.
+
+## Step 2: Find the task {#step-2-find-the-task}
+
+The instance is **Active** and waits in the user task *Approve Request*. A user task waits for a person, not for a worker. The **Jobs** tab lists it as one job.
+
+## Step 3: Assign the task {#step-3-assign}
+
+Open the menu at the end of the job's row and choose **Assign**. Enter a user name, such as your own, as the **Assignee** and choose **Assign**. The row now shows the assignee.
+
+## Step 4: Complete the task with its form {#step-4-complete}
+
+Choose **Complete** in the job's row. This task carries a form, so the UI shows the form: a line of instructions and the checkbox *I approve this request*. Tick it and choose **Complete**.
+
+The instance is now **Completed**. Its **Variables** tab shows `approved`, the decision you made in the form.
+
+## Next {#next}
+
+- [Model a process for ZenBPM](../how-to/model-a-process.mdx): draw a process of your own in the designer and deploy it.
+- [Orchestrate human tasks](orchestrate-human-tasks.mdx): the same process over the REST API, the way a task application of your own lists, assigns and completes tasks.

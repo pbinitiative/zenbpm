@@ -1,0 +1,149 @@
+---
+id: start-process-instances
+title: Start process instances
+sidebar_position: 3
+description: "Start ZenBPM process instances from the UI or from your application, with variables and a business key, on the latest or a chosen version, or at elements of your choice."
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Start process instances
+
+A process instance is one run of a process. Start one from the UI to try a process out, and from your application when a business event calls for it, such as a paid order.
+
+## Before you start
+
+You need a running engine with a process deployed. The examples use `order-shipping` from [Deploy processes and decisions](./deploy-processes-and-decisions.mdx).
+
+## Start from the UI
+
+1. Open **Processes** and open the process.
+2. Choose **Start Instance**.
+3. Enter the variables as JSON, and a business key if you use one, and choose **Start**.
+4. Choose **View Instance** on the confirmation. The diagram marks the element the instance waits in.
+
+## Start from your application
+
+Send the BPMN process ID, the variables the instance starts with, and optionally a business key. The engine starts the latest version of the process:
+
+<Tabs groupId="client">
+<TabItem value="curl" label="cURL" default>
+
+```bash
+curl -X POST http://localhost:8080/v1/process-instances \
+  -H "Content-Type: application/json" \
+  -d '{
+    "bpmnProcessId": "order-shipping",
+    "businessKey": "order-1001",
+    "variables": {
+      "order": {
+        "id": "1001",
+        "items": [{ "sku": "BOOK-42", "quantity": 2 }],
+        "express": true
+      }
+    }
+  }'
+```
+
+</TabItem>
+<TabItem value="java" label="Java">
+
+With the [Java client](../static/client-libraries.mdx), where `processInstanceApi` is `new ProcessInstanceApi(zenbpmClientService.getApiClient())`:
+
+```java
+/** Starts the latest version of a process, with a business key and variables. */
+ProcessInstance startLatest(String bpmnProcessId, String businessKey, Map<String, Object> variables)
+        throws ApiException {
+    return processInstanceApi.createProcessInstance(new CreateProcessInstanceRequest()
+            .bpmnProcessId(bpmnProcessId)
+            .businessKey(businessKey)
+            .variables(variables));
+}
+```
+
+</TabItem>
+<TabItem value="go" label="Go">
+
+With the [Go client](../static/client-libraries.mdx), where `client` comes from `zenclient.NewClientWithResponses("http://localhost:8080/v1")`:
+
+```go
+// startLatest starts the latest version of a process, with a business key and variables.
+func startLatest(ctx context.Context, client *zenclient.ClientWithResponses, bpmnProcessID, businessKey string, variables map[string]any) (*zenclient.ProcessInstance, error) {
+	resp, err := client.CreateProcessInstanceWithResponse(ctx, zenclient.CreateProcessInstanceJSONRequestBody{
+		BpmnProcessId: &bpmnProcessID,
+		BusinessKey:   &businessKey,
+		Variables:     &variables,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if resp.JSON201 == nil {
+		return nil, fmt.Errorf("start refused: %s: %s", resp.Status(), resp.Body)
+	}
+	return resp.JSON201, nil
+}
+```
+
+</TabItem>
+</Tabs>
+
+The complete programs are in [how-to/model-deploy-start](https://github.com/pbinitiative/zenbpm-examples/tree/main/how-to/model-deploy-start).
+
+## Check the result
+
+The engine runs the instance until it has to wait, then answers with `201 Created`. Shortened:
+
+```json
+{
+  "key": 4503599627370501,
+  "bpmnProcessId": "order-shipping",
+  "version": 1,
+  "businessKey": "order-1001",
+  "state": "active",
+  "activeElementInstances": [{ "elementId": "Task_ReserveStock" }]
+}
+```
+
+Keep the `key`: it identifies the instance. This one waits in `Task_ReserveStock` until a worker completes the job there. The engine answers `404 Not Found` when no process with this ID is deployed, and `409 Conflict` when the process is archived.
+
+## Choose what to pass
+
+| Field | Use it to |
+|---|---|
+| `variables` | Hand over the data the process works on, as a JSON object. Expressions in the model read it with paths such as `order.items`. |
+| `businessKey` | Tie the instance to a record of yours, such as an order number, and find it again. The engine doesn't require it to be unique. |
+| `processDefinitionKey` | Start one exact version in place of the latest. Send it instead of `bpmnProcessId`. |
+| `historyTimeToLive` | Limit how long the engine keeps the instance after it ends, such as `30d`. Without it, the engine's [`instanceHistoryTTL`](../reference/configuration.md#persistence-configuration-persistence) applies. |
+
+To find the instances of a business key again:
+
+```bash
+curl "http://localhost:8080/v1/process-instances?businessKey=order-1001"
+```
+
+## Start in the middle of a process
+
+To run only part of a process, for example when its first steps already happened elsewhere, start the instance at elements of your choice. Here the stock is reserved already, so the instance starts at the shipping task:
+
+```bash
+curl -X POST http://localhost:8080/v1/modify/start-process-instance \
+  -H "Content-Type: application/json" \
+  -d '{
+    "processDefinitionKey": 4503599627370498,
+    "startingElementIds": ["Task_ShipExpress"],
+    "variables": {
+      "order": { "id": "1001", "express": true },
+      "reservationId": "R-1001"
+    }
+  }'
+```
+
+- Name the version by its key and the elements by their IDs, which the designer shows under **General**.
+- Nothing before these elements runs, so pass the variables they need.
+
+## Related
+
+- [Business key](../reference/bpmn/bpmn-engine.md#business-key) in the BPMN engine reference
+- [Message events](../reference/bpmn/supported-elements/events/message-events.md) and [Timer events](../reference/bpmn/supported-elements/events/timer-events.md): instances that start without a request of yours
+- [First BPMN process](../getting-started/first-bpmn-process.mdx): a worker that completes the job the instance waits for

@@ -43,7 +43,7 @@ Then open http://localhost:9000. To build ZenBPM from source instead, follow the
 
 ## Where to start
 
-- **New to ZenBPM:** [Getting Started](category/getting-started/) runs the engine, deploys a first process with a worker in Go or Java, and drives a human task. [BPM concepts](explanation/bpm-concepts.md) explains BPMN, processes, tokens, jobs and workers.
+- **New to ZenBPM:** [Getting Started](category/getting-started/) runs the engine and takes a first process and a human task through it: first in the web UI without code, then over the API with a worker in Go or Java. The [how-to guides](category/how-to-guides/) cover single tasks, such as modeling and deploying a process. [BPM concepts](explanation/bpm-concepts.md) explains BPMN, processes, tokens, jobs and workers.
 - **Coming from Camunda:** [ZenBPM vs Camunda 8](pathname:///compare/camunda-8) and [ZenBPM vs Camunda 7 and its forks](pathname:///compare/camunda-7) show what carries over and what changes. The [terminology mapping](explanation/bpm-concepts.md#terminology-mapping) translates the terms, and [supported elements](reference/bpmn/supported-elements/index.mdx) lists the BPMN elements ZenBPM runs.
 - **Running it in production:** the [configuration](reference/configuration.md), [cluster](reference/cluster.md), [storage](reference/storage.md) and [observability](reference/observability.md) references cover settings, clustering, backup and restore, and monitoring.
 

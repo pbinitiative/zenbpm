@@ -1,0 +1,91 @@
+---
+id: model-a-process
+title: Model a process for ZenBPM
+sidebar_position: 1
+description: "Model a runnable BPMN process in the ZenBPM designer or in Camunda Modeler: set the process ID, give service tasks a job type, map their data, put conditions on gateways, and deploy."
+---
+
+# Model a process for ZenBPM
+
+You model a process in the designer of the ZenBPM UI. Its properties panel has a field for everything the engine needs, so you don't write XML. [Camunda Modeler](#model-in-camunda-modeler) works too. This guide builds the process below.
+
+![The example process: Order paid, Reserve stock, the gateway Express delivery?, then Ship by express courier or Ship by standard post, a gateway that joins the two paths, and Order shipped](./assets/order-shipping.svg)
+
+The finished file is [`order-shipping.bpmn`](https://github.com/pbinitiative/zenbpm-examples/blob/main/how-to/model-deploy-start/order-shipping.bpmn).
+
+## Before you start
+
+Run the engine and the UI: in a clone of [zenbpm-examples](https://github.com/pbinitiative/zenbpm-examples), run `docker compose up -d` in the root folder. The UI is at `http://localhost:9000`. New to the UI? [Run your first process in the UI](../getting-started/first-process-in-the-ui.mdx) walks through it.
+
+## Steps
+
+### 1. Open the designer
+
+In the UI, open **Processes** and choose **New Process**. To continue with a file you have, choose **Import** in the designer.
+
+![The Processes page with the New Process button](./assets/designer-1-new-process.png)
+
+### 2. Draw the process
+
+Add elements from the palette on the left, and connect them. ZenBPM runs most of BPMN 2.0, but not script tasks, complex gateways, or signal, escalation, conditional and compensation events. [Supported BPMN elements](../reference/bpmn/supported-elements/index.mdx) has the full list.
+
+![The designer with the palette, the drawn process and the properties panel](./assets/designer-2-draw.png)
+
+### 3. Name the process
+
+Click the empty canvas. Under **General**, set **ID** to a stable, readable value, such as `order-shipping`. This is the BPMN process ID: you start instances by it, and every deployment with the same ID becomes a new version of the process.
+
+![The General group of the process with the Name and ID fields](./assets/designer-3-process-id.png)
+
+### 4. Give each service task a job type
+
+Select the task. Under **Task definition**, set **Type**, such as `reserve-stock`. When an instance reaches the task, the engine creates a job of this type and waits until a job worker for that type completes it. [Run your first process in the UI](../getting-started/first-process-in-the-ui.mdx#step-3-wait) shows such a job waiting. **Retries** is optional.
+
+![The Task definition group of a service task with the Type and Retries fields](./assets/designer-4-task-definition.png)
+
+### 5. Map the data the worker needs
+
+Under **Input mapping**, choose **+** for each variable of the job. Enter a **Target variable**, such as `items`, and a **Source expression**, such as `order.items`. A worker receives only what is mapped here. [Variables](../reference/bpmn/variable-mapping.md) has the rules for input mappings.
+
+![The Input mapping group with the source expression order.items and the target variable items](./assets/designer-5-input-mapping.png)
+
+### 6. Map the result back
+
+Under **Output mapping**, choose **+** for each value to keep from the worker's result. Without output mappings, nothing the worker returns reaches the instance. [Output mappings](../reference/bpmn/variable-mapping.md#output-mappings) has the full rules, and says where the mapped variables are stored.
+
+![The Output mapping group with the source expression reservationId and the target variable reservationId](./assets/designer-6-output-mapping.png)
+
+### 7. Put conditions on the flows that leave a gateway
+
+Select a flow. Under **Condition**, enter a **Condition expression**, such as `order.express = true`. Make the remaining flow the default: select it, click the wrench and choose **Default flow**. It is taken when no condition is true. Where the paths meet again, join them with a second gateway, which needs no conditions.
+
+![The Condition group of a sequence flow with the condition expression order.express = true](./assets/designer-7-condition.png)
+
+### 8. Deploy
+
+Choose **Deploy**. The engine checks the model first. If it refuses the model, for example because of an element it doesn't support, the **Console** shows the reason. Choose **Download** to keep the file in version control.
+
+![The bar under the canvas with the Console, Import, Download and Deploy buttons](./assets/designer-8-deploy.png)
+
+## Check the result
+
+[Start an instance](./start-process-instances.mdx) and open it in the UI. The diagram marks the element the instance waits in: here the first service task, until a worker completes its job.
+
+## Model in Camunda Modeler
+
+You can keep modeling in [Camunda Modeler](https://camunda.com/download/modeler/). Create a **Camunda 8** diagram and fill in the same fields as above: the Modeler has them under the same names, with **Inputs** and **Outputs** for the mappings. ZenBPM reads the `zeebe:` extensions the Modeler writes, so the file deploys as it is.
+
+Mind these limits:
+
+- **Camunda 7 diagrams don't carry over.** ZenBPM doesn't read their `camunda:` settings. Create a Camunda 8 diagram.
+- **No connectors.** A task built from a connector or another element template needs a job worker of your own for its job type.
+- **No warning for unsupported elements.** The Modeler offers every Camunda 8 element. The engine refuses the ones it doesn't support when you deploy.
+- **Deploy from ZenBPM.** The Modeler's own deployment talks to Camunda. Save the file, then upload it in the ZenBPM UI or send it over REST, as [Deploy processes and decisions](./deploy-processes-and-decisions.mdx) shows.
+
+Files from any other BPMN 2.0 tool, such as [bpmn.io](https://demo.bpmn.io), have none of these fields. Open them with **Import** in the ZenBPM designer and fill in the fields there.
+
+## Related
+
+- [Service task](../reference/bpmn/supported-elements/activities/tasks/service-task.md): every setting of a task definition
+- [Variables](../reference/bpmn/variable-mapping.md): how mappings work and where variables are stored
+- [BPMN engine](../reference/bpmn/bpmn-engine.md): the extension elements behind the fields, for those who edit the XML

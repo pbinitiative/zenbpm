@@ -1,0 +1,139 @@
+---
+id: deploy-processes-and-decisions
+title: Deploy processes and decisions
+sidebar_position: 2
+description: "Deploy BPMN processes and DMN decisions to ZenBPM from the UI, a pipeline or an application, read what the answer says about versions, and archive or delete a process."
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Deploy processes and decisions
+
+Deploying sends a BPMN or DMN file to the engine, which checks it and stores it as a new version. Deploy from the UI while you model, and from a pipeline or your application for everything that goes to production.
+
+## Before you start
+
+You need a running engine and a BPMN or DMN file. The examples use [`order-shipping.bpmn`](https://github.com/pbinitiative/zenbpm-examples/blob/main/how-to/model-deploy-start/order-shipping.bpmn) from [Model a process for ZenBPM](./model-a-process.mdx).
+
+## Deploy from the UI
+
+- In the designer, choose **Deploy**. This works for processes and for decisions.
+- To deploy a file you have, open **Processes** and choose **Upload BPMN**, or open **Decisions** and choose **Upload DMN**. [Run your first process in the UI](../getting-started/first-process-in-the-ui.mdx) walks through an upload step by step.
+
+## Deploy from a pipeline or an application
+
+Send the file as the request body, with the content type `application/octet-stream`:
+
+<Tabs groupId="client">
+<TabItem value="curl" label="cURL" default>
+
+```bash
+curl -X POST http://localhost:8080/v1/process-definitions \
+  -H "Content-Type: application/octet-stream" \
+  --data-binary @order-shipping.bpmn
+```
+
+For a DMN file, send it to `/v1/dmn-resource-definitions` in the same way.
+
+</TabItem>
+<TabItem value="java" label="Java">
+
+With the [Java client](../static/client-libraries.mdx), where `processDefinitionApi` is `new ProcessDefinitionApi(zenbpmClientService.getApiClient())`:
+
+```java
+/** Deploys a BPMN file and returns the key of its process definition. */
+long deployProcess(File bpmnFile) throws ApiException {
+    ApiResponse<CreateProcessDefinition201Response> response =
+            processDefinitionApi.createProcessDefinitionWithHttpInfo(bpmnFile);
+    // 201: a new version; 200: the same content as the latest version
+    System.out.printf("new version: %b%n", response.getStatusCode() == 201);
+    return response.getData().getProcessDefinitionKey();
+}
+```
+
+For a DMN file, call `createDmnResourceDefinition` of `DmnResourceDefinitionApi`.
+
+</TabItem>
+<TabItem value="go" label="Go">
+
+With the [Go client](../static/client-libraries.mdx), where `client` comes from `zenclient.NewClientWithResponses("http://localhost:8080/v1")`:
+
+```go
+// deployProcess deploys a BPMN file. It returns the key of the process
+// definition and whether the deployment created a new version.
+func deployProcess(ctx context.Context, client *zenclient.ClientWithResponses, bpmn []byte) (int64, bool, error) {
+	resp, err := client.CreateProcessDefinitionWithBodyWithResponse(ctx,
+		"application/octet-stream", bytes.NewReader(bpmn))
+	if err != nil {
+		return 0, false, err
+	}
+	switch {
+	case resp.JSON201 != nil: // a new version
+		return resp.JSON201.ProcessDefinitionKey, true, nil
+	case resp.JSON200 != nil: // the same content as the latest version
+		return resp.JSON200.ProcessDefinitionKey, false, nil
+	default:
+		return 0, false, fmt.Errorf("deployment refused: %s: %s", resp.Status(), resp.Body)
+	}
+}
+```
+
+For a DMN file, call `CreateDmnResourceDefinitionWithBodyWithResponse`.
+
+</TabItem>
+</Tabs>
+
+The complete programs, with DMN deployment, are in [how-to/model-deploy-start](https://github.com/pbinitiative/zenbpm-examples/tree/main/how-to/model-deploy-start).
+
+## Read the answer
+
+The answer holds the key of the version, such as `{ "processDefinitionKey": 4503599627370498 }`. The status code says what happened:
+
+| Status | Meaning | What to do |
+|---|---|---|
+| 201 Created | A new version was stored. | Nothing. |
+| 200 OK | The latest version already has this content, so nothing was stored. | Nothing. An application can deploy its unchanged files at every start. |
+| 400 Bad Request | The engine refused the model. | Read the message: it names the element, for example one the engine doesn't support. |
+| 409 Conflict | The file would deploy an archived version again. | Change the model, or deploy under another process ID. |
+| 415 Unsupported Media Type | The file came as a form upload or as `application/xml`. | Send it as the body itself, as `application/octet-stream`. |
+
+## Check what is deployed
+
+In the UI, **Processes** lists every process with its versions. Over REST, ask for the versions of one process, newest first:
+
+```bash
+curl "http://localhost:8080/v1/process-definitions?bpmnProcessId=order-shipping"
+```
+
+New instances start on the latest version. Instances that are running stay on the version they started on.
+
+## Name a version
+
+To give a version a name of your own, such as a release number, click the empty canvas in the designer and set **Version tag** under **General**. Change the tag whenever you change the model: the engine refuses changed content under a tag that another version has.
+
+## Archive or delete a process
+
+Both act on the whole process, with every version of it. In the UI, open **Processes** and choose **Archive** or **Delete** in the menu at the end of the process's row.
+
+| | Archive | Delete |
+|---|---|---|
+| Use it to | Retire a process that has run. | Remove a process that never ran, such as one deployed by mistake. |
+| Effect | No new instance starts, and running instances are cancelled. Versions, instances and history stay. | Every version is removed. |
+| Limit | Can't be undone. The same file can't be deployed again; a changed one can. | Refused with 409 Conflict while any instance of the process is left, finished ones included. |
+
+Over REST, pass the key of any version of the process:
+
+```bash
+# archive
+curl -X POST http://localhost:8080/v1/process-definitions/4503599627370498/archive
+
+# delete
+curl -X DELETE http://localhost:8080/v1/process-definitions/4503599627370498
+```
+
+## Related
+
+- [Start process instances](./start-process-instances.mdx): start the process you deployed
+- [Archiving and deleting processes](../reference/bpmn/bpmn-engine.md#archiving-and-deleting-processes) and [DMN deployment](../reference/dmn/dmn-engine.md#deployment): the full rules
+- [REST API reference](../static/openapi.mdx): every deployment endpoint and answer

@@ -1,8 +1,9 @@
 {
-  "label": "For developers",
+  "label": "Contributing",
   "position": 6,
   "link": {
     "type": "generated-index",
-    "description": "For contributors: how to run ZenBPM's security and static analysis scans, such as CodeQL, gosec and Trivy, on your machine and read their reports."
+    "slug": "/category/for-developers",
+    "description": "For contributors: how ZenBPM's Go code handles errors, and how to run its security and static analysis scans, such as CodeQL, gosec and Trivy, and read their reports."
   }
 }

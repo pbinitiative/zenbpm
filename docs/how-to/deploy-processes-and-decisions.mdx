@@ -114,13 +114,9 @@ To give a version a name of your own, such as a release number, click the empty 
 
 ## Archive or delete a process
 
-Both act on the whole process, with every version of it. In the UI, open **Processes** and choose **Archive** or **Delete** in the menu at the end of the process's row.
+Archive a process that has run and should stop. Delete a process that never ran, such as one deployed by mistake. Both act on every version of the process. Archiving cancels the running instances and can't be undone; [Archiving and deleting processes](../reference/bpmn/bpmn-engine.md#archiving-and-deleting-processes) has the full rules.
 
-| | Archive | Delete |
-|---|---|---|
-| Use it to | Retire a process that has run. | Remove a process that never ran, such as one deployed by mistake. |
-| Effect | No new instance starts, and running instances are cancelled. Versions, instances and history stay. | Every version is removed. |
-| Limit | Can't be undone. The same file can't be deployed again; a changed one can. | Refused with 409 Conflict while any instance of the process is left, finished ones included. |
+In the UI, open **Processes** and choose **Archive** or **Delete** in the menu at the end of the process's row.
 
 Over REST, pass the key of any version of the process:
 
@@ -135,5 +131,5 @@ curl -X DELETE http://localhost:8080/v1/process-definitions/4503599627370498
 ## Related
 
 - [Start process instances](./start-process-instances.mdx): start the process you deployed
-- [Archiving and deleting processes](../reference/bpmn/bpmn-engine.md#archiving-and-deleting-processes) and [DMN deployment](../reference/dmn/dmn-engine.md#deployment): the full rules
+- [DMN deployment](../reference/dmn/dmn-engine.md#deployment): the full rules for decisions
 - [REST API reference](../static/openapi.mdx): every deployment endpoint and answer

@@ -1,7 +1,8 @@
 ---
 id: set-a-deadline-or-a-reminder-on-a-task
+slug: /how-to/set-a-deadline-or-a-reminder-on-a-task
 title: Set a deadline or a reminder on a task
-sidebar_position: 10
+sidebar_position: 3
 description: "Attach timer boundary events to a task in ZenBPM: a reminder that repeats while the task is open, and a deadline that takes the process out of the task."
 ---
 
@@ -23,7 +24,7 @@ In the designer, attach a timer boundary event to the task and make it **non-int
 
 Select the event. Under **Timer**, set **Type** to **Cycle** and **Value** to how often and how many times, here `R3/PT15S`: three times, 15 seconds apart. For one reminder only, use **Duration**.
 
-![A non-interrupting timer boundary event selected, with the type Cycle and the value R3/PT15S](./assets/deadline-1-reminder.png)
+![A non-interrupting timer boundary event selected, with the type Cycle and the value R3/PT15S](../assets/deadline-1-reminder.png)
 
 ### 2. Add a deadline
 
@@ -31,7 +32,7 @@ Attach a second timer boundary event and leave it interrupting: its border is so
 
 Under **Timer**, set **Type** to **Duration** and **Value** to the time the task may take, here `PT1M`.
 
-![An interrupting timer boundary event selected, with the type Duration and the value PT1M](./assets/deadline-2-deadline.png)
+![An interrupting timer boundary event selected, with the type Duration and the value PT1M](../assets/deadline-2-deadline.png)
 
 Choose **Deploy**.
 
@@ -43,20 +44,20 @@ Choose **Deploy**.
 
 On the **Event Subscriptions** tab, **Timers** lists both timers of the task with the moment each is due.
 
-![The Timers list with the reminder and the deadline of Pack order](./assets/deadline-3-timers.png)
+![The Timers list with the reminder and the deadline of Pack order](../assets/deadline-3-timers.png)
 
 After 15 seconds the **Jobs** tab shows a job of *Remind the packer*, and *Pack order* is still open. Each reminder creates its own job.
 
-![The instance with Pack order still open and the first job of Remind the packer](./assets/deadline-4-reminder-job.png)
+![The instance with Pack order still open and the first job of Remind the packer](../assets/deadline-4-reminder-job.png)
 
 After one minute the job of *Pack order* is **Terminated** and the instance waits in *Reassign the order*. The three reminders went out before that.
 
-![The instance after the deadline: Pack order terminated, three reminder jobs and the job of Reassign the order](./assets/deadline-5-reassigned.png)
+![The instance after the deadline: Pack order terminated, three reminder jobs and the job of Reassign the order](../assets/deadline-5-reassigned.png)
 
 When someone completes the task in time, the engine cancels the timers that are still waiting.
 
 ## Related
 
-- [Timer events](../reference/bpmn/supported-elements/events/timer-events.md#timer-boundary-event): interrupting and non-interrupting timers, and the cycle formats
+- [Timer events](../../reference/bpmn/supported-elements/events/timer-events.md#timer-boundary-event): interrupting and non-interrupting timers, and the cycle formats
 - [Make a process wait](./make-a-process-wait.mdx): a timer in the flow of the process
-- [Let the engine retry a failed job](./retry-a-failed-job.mdx): what happens when the reminder's worker fails
+- [Let the engine retry a failed job](../failures-and-incidents/retry-a-failed-job.mdx): what happens when the reminder's worker fails

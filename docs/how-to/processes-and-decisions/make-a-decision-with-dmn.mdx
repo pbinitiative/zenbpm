@@ -1,5 +1,6 @@
 ---
 id: make-a-decision-with-dmn
+slug: /how-to/make-a-decision-with-dmn
 title: Make a decision with a DMN table
 sidebar_position: 4
 description: "Draw a DMN decision table in the ZenBPM designer, deploy it, call it from a business rule task, use its result at a gateway, and evaluate it directly over the REST API."
@@ -27,13 +28,13 @@ Run the engine and the UI: in a clone of [zenbpm-examples](https://github.com/pb
 
 In the UI, open **Decisions** and choose **New Decision**. To continue with a file you have, choose **Import** in the designer.
 
-![The Decisions page with the New Decision button](./assets/dmn-1-new-decision.png)
+![The Decisions page with the New Decision button](../assets/dmn-1-new-decision.png)
 
 ### 2. Give the decision an ID
 
 Click the decision in the diagram and set **Name** and **ID** under **General**. The process calls the decision by this ID. Here it is `delivery`.
 
-![The decision selected in the diagram, with Name and ID in the General group](./assets/dmn-2-decision-id.png)
+![The decision selected in the diagram, with Name and ID in the General group](../assets/dmn-2-decision-id.png)
 
 ### 3. Fill in the table
 
@@ -44,15 +45,15 @@ Open the table with the table icon on the decision, then:
 3. Add an output column for each value the decision returns, and give each a name, here `carrier` and `cost`.
 4. Add a row for each rule. An empty cell matches any value.
 
-![The decision table with two inputs, two outputs and three rules](./assets/dmn-3-table.png)
+![The decision table with two inputs, two outputs and three rules](../assets/dmn-3-table.png)
 
-[Decision table](../reference/dmn/supported-elements/decision-table.md) lists the hit policies and what each returns.
+[Decision table](../../reference/dmn/supported-elements/decision-table.md) lists the hit policies and what each returns.
 
 ### 4. Deploy the decision
 
 Choose **Deploy**. The UI confirms the version it deployed.
 
-![The designer after Deploy, with the message that the DMN definition was deployed as version 1](./assets/dmn-4-deploy.png)
+![The designer after Deploy, with the message that the DMN definition was deployed as version 1](../assets/dmn-4-deploy.png)
 
 To deploy from a pipeline or an application, see [Deploy processes and decisions](./deploy-processes-and-decisions.mdx).
 
@@ -64,7 +65,7 @@ In the process designer, add a business rule task and select it. In the properti
 2. Under **Called decision**, set **Decision ID** to `delivery`.
 3. Set **Result variable** to a name for the answer, here `result`.
 
-![A business rule task selected, with the Implementation and Called decision groups](./assets/dmn-5-called-decision.png)
+![A business rule task selected, with the Implementation and Called decision groups](../assets/dmn-5-called-decision.png)
 
 The decision reads the variables of the process instance, so `order.express` and `order.total` need no input mapping.
 
@@ -72,7 +73,7 @@ The decision reads the variables of the process instance, so `order.express` and
 
 The result variable exists only inside the task. To keep the answer, add an output mapping: open **Output mapping**, set **Source expression** to `result` and **Target variable** to `delivery`.
 
-![The Output mapping group with the source expression result and the target variable delivery](./assets/dmn-6-output-mapping.png)
+![The Output mapping group with the source expression result and the target variable delivery](../assets/dmn-6-output-mapping.png)
 
 Without this mapping, the answer is lost when the task ends.
 
@@ -84,7 +85,7 @@ This table has named outputs, so the answer is an object, such as `{"carrier": "
 delivery.carrier = "courier"
 ```
 
-![A sequence flow selected, with its condition expression](./assets/dmn-7-condition.png)
+![A sequence flow selected, with its condition expression](../assets/dmn-7-condition.png)
 
 Give the gateway a default flow for every other answer, as [Model a process for ZenBPM](./model-a-process.mdx) shows, and choose **Deploy**.
 
@@ -117,6 +118,6 @@ The answer holds the result in `decisionOutput`, and every evaluated decision wi
 
 ## Related
 
-- [Business rule task](../reference/bpmn/supported-elements/activities/tasks/business-rule-task.md): every setting, and what happens when a decision fails
-- [DMN engine](../reference/dmn/dmn-engine.md): versions, binding types and the result of an evaluation
-- [Variables](../reference/bpmn/variable-mapping.md): how mappings work
+- [Business rule task](../../reference/bpmn/supported-elements/activities/tasks/business-rule-task.md): every setting, and what happens when a decision fails
+- [DMN engine](../../reference/dmn/dmn-engine.md): versions, binding types and the result of an evaluation
+- [Variables](../../reference/bpmn/variable-mapping.md): how mappings work

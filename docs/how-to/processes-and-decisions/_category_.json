@@ -1,0 +1,9 @@
+{
+  "label": "Processes and decisions",
+  "position": 1,
+  "link": {
+    "type": "generated-index",
+    "slug": "/how-to/processes-and-decisions",
+    "description": "Model a process, deploy it, start instances and let a DMN table make a decision."
+  }
+}

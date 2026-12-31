@@ -1,0 +1,9 @@
+{
+  "label": "Failures and incidents",
+  "position": 3,
+  "link": {
+    "type": "generated-index",
+    "slug": "/how-to/failures-and-incidents",
+    "description": "Let the engine retry a failed job, react to a business error in the process, and resolve an incident."
+  }
+}

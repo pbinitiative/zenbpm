@@ -3,6 +3,6 @@
   "position": 3,
   "link": {
     "type": "generated-index",
-    "description": "Guides for everyday tasks with ZenBPM, each solving one: model a process, deploy processes and decisions, and start process instances, over REST and with the Go and Java clients."
+    "description": "Guides for everyday tasks with ZenBPM, each solving one, grouped by subject: processes and decisions, messages and timers, failures and incidents."
   }
 }

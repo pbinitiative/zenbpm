@@ -1,8 +1,9 @@
 {
-  "label": "Explanation",
+  "label": "Concepts",
   "position": 5,
   "link": {
     "type": "generated-index",
+    "slug": "/category/explanation",
     "description": "Background on ZenBPM: the BPM concepts it builds on, such as processes, tokens and job workers, and how its architecture fits together."
   }
 }

@@ -1,0 +1,91 @@
+---
+id: send-a-message-to-a-process
+title: Send a message to a process
+sidebar_position: 8
+description: "Start a ZenBPM process instance with a message, make a running instance wait for one, and send it from the ZenBPM UI or over the REST API with a correlation key."
+---
+
+# Send a message to a process
+
+A message tells a process that something happened outside it: an order arrived, a payment came in. A message can start a new instance, and it can continue an instance that waits for it. This guide does both with one order.
+
+The example process is [`order-fulfilment.bpmn`](https://github.com/pbinitiative/zenbpm-examples/blob/main/how-to/wait-for-messages-and-timers/order-fulfilment.bpmn). The message `order-received` starts it, and it then waits for `payment-received`.
+
+## Before you start
+
+Run the engine and the UI: in a clone of [zenbpm-examples](https://github.com/pbinitiative/zenbpm-examples), run `docker compose up -d` in the root folder. The UI is at `http://localhost:9000`.
+
+## Steps
+
+### 1. Start the process with a message
+
+In the designer, give the process a message start event and select it. Under **Message**, choose **Create new ...** in **Global message reference** and set **Name**. Senders address the message by this name, here `order-received`.
+
+![A message start event selected, with the Message group and the name order-received](./assets/message-1-start-event.png)
+
+### 2. Wait for a message
+
+Add a message intermediate catch event where the process has to wait, and name its message the same way, here `payment-received`.
+
+Many orders wait for a payment at the same time, so the message needs to say which one it is for. Set **Subscription correlation key** to a value that identifies the instance, here `order.id`. The sender puts the same value into the message.
+
+![A message catch event selected, with the message payment-received and the correlation key order.id](./assets/message-2-catch-event.png)
+
+Choose **Deploy**.
+
+### 3. Send the start message
+
+Publish the message with the variables the new instance starts with:
+
+```bash
+curl -X POST http://localhost:8080/v1/messages \
+  -H "Content-Type: application/json" \
+  -d '{
+    "messageName": "order-received",
+    "variables": { "order": { "id": "1001", "total": 59.9 } }
+  }'
+```
+
+The engine answers `201` with an empty body. In the UI, open **Processes**, then the process **Order fulfilment**: its instances list shows the new one.
+
+### 4. Send the message the instance waits for
+
+Open the instance. It waits in *Payment received*. On the **Event Subscriptions** tab, **Messages** lists the message it waits for and the correlation key the engine worked out, the order ID.
+
+![The Event Subscriptions tab with the message payment-received, its correlation key and the Trigger button](./assets/message-3-subscription.png)
+
+To send the message from the UI, choose **Trigger**. The dialog has the message name and the correlation key filled in. Enter the variables of the message and choose **Send Message**.
+
+![The Trigger Message dialog with the message name, the correlation key and the variables](./assets/message-4-trigger-dialog.png)
+
+An application sends the same message over the REST API:
+
+```bash
+curl -X POST http://localhost:8080/v1/messages \
+  -H "Content-Type: application/json" \
+  -d '{
+    "messageName": "payment-received",
+    "correlationKey": "1001",
+    "variables": { "payment": { "id": "P-1001", "amount": 59.9 } }
+  }'
+```
+
+## Check the result
+
+The instance left *Payment received* and waits in *Pack order*.
+
+![The instance after the message, waiting in Pack order](./assets/message-5-continued.png)
+
+The **Variables** tab shows `payment`, which the message brought.
+
+![The Variables tab with the variables order and payment](./assets/message-6-variables.png)
+
+:::note
+The engine answers `404` when no instance waits for the message under that name and correlation key. Check the name, the key and whether the instance has reached the event yet: the engine does not keep a message for later.
+:::
+
+## Related
+
+- [Message events](../reference/bpmn/supported-elements/events/message-events.md): correlation rules, boundary events, and events that send a message
+- [Variables](../reference/bpmn/variable-mapping.md): pick the variables a message brings with output mappings
+- [Start process instances](./start-process-instances.mdx): the other ways to start an instance

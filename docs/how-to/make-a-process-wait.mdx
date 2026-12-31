@@ -1,0 +1,50 @@
+---
+id: make-a-process-wait
+title: Make a process wait
+sidebar_position: 9
+description: "Pause a ZenBPM process for a duration or until a date with a timer event, and see in the ZenBPM UI when the timer is due."
+---
+
+# Make a process wait
+
+Some steps must not start right away: the courier comes at a fixed time, a reminder makes sense only after a few days. A timer event holds the process until then, and no worker or person has to do anything.
+
+The example process is [`order-fulfilment.bpmn`](https://github.com/pbinitiative/zenbpm-examples/blob/main/how-to/wait-for-messages-and-timers/order-fulfilment.bpmn). After packing, it waits for the pickup time. The example waits 20 seconds, so that you can watch it; a real process would wait hours or days.
+
+## Before you start
+
+Run the engine and the UI: in a clone of [zenbpm-examples](https://github.com/pbinitiative/zenbpm-examples), run `docker compose up -d` in the root folder. The UI is at `http://localhost:9000`.
+
+## Steps
+
+### 1. Add a timer event
+
+In the designer, add a timer intermediate catch event where the process has to wait, and select it. Under **Timer**:
+
+- To wait for a period, set **Type** to **Duration** and **Value** to an ISO 8601 duration, such as `PT20S` for 20 seconds or `P2D` for two days.
+- To wait until a moment, set **Type** to **Date** and **Value** to a date and time, such as `2027-03-01T09:00:00+01:00`.
+
+![A timer catch event selected, with the type Duration and the value PT20S](./assets/wait-1-timer-event.png)
+
+Choose **Deploy**.
+
+To take the value from a variable, such as the pickup time of an order, use an expression: [Timer events](../reference/bpmn/supported-elements/events/timer-events.md#feel-expressions) shows how.
+
+### 2. Bring an instance to the timer
+
+Start an instance and complete *Pack order*: [Send a message to a process](./send-a-message-to-a-process.mdx) takes you to that task.
+
+## Check the result
+
+The instance waits in *Pickup time*. On the **Event Subscriptions** tab, **Timers** lists the timer with the moment it is due.
+
+![The Timers list with the timer of Pickup time and its due date](./assets/wait-2-timer-due.png)
+
+After 20 seconds the process goes on by itself. The **History** tab shows how long it waited.
+
+![The History tab with Pickup time completed after 20 seconds](./assets/wait-3-history.png)
+
+## Related
+
+- [Timer events](../reference/bpmn/supported-elements/events/timer-events.md): every format of a date, a duration and a cycle, and time zones
+- [Set a deadline or a reminder on a task](./set-a-deadline-or-a-reminder-on-a-task.mdx): a timer that runs while a task is open

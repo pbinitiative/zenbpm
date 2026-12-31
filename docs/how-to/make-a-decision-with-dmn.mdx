@@ -1,0 +1,122 @@
+---
+id: make-a-decision-with-dmn
+title: Make a decision with a DMN table
+sidebar_position: 4
+description: "Draw a DMN decision table in the ZenBPM designer, deploy it, call it from a business rule task, use its result at a gateway, and evaluate it directly over the REST API."
+---
+
+# Make a decision with a DMN table
+
+A decision table keeps business rules out of the process model: the process asks a question, and the table answers it. This guide builds a table that chooses the delivery of an order, and a process that follows its answer.
+
+| Express delivery | Order total (EUR) | Carrier | Cost (EUR) |
+|---|---|---|---|
+| true | any | courier | 14.9 |
+| false | 100 or more | post | 0 |
+| any | any | post | 4.9 |
+
+The finished files are [`delivery.dmn`](https://github.com/pbinitiative/zenbpm-examples/blob/main/how-to/decide-with-dmn/delivery.dmn) and [`order-delivery.bpmn`](https://github.com/pbinitiative/zenbpm-examples/blob/main/how-to/decide-with-dmn/order-delivery.bpmn).
+
+## Before you start
+
+Run the engine and the UI: in a clone of [zenbpm-examples](https://github.com/pbinitiative/zenbpm-examples), run `docker compose up -d` in the root folder. The UI is at `http://localhost:9000`.
+
+## Steps
+
+### 1. Create the decision
+
+In the UI, open **Decisions** and choose **New Decision**. To continue with a file you have, choose **Import** in the designer.
+
+![The Decisions page with the New Decision button](./assets/dmn-1-new-decision.png)
+
+### 2. Give the decision an ID
+
+Click the decision in the diagram and set **Name** and **ID** under **General**. The process calls the decision by this ID. Here it is `delivery`.
+
+![The decision selected in the diagram, with Name and ID in the General group](./assets/dmn-2-decision-id.png)
+
+### 3. Fill in the table
+
+Open the table with the table icon on the decision, then:
+
+1. Set **Hit policy** to **First**: the first rule that matches wins.
+2. Add an input column for each value the decision reads. Its expression is a variable, here `order.express` and `order.total`.
+3. Add an output column for each value the decision returns, and give each a name, here `carrier` and `cost`.
+4. Add a row for each rule. An empty cell matches any value.
+
+![The decision table with two inputs, two outputs and three rules](./assets/dmn-3-table.png)
+
+[Decision table](../reference/dmn/supported-elements/decision-table.md) lists the hit policies and what each returns.
+
+### 4. Deploy the decision
+
+Choose **Deploy**. The UI confirms the version it deployed.
+
+![The designer after Deploy, with the message that the DMN definition was deployed as version 1](./assets/dmn-4-deploy.png)
+
+To deploy from a pipeline or an application, see [Deploy processes and decisions](./deploy-processes-and-decisions.mdx).
+
+### 5. Call the decision from the process
+
+In the process designer, add a business rule task and select it. In the properties panel:
+
+1. Under **Implementation**, choose **DMN decision**.
+2. Under **Called decision**, set **Decision ID** to `delivery`.
+3. Set **Result variable** to a name for the answer, here `result`.
+
+![A business rule task selected, with the Implementation and Called decision groups](./assets/dmn-5-called-decision.png)
+
+The decision reads the variables of the process instance, so `order.express` and `order.total` need no input mapping.
+
+### 6. Keep the answer
+
+The result variable exists only inside the task. To keep the answer, add an output mapping: open **Output mapping**, set **Source expression** to `result` and **Target variable** to `delivery`.
+
+![The Output mapping group with the source expression result and the target variable delivery](./assets/dmn-6-output-mapping.png)
+
+Without this mapping, the answer is lost when the task ends.
+
+### 7. Use the answer at a gateway
+
+This table has named outputs, so the answer is an object, such as `{"carrier": "courier", "cost": 14.9}`. Select the flow that leaves the gateway and set its **Condition expression**:
+
+```
+delivery.carrier = "courier"
+```
+
+![A sequence flow selected, with its condition expression](./assets/dmn-7-condition.png)
+
+Give the gateway a default flow for every other answer, as [Model a process for ZenBPM](./model-a-process.mdx) shows, and choose **Deploy**.
+
+## Check the result
+
+[Start an instance](./start-process-instances.mdx) of `order-delivery` with these variables:
+
+```json
+{ "order": { "id": "1001", "express": false, "total": 120 } }
+```
+
+The second rule matches, so the instance waits in *Send by post*. On the instance page, the **Variables** tab shows `delivery`, and the **Decisions** tab lists the evaluation.
+
+## Evaluate a decision without a process
+
+To ask the decision directly, for example from a price calculator, send the variables to the decision's ID:
+
+```bash
+curl -X POST http://localhost:8080/v1/decision-definitions/delivery/evaluate \
+  -H "Content-Type: application/json" \
+  -d '{
+    "bindingType": "latest",
+    "variables": {
+      "order": { "express": true, "total": 40 }
+    }
+  }'
+```
+
+The answer holds the result in `decisionOutput`, and every evaluated decision with its matched rules in `evaluatedDecisions`.
+
+## Related
+
+- [Business rule task](../reference/bpmn/supported-elements/activities/tasks/business-rule-task.md): every setting, and what happens when a decision fails
+- [DMN engine](../reference/dmn/dmn-engine.md): versions, binding types and the result of an evaluation
+- [Variables](../reference/bpmn/variable-mapping.md): how mappings work

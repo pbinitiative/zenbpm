@@ -34,7 +34,7 @@ To evaluate a decision internally, reference a deployed DMN decision in a `zenbp
 Execution flow:
 
 1. A token arrives at the Business Rule Task and input mappings are evaluated into the task's local scope.
-2. The internal DMN engine looks up the latest deployed version of the decision with the configured `decisionId` and evaluates it with the local variables as input.
+2. The internal DMN engine looks up the latest deployed version of the decision with the configured `decisionId` and evaluates it with the local variables as input. The local variables are the variables of the process instance together with the results of the input mappings, so a decision can read a process variable without an input mapping.
 3. The decision output is stored in the local variable named by `resultVariable`.
 4. Output mappings are applied and the token moves on. **Without output mappings, the decision result is not propagated to the process scope** — map the result variable to keep it.
 5. If the decision cannot be found or evaluation fails, the task fails.

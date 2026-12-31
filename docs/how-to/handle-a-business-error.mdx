@@ -1,0 +1,68 @@
+---
+id: handle-a-business-error
+title: Handle a business error in the process
+sidebar_position: 6
+description: "Attach an error boundary event to a task, report a failure with an error code from a worker or the ZenBPM UI, and let the process continue on the error path."
+---
+
+# Handle a business error in the process
+
+Some failures are answers, not accidents: the card is declined, the customer is unknown. Trying again doesn't help, so the process has to react. The worker reports such a failure with an error code, and an error boundary event on the task catches it.
+
+The example process is [`order-payment.bpmn`](https://github.com/pbinitiative/zenbpm-examples/blob/main/how-to/handle-failures/order-payment.bpmn). When the card is declined, it asks the customer for another payment method.
+
+## Before you start
+
+Run the engine and the UI: in a clone of [zenbpm-examples](https://github.com/pbinitiative/zenbpm-examples), run `docker compose up -d` in the root folder. The UI is at `http://localhost:9000`.
+
+## Steps
+
+### 1. Catch the error in the model
+
+In the designer, attach an error boundary event to the task and draw the error path from it. Select the event. Under **Error**, choose **Create new ...** in **Global error reference**, then set **Name** and **Code**. The code is what the worker sends, here `CARD_DECLINED`.
+
+![An error boundary event selected, with the Error group and the code CARD_DECLINED](./assets/error-1-boundary-event.png)
+
+Choose **Deploy**.
+
+### 2. Report the error
+
+[Start an instance](./start-process-instances.mdx) of `order-payment` with these variables:
+
+```json
+{ "order": { "id": "2002", "total": 20 } }
+```
+
+The worker fails the job with the error code. Variables it sends along reach the process instance:
+
+```bash
+curl -X POST http://localhost:8080/v1/jobs/<job key>/fail \
+  -H "Content-Type: application/json" \
+  -d '{
+    "errorCode": "CARD_DECLINED",
+    "message": "card declined",
+    "variables": { "declineReason": "insufficient funds" }
+  }'
+```
+
+To try it without a worker, open the instance in the UI. On the **Jobs** tab, open the menu of the job, choose **Fail job** and fill in **Error Code**, **Message** and **Variables**.
+
+![The Fail Job dialog with the error code CARD_DECLINED, a message and a variable](./assets/error-2-fail-dialog.png)
+
+## Check the result
+
+The instance left *Charge card* through the boundary event and waits in *Ask for another payment method*. The job of *Charge card* is **Terminated**, and no retry was spent.
+
+![The instance waiting in the task of the error path, with the Charge card job terminated](./assets/error-3-error-path.png)
+
+The **Variables** tab shows `declineReason`.
+
+![The Variables tab with the variable declineReason](./assets/error-4-variables.png)
+
+An error code that no event catches creates an incident: see [Find and resolve an incident](./resolve-an-incident.mdx).
+
+## Related
+
+- [Error events](../reference/bpmn/supported-elements/events/error-events.md): how an error finds its handler, catch-all events and error end events
+- [Failures and retries](../reference/jobs.md#failures-and-retries): failures with and without an error code
+- [Variables](../reference/bpmn/variable-mapping.md): pick the variables an event keeps with output mappings

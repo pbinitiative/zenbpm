@@ -1,0 +1,74 @@
+---
+id: retry-a-failed-job
+title: Let the engine retry a failed job
+sidebar_position: 5
+description: "Give a service task retries, report a technical failure from a worker or the ZenBPM UI, and follow the remaining retries and the failure history of the job."
+---
+
+# Let the engine retry a failed job
+
+A worker can't always finish a job: a service is down, a request times out. When the worker reports the failure, the engine hands the job out again, as often as the task allows. This guide gives a task three attempts and fails its job once.
+
+The example process is [`order-payment.bpmn`](https://github.com/pbinitiative/zenbpm-examples/blob/main/how-to/handle-failures/order-payment.bpmn). Its task *Charge card* creates jobs of the type `charge-card`.
+
+## Before you start
+
+Run the engine and the UI: in a clone of [zenbpm-examples](https://github.com/pbinitiative/zenbpm-examples), run `docker compose up -d` in the root folder. The UI is at `http://localhost:9000`.
+
+## Steps
+
+### 1. Give the task retries
+
+In the designer, select the service task. Under **Task definition**, set **Retries** to the number of attempts the job gets, here `3`. Then choose **Deploy**.
+
+![The Task definition group of a service task with the Type and Retries fields](./assets/designer-4-task-definition.png)
+
+A task without this setting gets one attempt, so its first failure already creates an incident.
+
+### 2. Report the failure
+
+[Start an instance](./start-process-instances.mdx) of `order-payment` with these variables:
+
+```json
+{ "order": { "id": "2001", "total": 59.9 } }
+```
+
+A worker reports a failure with the job key and a message that says what went wrong:
+
+```bash
+curl -X POST http://localhost:8080/v1/jobs/<job key>/fail \
+  -H "Content-Type: application/json" \
+  -d '{ "message": "payment service unavailable" }'
+```
+
+The engine answers `204`. The job key is in the list of the instance's jobs, `GET /v1/process-instances/<instance key>/jobs`.
+
+To try it without a worker, open the instance in the UI. On the **Jobs** tab, open the menu of the job and choose **Fail job**.
+
+![The menu of a job with the entries View in history, Update Retries, Failure history and Fail job](./assets/failures-1-menu.png)
+
+Enter a **Message**, leave **Error Code** empty and choose **Fail job**. The dialog says how many retries the failure leaves.
+
+![The Fail Job dialog with a message and the note that the failure leaves 2 retries](./assets/failures-2-fail-dialog.png)
+
+:::note
+Leave the error code out. A failure with an error code is a business error and spends no retry: see [Handle a business error in the process](./handle-a-business-error.mdx).
+:::
+
+## Check the result
+
+The job stays **Active** and waits for a worker again. The **Retries** column shows the 2 retries that are left and the 1 failure so far. The instance has no incident.
+
+![The Jobs tab with the job still active, 2 retries left and 1 failure](./assets/failures-3-retries-left.png)
+
+To see each failure with its time and message, choose **Failure history** in the menu of the job, or call `GET /v1/jobs/<job key>/failures`.
+
+![The Failure History dialog with one failed attempt and its message](./assets/failures-4-history.png)
+
+The failure that uses the last retry creates an incident: see [Find and resolve an incident](./resolve-an-incident.mdx).
+
+## Related
+
+- [Failures and retries](../reference/jobs.md#failures-and-retries): the full rules, and how a worker changes the retries with a failure
+- [Backoff](../reference/jobs.md#backoff): make the engine wait before it hands the job out again
+- [Service task](../reference/bpmn/supported-elements/activities/tasks/service-task.md): every setting of a task definition

@@ -45,7 +45,7 @@ Select the task. Under **Task definition**, set **Type**, such as `reserve-stock
 
 ### 5. Map the data the worker needs
 
-Under **Input mapping**, choose **+** for each variable of the job. Enter a **Target variable**, such as `items`, and a **Source expression**, such as `order.items`. A worker receives only what is mapped here. [Variables](../reference/bpmn/variable-mapping.md) has the rules for input mappings.
+Under **Input mapping**, choose **+** for each variable of the job. Enter a **Target variable**, such as `items`, and a **Source expression**, such as `order.items`. A worker receives these variables together with the variables of the process instance. [Variables](../reference/bpmn/variable-mapping.md) has the rules for input mappings.
 
 ![The Input mapping group with the source expression order.items and the target variable items](./assets/designer-5-input-mapping.png)
 

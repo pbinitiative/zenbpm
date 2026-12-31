@@ -1,0 +1,58 @@
+---
+id: resolve-an-incident
+title: Find and resolve an incident
+sidebar_position: 7
+description: "Find the incident that holds a process instance in the ZenBPM UI or over the REST API, read why it was created, and resolve it so the instance continues."
+---
+
+# Find and resolve an incident
+
+An incident marks a place where a process instance can't go on by itself, for example a job that failed its last retry. The instance stays active and waits there until someone removes the cause and resolves the incident.
+
+This guide continues [Let the engine retry a failed job](./retry-a-failed-job.mdx): fail the job of *Charge card* until no retries are left.
+
+## Steps
+
+### 1. Find the incident
+
+Open the instance in the UI. A red mark next to the state and on the task in the diagram shows that an incident holds the instance.
+
+![The instance page with the incident mark next to the state and on the Charge card task](./assets/incident-1-instance.png)
+
+Over the REST API, list the incidents of the instance:
+
+```bash
+curl http://localhost:8080/v1/process-instances/<instance key>/incidents
+```
+
+### 2. Read the cause
+
+Open the **Incidents** tab. Each incident names the element, the job and the error message. For a failed job, the message is the one the worker sent with the last failure, followed by the number of attempts.
+
+![The Incidents tab with one unresolved incident, its element, job and error message](./assets/incident-2-incidents-tab.png)
+
+For every earlier failure, choose **Failure history** in the menu of the job on the **Jobs** tab.
+
+### 3. Remove the cause
+
+Resolving doesn't repair anything; it lets the engine try again. Fix what stopped the job first: bring the service back, correct the worker, or correct the variables of the instance.
+
+### 4. Resolve the incident
+
+Choose **Resolve** in the row of the incident, or call:
+
+```bash
+curl -X POST http://localhost:8080/v1/incidents/<incident key>/resolve
+```
+
+## Check the result
+
+The job is **Active** again with all the retries of its task, and a worker can pick it up. If it fails again, the retries count down from the start.
+
+![The Jobs tab after resolving, with the job active again and 3 retries](./assets/incident-3-resolved.png)
+
+## Related
+
+- [Failures and retries](../reference/jobs.md#failures-and-retries): what resolving does to the retries of a job
+- [Setting the retries of a job](../reference/jobs.md#setting-the-retries-of-a-job): give a job more retries, also while you resolve its incident
+- [Error events](../reference/bpmn/supported-elements/events/error-events.md): incidents of an error code that nothing catches

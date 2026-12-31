@@ -26,7 +26,7 @@ What an element does with its local variables depends on its type:
 
 | Element type | Use of the mapped variables |
 | --- | --- |
-| Tasks that create a job, such as Service Tasks and User Tasks | They are the variables of the job. The job doesn't receive the other variables of the process instance, so without input mappings a worker gets none of them. |
+| Tasks that create a job, such as Service Tasks and User Tasks | They are added to the variables of the job. The job receives a copy of the variables of the process instance together with the mapped ones, so a worker reads both. A mapped variable replaces an instance variable of the same name in the job. |
 | Business Rule Tasks that call a decision | They are the input of the decision. |
 | Call Activities | The called instance starts with a copy of the parent's variables plus the mapped values. See [Call activity](supported-elements/activities/call-activity.md). |
 

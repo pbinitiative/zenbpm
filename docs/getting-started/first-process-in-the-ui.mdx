@@ -13,19 +13,31 @@ This chapter runs a process from start to end in your browser, with no code and 
 
 Start the engine together with the web UI, as [Run the engine](run-the-engine.mdx#optional-ui) shows, and open `http://localhost:9000`. The home page shows two cards, **Processes** and **Decisions**, with the number of definitions and instances in the engine.
 
+![The home page of the ZenBPM UI with the Processes and Decisions cards](./assets/ui-first-0-home.png)
+
 ## Step 1: Upload the process {#step-1-upload}
 
 The process is `first-bpmn-process.bpmn`, in the `getting-started/02-first-bpmn-process/` folder of the examples you cloned. It has one service task, *Log Greeting*.
 
 Open **Processes**, choose **Upload BPMN** and pick the file. The UI confirms the deployment, and **First BPMN process** appears in the list of definitions.
 
+![The Processes page after the upload, with the process in the list and the confirmation](./assets/ui-first-1-upload.png)
+
 ## Step 2: Start an instance {#step-2-start}
 
-Open the process and choose **Start Instance**. Leave the variables at `{}` and choose **Start**. Then choose **View Instance** on the confirmation.
+Open the process and choose **Start Instance**. Leave the variables at `{}` and choose **Start**.
+
+![The Start New Instance dialog with empty variables](./assets/ui-first-2-start-dialog.png)
+
+Then choose **View Instance** on the confirmation.
+
+![The confirmation that the instance was created, with the View Instance link](./assets/ui-first-2-started.png)
 
 ## Step 3: See it wait {#step-3-wait}
 
 The instance is **Active**, and the diagram marks *Log Greeting*. The engine has created a job for this task and waits for it to be completed. The **Jobs** tab lists the job, with the type `log-worker`.
+
+![The instance page: the state Active, the task Log Greeting marked in the diagram, and one job in the Jobs tab](./assets/ui-first-3-waiting.png)
 
 In a real application, a job worker completes such jobs: a small program, written by a developer, that subscribes to the job type, does the work and reports the result. The UI can't run a worker, so in this chapter you take its place.
 
@@ -33,7 +45,11 @@ In a real application, a job worker completes such jobs: a small program, writte
 
 Choose **Complete** in the job's row. The dialog offers a box for variables to send back. This process needs none, so leave it at `{}` and choose **Complete**.
 
+![The Complete Job dialog with empty variables](./assets/ui-first-4-complete-dialog.png)
+
 The instance is now **Completed**: it moved from *Log Greeting* to the end event, as it would have after a worker completed the job.
+
+![The instance page with the state Completed and the completed job](./assets/ui-first-4-completed.png)
 
 ## Next {#next}
 

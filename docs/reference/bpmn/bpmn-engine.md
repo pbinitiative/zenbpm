@@ -97,22 +97,31 @@ To keep track of the parallel executions the token that activated the gateway is
 
 ### Deploying a process and its versions {#deploying-a-process}
 
-A process is deployed by sending its BPMN file to the engine as the body of the request, with the media type `application/octet-stream`. Another media type is answered with `415 Unsupported Media Type`.
+`POST /v1/process-definitions` deploys a BPMN file. Send the file itself as the request body, with the media type `application/octet-stream`.
 
-The engine tells processes apart by the `id` of the `process` element, the BPMN process ID. Each deployed content of a process is kept as a version of it. Versions are numbered from 1, and every version has a key of its own.
+The engine identifies a process by its BPMN process ID, the `id` attribute of the `process` element. Every deployment of a changed file for the same BPMN process ID creates a new version of that process. Versions are numbered from 1, and each version has its own key, the `processDefinitionKey`.
 
-- Content which differs from the latest version of its process becomes the next version, under a new key. The answer is `201 Created`.
-- Content which equals the latest version of its process, after the formatting of the XML is normalized, creates no version. The answer is `200 OK` with the key of that version.
-- Content the engine refuses is answered with `400 Bad Request`, and nothing is deployed. An element the engine does not support is such a case: the message names the element type and the IDs of the elements. [Supported BPMN elements](supported-elements/index.mdx) lists what the engine executes.
-- Content which would deploy an archived version again is answered with `409 Conflict`, as [Archiving and deleting processes](#archiving-and-deleting-processes) describes.
+| Status | When | Result |
+|---|---|---|
+| `201 Created` | The file differs from the latest version of the process, or the process is new. | A new version is stored. The answer holds its key. |
+| `200 OK` | The file is identical to the latest version of the process. Differences in XML formatting don't count. | Nothing is stored. The answer holds the key of the existing version. |
+| `400 Bad Request` | The engine can't accept the file, for example because it contains an element the engine doesn't support. The message names the element type and the IDs of the elements. | Nothing is stored. |
+| `409 Conflict` | The file would deploy an archived version again. See [Archiving and deleting processes](#archiving-and-deleting-processes). | Nothing is stored. |
+| `415 Unsupported Media Type` | The body has another media type, such as a form upload. | Nothing is stored. |
 
-A process instance started by the BPMN process ID uses the latest version of the process. One started by the key of a process definition uses exactly that version. A running process instance stays on the version it was started on.
+Because an unchanged file answers `200 OK`, a deployment can be repeated safely, for example at every start of an application. [Supported BPMN elements](supported-elements/index.mdx) lists the elements the engine executes.
+
+Which version a process instance runs on:
+
+- Started with `bpmnProcessId`: the latest version of the process.
+- Started with `processDefinitionKey`: exactly that version.
+- Already running: the version it was started on. Deploying a new version doesn't change it.
 
 <ApiOperation id="api" pointer="#/paths/~1process-definitions/post" example={true} />
 
 #### Version tags {#version-tags}
 
-A version can carry a version tag, a name of your own such as a release number. The tag is the `value` of a `zenbpm:versionTag` element in the `extensionElements` of the process:
+A version tag is a name you give to a version, such as a release number. Set it on the process, in a `zenbpm:versionTag` extension element:
 
 ```xml
 <bpmn:process id="order-shipping" isExecutable="true">
@@ -123,13 +132,17 @@ A version can carry a version tag, a name of your own such as a release number. 
 </bpmn:process>
 ```
 
-Within a process, a version tag belongs to one content:
+Within one process, a tag identifies one file. This changes what a deployment does:
 
-- Different content with a tag which a version of the process already carries is refused with `400 Bad Request`. Even a deployment which failed reserves its tag: send the original content again, or use a new tag.
-- The content of a tagged version, sent again with its tag, creates no version and is answered with the key of that version, also when another version was deployed meanwhile.
-- Content without a tag is different: sent again after another version was deployed, it becomes the latest version once more, as a new version.
+| You deploy | Result |
+|---|---|
+| A changed file, with a tag that an existing version already has | `400 Bad Request`. Nothing is stored. Give the changed file a new tag. |
+| The unchanged file of a tagged version, with its tag | `200 OK` with the key of that version, even when newer versions exist. No version is created. |
+| The unchanged file of an earlier version that has no tag | `201 Created`. The file becomes the latest version again, as a new version. |
 
-A [call activity](supported-elements/activities/call-activity.md) can select the version of the process it calls by its version tag.
+A tag is reserved from the first attempt to deploy it, even when that deployment failed. To get past such a failure, deploy the same file again or use a new tag.
+
+A [call activity](supported-elements/activities/call-activity.md) can use the tag to select the version of the process it calls.
 
 ### Business Key
 
@@ -139,11 +152,19 @@ For usage please see [OpenAPI](pathname:///redocusaurus/api.yaml).
 
 ### Starting a process instance at chosen elements {#starting-at-chosen-elements}
 
-A process instance normally starts at a start event of its process. It can also start at elements of your choice. The request names one version of the process by its key in `processDefinitionKey`, and the IDs of the elements in `startingElementIds`; it can pass `variables` like every start of a process instance.
+`POST /v1/modify/start-process-instance` starts a process instance at elements you name, not at a start event. Use it to run only part of a process.
 
-- The process instance starts at each of the named elements. The elements which lead to them in the model are not executed, so the variables those would have written have to be passed with the request.
-- An ID which is not the ID of an element of that version is refused, and no process instance is created.
-- A key of no deployed process definition is answered with `404 Not Found`, and the key of an archived one with `409 Conflict`.
+| Field | Required | Meaning |
+|---|---|---|
+| `processDefinitionKey` | Yes | The key of the version to start. The BPMN process ID is not accepted here. |
+| `startingElementIds` | Yes | The IDs of the elements to start at. |
+| `variables` | No | The variables of the new process instance. |
+
+- The process instance starts at every element in `startingElementIds`.
+- The elements before them in the model are not executed. Pass the variables they would have written in `variables`.
+- An ID that doesn't belong to an element of that version is refused, and no process instance is created.
+- `404 Not Found`: no process definition has this key.
+- `409 Conflict`: the process is archived.
 
 <ApiOperation id="api" pointer="#/paths/~1modify~1start-process-instance/post" example={true} />
 
@@ -190,4 +211,6 @@ xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0"
 Diagrams using the `zeebe` namespace (`xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"`) are also accepted — extension elements such as `zeebe:taskDefinition` and `zeebe:ioMapping` work as their `zenbpm` counterparts.
 :::
 
-Extension elements and attributes of Camunda 7, in the `camunda` namespace, are not read: a diagram which relies on them deploys without the settings they carry. An element the engine does not support is refused when the diagram is deployed, as [Deploying a process and its versions](#deploying-a-process) describes.
+Camunda 7 diagrams are different. The engine doesn't read extensions in the `camunda` namespace, such as `camunda:class`, so the settings they carry are lost.
+
+A diagram that contains an element the engine doesn't support is refused at deployment. See [Deploying a process and its versions](#deploying-a-process).

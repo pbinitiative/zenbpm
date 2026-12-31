@@ -88,17 +88,20 @@ The complete programs, with DMN deployment, are in [how-to/model-deploy-start](h
 
 ## Read the answer
 
-The answer holds the key of the version, such as `{ "processDefinitionKey": 4503599627370498 }`. `201 Created` means a new version was stored, and `200 OK` means the latest version already has this content, so an application can deploy its unchanged files at every start.
+The answer holds the key of the version, such as `{ "processDefinitionKey": 4503599627370498 }`.
 
-When the engine refuses the file:
+- `201 Created`: a new version was stored.
+- `200 OK`: the file is unchanged, so nothing was stored. This makes it safe to deploy the same files at every start of an application.
+
+If the engine refuses the file:
 
 | Status | What to do |
 |---|---|
-| 400 Bad Request | Read the message: it names what the engine refused, for example an element it doesn't support. |
-| 409 Conflict | The file would deploy an archived version again. Change the model, or deploy under another process ID. |
-| 415 Unsupported Media Type | Send the file as the body itself, as `application/octet-stream`, not as a form upload. |
+| `400 Bad Request` | Read the message. It names what the engine refused, for example an element it doesn't support. |
+| `409 Conflict` | The file would deploy an archived version again. Change the model, or deploy it under another process ID. |
+| `415 Unsupported Media Type` | Send the file as the request body, as `application/octet-stream`, not as a form upload. |
 
-[Deploying a process and its versions](../reference/bpmn/bpmn-engine.md#deploying-a-process) has the rules.
+Reference: [Deploying a process and its versions](../reference/bpmn/bpmn-engine.md#deploying-a-process).
 
 ## Check what is deployed
 
@@ -112,11 +115,19 @@ New instances start on the latest version. Instances that are running stay on th
 
 ## Name a version
 
-To give a version a name of your own, such as a release number, click the empty canvas in the designer and set **Version tag** under **General**. Change the tag whenever you change the model: [Version tags](../reference/bpmn/bpmn-engine.md#version-tags) explains why.
+To give a version a name of your own, such as a release number:
+
+1. Click the empty canvas in the designer.
+2. Set **Version tag** under **General**.
+
+Change the tag every time you change the model. The engine refuses a changed file under a tag that is already in use. Reference: [Version tags](../reference/bpmn/bpmn-engine.md#version-tags).
 
 ## Archive or delete a process
 
-Archive a process that has run and should stop. Delete a process that never ran, such as one deployed by mistake. Both act on every version of the process. Archiving cancels the running instances and can't be undone; [Archiving and deleting processes](../reference/bpmn/bpmn-engine.md#archiving-and-deleting-processes) has the full rules.
+- **Archive** a process that has run and should stop. Archiving cancels its running instances and can't be undone.
+- **Delete** a process that never ran, such as one deployed by mistake.
+
+Both act on every version of the process. Reference: [Archiving and deleting processes](../reference/bpmn/bpmn-engine.md#archiving-and-deleting-processes).
 
 In the UI, open **Processes** and choose **Archive** or **Delete** in the menu at the end of the process's row.
 

@@ -1,7 +1,8 @@
 ---
 id: handle-a-business-error
+slug: /how-to/handle-a-business-error
 title: Handle a business error in the process
-sidebar_position: 6
+sidebar_position: 2
 description: "Attach an error boundary event to a task, report a failure with an error code from a worker or the ZenBPM UI, and let the process continue on the error path."
 ---
 
@@ -21,13 +22,13 @@ Run the engine and the UI: in a clone of [zenbpm-examples](https://github.com/pb
 
 In the designer, attach an error boundary event to the task and draw the error path from it. Select the event. Under **Error**, choose **Create new ...** in **Global error reference**, then set **Name** and **Code**. The code is what the worker sends, here `CARD_DECLINED`.
 
-![An error boundary event selected, with the Error group and the code CARD_DECLINED](./assets/error-1-boundary-event.png)
+![An error boundary event selected, with the Error group and the code CARD_DECLINED](../assets/error-1-boundary-event.png)
 
 Choose **Deploy**.
 
 ### 2. Report the error
 
-[Start an instance](./start-process-instances.mdx) of `order-payment` with these variables:
+[Start an instance](../processes-and-decisions/start-process-instances.mdx) of `order-payment` with these variables:
 
 ```json
 { "order": { "id": "2002", "total": 20 } }
@@ -47,22 +48,22 @@ curl -X POST http://localhost:8080/v1/jobs/<job key>/fail \
 
 To try it without a worker, open the instance in the UI. On the **Jobs** tab, open the menu of the job, choose **Fail job** and fill in **Error Code**, **Message** and **Variables**.
 
-![The Fail Job dialog with the error code CARD_DECLINED, a message and a variable](./assets/error-2-fail-dialog.png)
+![The Fail Job dialog with the error code CARD_DECLINED, a message and a variable](../assets/error-2-fail-dialog.png)
 
 ## Check the result
 
 The instance left *Charge card* through the boundary event and waits in *Ask for another payment method*. The job of *Charge card* is **Terminated**, and no retry was spent.
 
-![The instance waiting in the task of the error path, with the Charge card job terminated](./assets/error-3-error-path.png)
+![The instance waiting in the task of the error path, with the Charge card job terminated](../assets/error-3-error-path.png)
 
 The **Variables** tab shows `declineReason`.
 
-![The Variables tab with the variable declineReason](./assets/error-4-variables.png)
+![The Variables tab with the variable declineReason](../assets/error-4-variables.png)
 
 An error code that no event catches creates an incident: see [Find and resolve an incident](./resolve-an-incident.mdx).
 
 ## Related
 
-- [Error events](../reference/bpmn/supported-elements/events/error-events.md): how an error finds its handler, catch-all events and error end events
-- [Failures and retries](../reference/jobs.md#failures-and-retries): failures with and without an error code
-- [Variables](../reference/bpmn/variable-mapping.md): pick the variables an event keeps with output mappings
+- [Error events](../../reference/bpmn/supported-elements/events/error-events.md): how an error finds its handler, catch-all events and error end events
+- [Failures and retries](../../reference/jobs.md#failures-and-retries): failures with and without an error code
+- [Variables](../../reference/bpmn/variable-mapping.md): pick the variables an event keeps with output mappings

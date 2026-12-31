@@ -1,0 +1,9 @@
+{
+  "label": "Messages and timers",
+  "position": 2,
+  "link": {
+    "type": "generated-index",
+    "slug": "/how-to/messages-and-timers",
+    "description": "Start or continue a process with a message, make it wait, and put a reminder or a deadline on a task."
+  }
+}

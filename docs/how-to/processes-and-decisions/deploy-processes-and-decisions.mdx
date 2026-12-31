@@ -1,5 +1,6 @@
 ---
 id: deploy-processes-and-decisions
+slug: /how-to/deploy-processes-and-decisions
 title: Deploy processes and decisions
 sidebar_position: 2
 description: "Deploy BPMN processes and DMN decisions to ZenBPM from the UI, a pipeline or an application, read what the answer says about versions, and archive or delete a process."
@@ -19,7 +20,7 @@ You need a running engine and a BPMN or DMN file. The examples use [`order-shipp
 ## Deploy from the UI
 
 - In the designer, choose **Deploy**. This works for processes and for decisions.
-- To deploy a file you have, open **Processes** and choose **Upload BPMN**, or open **Decisions** and choose **Upload DMN**. [Run your first process in the UI](../getting-started/first-process-in-the-ui.mdx) walks through an upload step by step.
+- To deploy a file you have, open **Processes** and choose **Upload BPMN**, or open **Decisions** and choose **Upload DMN**. [Run your first process in the UI](../../getting-started/first-process-in-the-ui.mdx) walks through an upload step by step.
 
 ## Deploy from a pipeline or an application
 
@@ -39,7 +40,7 @@ For a DMN file, send it to `/v1/dmn-resource-definitions` in the same way.
 </TabItem>
 <TabItem value="java" label="Java">
 
-With the [Java client](../static/client-libraries.mdx), where `processDefinitionApi` is `new ProcessDefinitionApi(zenbpmClientService.getApiClient())`:
+With the [Java client](../../static/client-libraries.mdx), where `processDefinitionApi` is `new ProcessDefinitionApi(zenbpmClientService.getApiClient())`:
 
 ```java
 /** Deploys a BPMN file and returns the key of its process definition. */
@@ -57,7 +58,7 @@ For a DMN file, call `createDmnResourceDefinition` of `DmnResourceDefinitionApi`
 </TabItem>
 <TabItem value="go" label="Go">
 
-With the [Go client](../static/client-libraries.mdx), where `client` comes from `zenclient.NewClientWithResponses("http://localhost:8080/v1")`:
+With the [Go client](../../static/client-libraries.mdx), where `client` comes from `zenclient.NewClientWithResponses("http://localhost:8080/v1")`:
 
 ```go
 // deployProcess deploys a BPMN file. It returns the key of the process
@@ -101,7 +102,7 @@ If the engine refuses the file:
 | `409 Conflict` | The file would deploy an archived version again. Change the model, or deploy it under another process ID. |
 | `415 Unsupported Media Type` | Send the file as the request body, as `application/octet-stream`, not as a form upload. |
 
-Reference: [Deploying a process and its versions](../reference/bpmn/bpmn-engine.md#deploying-a-process).
+Reference: [Deploying a process and its versions](../../reference/bpmn/bpmn-engine.md#deploying-a-process).
 
 ## Check what is deployed
 
@@ -120,14 +121,14 @@ To give a version a name of your own, such as a release number:
 1. Click the empty canvas in the designer.
 2. Set **Version tag** under **General**.
 
-Change the tag every time you change the model. The engine refuses a changed file under a tag that is already in use. Reference: [Version tags](../reference/bpmn/bpmn-engine.md#version-tags).
+Change the tag every time you change the model. The engine refuses a changed file under a tag that is already in use. Reference: [Version tags](../../reference/bpmn/bpmn-engine.md#version-tags).
 
 ## Archive or delete a process
 
 - **Archive** a process that has run and should stop. Archiving cancels its running instances and can't be undone.
 - **Delete** a process that never ran, such as one deployed by mistake.
 
-Both act on every version of the process. Reference: [Archiving and deleting processes](../reference/bpmn/bpmn-engine.md#archiving-and-deleting-processes).
+Both act on every version of the process. Reference: [Archiving and deleting processes](../../reference/bpmn/bpmn-engine.md#archiving-and-deleting-processes).
 
 In the UI, open **Processes** and choose **Archive** or **Delete** in the menu at the end of the process's row.
 
@@ -144,5 +145,5 @@ curl -X DELETE http://localhost:8080/v1/process-definitions/4503599627370498
 ## Related
 
 - [Start process instances](./start-process-instances.mdx): start the process you deployed
-- [DMN deployment](../reference/dmn/dmn-engine.md#deployment): the full rules for decisions
-- [REST API reference](../static/openapi.mdx): every deployment endpoint and answer
+- [DMN deployment](../../reference/dmn/dmn-engine.md#deployment): the full rules for decisions
+- [REST API reference](../../static/openapi.mdx): every deployment endpoint and answer

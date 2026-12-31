@@ -1,5 +1,6 @@
 ---
 id: start-process-instances
+slug: /how-to/start-process-instances
 title: Start process instances
 sidebar_position: 3
 description: "Start ZenBPM process instances from the UI or from your application, with variables and a business key, on the latest or a chosen version, or at elements of your choice."
@@ -49,7 +50,7 @@ curl -X POST http://localhost:8080/v1/process-instances \
 </TabItem>
 <TabItem value="java" label="Java">
 
-With the [Java client](../static/client-libraries.mdx), where `processInstanceApi` is `new ProcessInstanceApi(zenbpmClientService.getApiClient())`:
+With the [Java client](../../static/client-libraries.mdx), where `processInstanceApi` is `new ProcessInstanceApi(zenbpmClientService.getApiClient())`:
 
 ```java
 /** Starts the latest version of a process, with a business key and variables. */
@@ -65,7 +66,7 @@ ProcessInstance startLatest(String bpmnProcessId, String businessKey, Map<String
 </TabItem>
 <TabItem value="go" label="Go">
 
-With the [Go client](../static/client-libraries.mdx), where `client` comes from `zenclient.NewClientWithResponses("http://localhost:8080/v1")`:
+With the [Go client](../../static/client-libraries.mdx), where `client` comes from `zenclient.NewClientWithResponses("http://localhost:8080/v1")`:
 
 ```go
 // startLatest starts the latest version of a process, with a business key and variables.
@@ -114,7 +115,7 @@ Keep the `key`: it identifies the instance. This one waits in `Task_ReserveStock
 | `variables` | Hand over the data the process works on, as a JSON object. Expressions in the model read it with paths such as `order.items`. |
 | `businessKey` | Tie the instance to a record of yours, such as an order number, and find it again. The engine doesn't require it to be unique. |
 | `processDefinitionKey` | Start one exact version in place of the latest. Send it instead of `bpmnProcessId`. |
-| `historyTimeToLive` | Limit how long the engine keeps the instance after it ends, such as `30d`. Without it, the engine's [`instanceHistoryTTL`](../reference/configuration.md#persistence-configuration-persistence) applies. |
+| `historyTimeToLive` | Limit how long the engine keeps the instance after it ends, such as `30d`. Without it, the engine's [`instanceHistoryTTL`](../../reference/configuration.md#persistence-configuration-persistence) applies. |
 
 To find the instances of a business key again:
 
@@ -143,10 +144,10 @@ curl -X POST http://localhost:8080/v1/modify/start-process-instance \
 - `startingElementIds` are the IDs of the elements, which the designer shows under **General**.
 - Nothing before these elements runs, so pass the variables they need.
 
-Reference: [Starting a process instance at chosen elements](../reference/bpmn/bpmn-engine.md#starting-at-chosen-elements).
+Reference: [Starting a process instance at chosen elements](../../reference/bpmn/bpmn-engine.md#starting-at-chosen-elements).
 
 ## Related
 
-- [Business key](../reference/bpmn/bpmn-engine.md#business-key) in the BPMN engine reference
-- [Message events](../reference/bpmn/supported-elements/events/message-events.md) and [Timer events](../reference/bpmn/supported-elements/events/timer-events.md): instances that start without a request of yours
-- [First BPMN process](../getting-started/first-bpmn-process.mdx): a worker that completes the job the instance waits for
+- [Business key](../../reference/bpmn/bpmn-engine.md#business-key) in the BPMN engine reference
+- [Message events](../../reference/bpmn/supported-elements/events/message-events.md) and [Timer events](../../reference/bpmn/supported-elements/events/timer-events.md): instances that start without a request of yours
+- [First BPMN process](../../getting-started/first-bpmn-process.mdx): a worker that completes the job the instance waits for

@@ -72,9 +72,13 @@ How a message reaches a catching event:
 3. The engine matches the message to the waiting subscription and applies the payload: **without output mappings, all payload variables are propagated to the instance**; with `zenbpm:output` mappings, only the mapped ones. See [Variables](../../variable-mapping.md).
 4. The token continues along the event's outgoing flow — or, for a start event, a new instance begins.
 
+A message is not kept for later. When no subscription is active for its name and correlation key, the engine refuses the publish with `404` and the message is lost: an instance that reaches its catching event afterwards does not receive it.
+
 #### Message start event
 
 Starts a new process instance whenever a matching message is published. The subscription exists at the process definition level, so no correlation key is involved. Without output mappings, the full message payload becomes the instance's initial variables. With `zenbpm:output` mappings, expressions evaluate against the payload before instance creation and only the mapped values become initial variables; unmapped payload fields are omitted. The start-event token does not evaluate these mappings again. If mapping evaluation fails, the subscription remains available and no instance is created.
+
+A process with a message start event can also be started without the message, by its key or `bpmnProcessId` as any other process: the instance then begins at the start event with the variables of the request.
 
 Each published message is consumed by exactly one subscription: if several deployed processes subscribe to the same message name, one publish creates a single instance, not one per process.
 

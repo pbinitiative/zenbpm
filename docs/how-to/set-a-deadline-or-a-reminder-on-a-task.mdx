@@ -1,0 +1,62 @@
+---
+id: set-a-deadline-or-a-reminder-on-a-task
+title: Set a deadline or a reminder on a task
+sidebar_position: 10
+description: "Attach timer boundary events to a task in ZenBPM: a reminder that repeats while the task is open, and a deadline that takes the process out of the task."
+---
+
+# Set a deadline or a reminder on a task
+
+A task that waits for a person can wait too long. A timer attached to the task reacts while it is open. A reminder leaves the task as it is and does something beside it; a deadline ends the task and sends the process another way.
+
+The example process is [`order-fulfilment.bpmn`](https://github.com/pbinitiative/zenbpm-examples/blob/main/how-to/wait-for-messages-and-timers/order-fulfilment.bpmn). While *Pack order* is open, a reminder goes out every 15 seconds, three times. After one minute the order is reassigned. The times are short so that you can watch them; a real process would use hours or days.
+
+## Before you start
+
+Run the engine and the UI: in a clone of [zenbpm-examples](https://github.com/pbinitiative/zenbpm-examples), run `docker compose up -d` in the root folder. The UI is at `http://localhost:9000`.
+
+## Steps
+
+### 1. Add a reminder
+
+In the designer, attach a timer boundary event to the task and make it **non-interrupting** with the wrench icon: its border is dashed. Draw what the reminder does from it, here the send task *Remind the packer*.
+
+Select the event. Under **Timer**, set **Type** to **Cycle** and **Value** to how often and how many times, here `R3/PT15S`: three times, 15 seconds apart. For one reminder only, use **Duration**.
+
+![A non-interrupting timer boundary event selected, with the type Cycle and the value R3/PT15S](./assets/deadline-1-reminder.png)
+
+### 2. Add a deadline
+
+Attach a second timer boundary event and leave it interrupting: its border is solid. Draw the path the process takes when time is up, here *Reassign the order*.
+
+Under **Timer**, set **Type** to **Duration** and **Value** to the time the task may take, here `PT1M`.
+
+![An interrupting timer boundary event selected, with the type Duration and the value PT1M](./assets/deadline-2-deadline.png)
+
+Choose **Deploy**.
+
+### 3. Bring an instance to the task
+
+[Send a message to a process](./send-a-message-to-a-process.mdx) takes an instance to *Pack order*. Then leave the task open.
+
+## Check the result
+
+On the **Event Subscriptions** tab, **Timers** lists both timers of the task with the moment each is due.
+
+![The Timers list with the reminder and the deadline of Pack order](./assets/deadline-3-timers.png)
+
+After 15 seconds the **Jobs** tab shows a job of *Remind the packer*, and *Pack order* is still open. Each reminder creates its own job.
+
+![The instance with Pack order still open and the first job of Remind the packer](./assets/deadline-4-reminder-job.png)
+
+After one minute the job of *Pack order* is **Terminated** and the instance waits in *Reassign the order*. The three reminders went out before that.
+
+![The instance after the deadline: Pack order terminated, three reminder jobs and the job of Reassign the order](./assets/deadline-5-reassigned.png)
+
+When someone completes the task in time, the engine cancels the timers that are still waiting.
+
+## Related
+
+- [Timer events](../reference/bpmn/supported-elements/events/timer-events.md#timer-boundary-event): interrupting and non-interrupting timers, and the cycle formats
+- [Make a process wait](./make-a-process-wait.mdx): a timer in the flow of the process
+- [Let the engine retry a failed job](./retry-a-failed-job.mdx): what happens when the reminder's worker fails

@@ -77,7 +77,7 @@ You can keep modeling in [Camunda Modeler](https://camunda.com/download/modeler/
 
 Mind these limits:
 
-- **Camunda 7 diagrams don't carry over.** ZenBPM doesn't read their `camunda:` settings. Create a Camunda 8 diagram.
+- **Camunda 7 diagrams don't carry over.** ZenBPM doesn't read their `camunda:` settings ([reference](../reference/bpmn/bpmn-engine.md#xml-parser)). Create a Camunda 8 diagram.
 - **No connectors.** A task built from a connector or another element template needs a job worker of your own for its job type.
 - **No warning for unsupported elements.** The Modeler offers every Camunda 8 element. The engine refuses the ones it doesn't support when you deploy.
 - **Deploy from ZenBPM.** The Modeler's own deployment talks to Camunda. Save the file, then upload it in the ZenBPM UI or send it over REST, as [Deploy processes and decisions](./deploy-processes-and-decisions.mdx) shows.

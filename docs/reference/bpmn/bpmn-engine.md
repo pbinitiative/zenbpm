@@ -95,11 +95,78 @@ To keep track of the parallel executions the token that activated the gateway is
 
 ## Interacting with the BPMN engine
 
+### Deploying a process and its versions {#deploying-a-process}
+
+`POST /v1/process-definitions` deploys a BPMN file. Send the file itself as the request body, with the media type `application/octet-stream`.
+
+The engine identifies a process by its BPMN process ID, the `id` attribute of the `process` element. Every deployment of a changed file for the same BPMN process ID creates a new version of that process. Versions are numbered from 1, and each version has its own key, the `processDefinitionKey`.
+
+| Status | When | Result |
+|---|---|---|
+| `201 Created` | The file differs from the latest version of the process, or the process is new. | A new version is stored. The answer holds its key. |
+| `200 OK` | The file is identical to the latest version of the process. Differences in XML formatting don't count. | Nothing is stored. The answer holds the key of the existing version. |
+| `400 Bad Request` | The engine can't accept the file, for example because it contains an element the engine doesn't support. The message names the element type and the IDs of the elements. | Nothing is stored. |
+| `409 Conflict` | The file would deploy an archived version again. See [Archiving and deleting processes](#archiving-and-deleting-processes). | Nothing is stored. |
+| `415 Unsupported Media Type` | The body has another media type, such as a form upload. | Nothing is stored. |
+
+Because an unchanged file answers `200 OK`, a deployment can be repeated safely, for example at every start of an application. [Supported BPMN elements](supported-elements/index.mdx) lists the elements the engine executes.
+
+Which version a process instance runs on:
+
+- Started with `bpmnProcessId`: the latest version of the process.
+- Started with `processDefinitionKey`: exactly that version.
+- Already running: the version it was started on. Deploying a new version doesn't change it.
+
+<ApiOperation id="api" pointer="#/paths/~1process-definitions/post" example={true} />
+
+#### Version tags {#version-tags}
+
+A version tag is a name you give to a version, such as a release number. Set it on the process, in a `zenbpm:versionTag` extension element:
+
+```xml
+<bpmn:process id="order-shipping" isExecutable="true">
+  <bpmn:extensionElements>
+    <zenbpm:versionTag value="2.1.0" />
+  </bpmn:extensionElements>
+  ...
+</bpmn:process>
+```
+
+Within one process, a tag identifies one file. This changes what a deployment does:
+
+| You deploy | Result |
+|---|---|
+| A changed file, with a tag that an existing version already has | `400 Bad Request`. Nothing is stored. Give the changed file a new tag. |
+| The unchanged file of a tagged version, with its tag | `200 OK` with the key of that version, even when newer versions exist. No version is created. |
+| The unchanged file of an earlier version that has no tag | `201 Created`. The file becomes the latest version again, as a new version. |
+
+A tag is reserved from the first attempt to deploy it, even when that deployment failed. To get past such a failure, deploy the same file again or use a new tag.
+
+A [call activity](supported-elements/activities/call-activity.md) can use the tag to select the version of the process it calls.
+
 ### Business Key
 
 For the correlation of process instances to external business entities `businessKey` attribute can optionally be used. This attribute allows you to efficiently identify the process instance which is associated with the business entity.
 
 For usage please see [OpenAPI](pathname:///redocusaurus/api.yaml).
+
+### Starting a process instance at chosen elements {#starting-at-chosen-elements}
+
+`POST /v1/modify/start-process-instance` starts a process instance at elements you name, not at a start event. Use it to run only part of a process.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `processDefinitionKey` | Yes | The key of the version to start. The BPMN process ID is not accepted here. |
+| `startingElementIds` | Yes | The IDs of the elements to start at. |
+| `variables` | No | The variables of the new process instance. |
+
+- The process instance starts at every element in `startingElementIds`.
+- The elements before them in the model are not executed. Pass the variables they would have written in `variables`.
+- An ID that doesn't belong to an element of that version is refused, and no process instance is created.
+- `404 Not Found`: no process definition has this key.
+- `409 Conflict`: the process is archived.
+
+<ApiOperation id="api" pointer="#/paths/~1modify~1start-process-instance/post" example={true} />
 
 ### Archiving and deleting processes
 
@@ -143,3 +210,7 @@ xmlns:zenbpm="http://zenbpm.pbinitiative.org/1.0"
 :::tip[Migrating from Camunda 8]
 Diagrams using the `zeebe` namespace (`xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"`) are also accepted — extension elements such as `zeebe:taskDefinition` and `zeebe:ioMapping` work as their `zenbpm` counterparts.
 :::
+
+Camunda 7 diagrams are different. The engine doesn't read extensions in the `camunda` namespace, such as `camunda:class`, so the settings they carry are lost.
+
+A diagram that contains an element the engine doesn't support is refused at deployment. See [Deploying a process and its versions](#deploying-a-process).

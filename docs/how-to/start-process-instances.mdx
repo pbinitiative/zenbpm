@@ -139,8 +139,11 @@ curl -X POST http://localhost:8080/v1/modify/start-process-instance \
   }'
 ```
 
-- Name the version by its key and the elements by their IDs, which the designer shows under **General**.
+- `processDefinitionKey` is the key of the version. The process ID doesn't work here.
+- `startingElementIds` are the IDs of the elements, which the designer shows under **General**.
 - Nothing before these elements runs, so pass the variables they need.
+
+Reference: [Starting a process instance at chosen elements](../reference/bpmn/bpmn-engine.md#starting-at-chosen-elements).
 
 ## Related
 
